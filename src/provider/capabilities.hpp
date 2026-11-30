@@ -15,6 +15,7 @@ mel::UCI_ID image_identity(const Runtime& runtime, backend::ImageProductId produ
  * @param type Advertised channel family.
  * @param id Copied channel identity.
  * @param config Optional borrowed attachment configuration for platform/location.
+ * @param product Admitted product descriptor for Image, null for other channels.
  * @return Geometry (logical bit depth, row pitch and sizes in bytes) where
  * applicable, and only the supported metadata families. Stack uses the declared
  * product. Does not assert actual configuration validity or device readiness.
