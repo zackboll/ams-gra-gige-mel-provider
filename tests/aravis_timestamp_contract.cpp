@@ -214,7 +214,7 @@ struct Delivery {
     bool registered{false};       // address/context belong to a registered allocation
     bool matches_sdk{false};      // every destination byte == original SDK byte (row by row)
     bool matches_oracle{false};   // every destination byte == independent Fake oracle
-    bool source_lease_held{false}; // the SDK source lease was still alive in the callback
+    bool source_lease_retired{false}; // The copy path released the SDK lease before callback entry.
     bool stale{false};            // published from a run already disabled
 };
 
@@ -271,17 +271,15 @@ private:
         const auto& s = *d.source;
         d.stale = s.run <= closed_run.load();
         const auto& od = s.original;
-        // The provider calls onImage while it still holds the decorated lease
-        // of THIS frame, whose SourceHold keeps the original SDK lease, so
-        // original_data still points at this frame's genuine SDK bytes.
-        d.source_lease_held = ledger->outstanding() >= 1;
-        bool sdk = d.source_lease_held && s.original_data && od.width == header.getWidth() &&
+        // Compare to the test oracle copied while the original lease was valid.
+        d.source_lease_retired = ledger->outstanding() == 0;
+        bool sdk = s.original_bytes && od.width == header.getWidth() &&
                    od.height == header.getHeight() && s.original_size >= od.row_stride_bytes * od.height;
         bool oracle = sdk;
         for (std::uint32_t y = 0; y < od.height && (sdk || oracle); ++y)
             for (std::uint32_t x = 0; x < od.width; ++x) {
                 const auto actual = d.bytes[std::size_t{y} * od.width + x];
-                if (sdk && actual != s.original_data[std::size_t{y} * od.row_stride_bytes + x]) sdk = false;
+                if (sdk && actual != (*s.original_bytes)[std::size_t{y} * od.row_stride_bytes + x]) sdk = false;
                 if (std::to_integer<unsigned>(actual) != expected_pixel(x, y, od.native_frame_id, od.configuration.exposure))
                     oracle = false;
             }
@@ -421,7 +419,7 @@ void check_published(const Delivery& d, const vc::Model& model, const backend::C
     CHECK(declared && same_timestamp(v.timestamp, *declared));
     // Pixels: the destination equals the ORIGINAL SDK bytes, row by row, and
     // the independent pinned-Fake oracle.
-    CHECK(d.source_lease_held && d.matches_sdk && d.matches_oracle);
+    CHECK(d.source_lease_retired && d.matches_sdk && d.matches_oracle);
     // FrameHeader.
     const auto& h = d.header;
     CHECK(h.getWidth() == c.width && h.getHeight() == c.height);

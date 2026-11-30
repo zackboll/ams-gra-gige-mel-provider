@@ -130,7 +130,7 @@ PROVIDER_MEMBERS = {
     "HostBuffer::unbind": (),
     "HostBuffer::cancel_fill": (),
     "HostBuffer::release": (),
-    "ChannelCore::run": ("const std::shared_ptr<StreamState>&", "const std::weak_ptr<ChannelCore>&"),
+    "ChannelCore::run_images": ("const std::shared_ptr<Runtime>&", "const std::shared_ptr<ImageTransport>&"),
     "ChannelCore::run_stacks": ("const std::shared_ptr<StreamState>&", "const std::weak_ptr<ChannelCore>&"),
     "ImageChannelImpl::send(NavigationReport)": ("mel::NavigationReport",),
     "C2ChannelImpl::send(ModeCmd)": ("ir::ModeCmd",),

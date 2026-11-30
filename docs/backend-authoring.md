@@ -134,8 +134,20 @@ resources; if a native command's outcome is uncertain, fail closed. The default
 adapter exposes the legacy view with the zero stream and product IDs and invokes
 `create_stream()` and `IFrameStream::start()` for a singleton selection. Read-only
 devices with no acquisition should declare an empty topology instead. Only the
-explicit SDK-free `make_synthetic_multi_stream_backend()` fixture implements
-multiple receivers in this revision. See the [design and sequencing audit](tasks/GIGE-MEL-MSTREAM-001-design.md).
+explicit SDK-free `make_synthetic_multi_stream_backend()` and test-only recording
+fixtures implement multiple receivers in this revision. See the
+[design and sequencing audit](tasks/GIGE-MEL-MSTREAM-001-design.md).
+
+The common MEL provider requests one transport at a time when the first Image
+subscriber enables, and does not call start again when another product on that
+transport subscribes. Refuse an unsupported join without disturbing established
+receivers. Echo the supplied token (fresh per nonlegacy attempted start) and one
+stable stream generation across all products of that transport run. Provenance,
+clock history and representation can differ between products. Fixed source
+stride, if declared, must match each lease; an optional readable span must be
+covered. The destination pitch is packed, not native. Alternate leases for
+products sharing a transport; the worker can drop any unsubscribed product.
+See the [MEL admission and ownership design](tasks/GIGE-MEL-MSTREAM-002-design.md).
 
 ## Configuration contract
 

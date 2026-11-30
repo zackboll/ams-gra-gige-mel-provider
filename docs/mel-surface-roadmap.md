@@ -5,6 +5,14 @@ operation-by-operation status and evidence. This roadmap keeps milestone history
 and sequencing; see [current status](status.md) for audited backend boundaries
 and [Qualification Evidence](qualification-evidence.md) for original runs.
 
+GIGE-MEL-MSTREAM-002 adds independent standard Image attachments per logical
+product, including multiple products on one transport. Mono8/Mono12 SDK-free
+fixtures exercise one worker per transport, per-product copy and release, and
+aggregate Health/Standby. The [design](tasks/GIGE-MEL-MSTREAM-002-design.md)
+does not qualify native multi-stream reception, spectral metadata, additional
+pixel formats or physical clocks. Payload interpretation stays in the backend
+and camera profile.
+
 Optional profile Image FOV changes the source of two existing `FrameHeader`
 fields, not the MEL surface. The provider freezes a selected model's owned
 radians for the actual run configuration. Devices without the source retain the

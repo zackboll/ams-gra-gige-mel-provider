@@ -99,114 +99,181 @@ void ChannelCore::run_stacks(const std::shared_ptr<StreamState>& state,
     state->stack_stream->request_stop();
 }
 
-void ChannelCore::run(const std::shared_ptr<StreamState>& state, const std::weak_ptr<ChannelCore>& weak) noexcept {
+namespace {
+
+void report(Runtime& runtime, const char* message) noexcept {
+    try { runtime.report(message); } catch (...) {}
+}
+
+// All product fields, including optional fixed source pitch/span, are frozen
+// on the receiver. Span may include trailing native padding or other unused
+// bytes; all declared readable bytes must be present, but only rows are copied.
+bool valid_frame(const Runtime& runtime, const ImageTransport& receiver, const ImageRoute& route,
+                 const std::optional<std::uint64_t>& run, const backend::FrameLease& frame) {
+    const auto& d = frame.descriptor();
+    const auto& p = route.product;
+    const auto& c = p.configuration;
+    const auto& l = route.layout;
+    if (d.configuration != c || d.width != c.width || d.height != c.height ||
+        d.pixel_format != p.pixel_format || d.storage_bits_per_pixel != l.storage_bits ||
+        d.significant_bits_per_pixel != l.significant_bits || d.byte_order != l.byte_order || d.bands != 1 ||
+        d.configuration_generation != receiver.generation || (!runtime.legacy_image && d.stream_generation == 0) ||
+        (run && d.stream_generation != *run) || d.status != backend::FrameStatus::complete ||
+        !d.timestamp.valid || d.timestamp.domain != runtime.settings.timestamp_domain ||
+        d.timestamp.event != backend::TimestampEvent::integration_start ||
+        (p.row_stride_bytes && d.row_stride_bytes != *p.row_stride_bytes) || d.row_stride_bytes < l.row_bytes ||
+        d.height - 1 > (std::numeric_limits<std::size_t>::max() - l.row_bytes) / d.row_stride_bytes)
+        return false;
+    return frame.bytes().data() && frame.bytes().size() >= (d.height - 1) * d.row_stride_bytes + l.row_bytes &&
+        (!p.span_bytes || frame.bytes().size() >= *p.span_bytes);
+}
+
+// A retired generation must not fault a replacement subscription. Routing
+// serializes fault accounting and removal. The product's gate also observes
+// failed so no further callbacks can be reserved on that generation.
+void fault_product(ImageTransport& receiver, ImageRoute& route,
+                   const std::shared_ptr<ImageSubscription>& sub, bool clock) {
+    std::lock_guard routing(receiver.routing);
+    if (clock) route.clock_fault = true;
+    if (sub && route.subscription == sub && !sub->failed.exchange(true))
+        ++receiver.faulted_subscriptions;
+}
+
+} // namespace
+
+void ChannelCore::run_images(const std::shared_ptr<Runtime>& runtime,
+                             const std::shared_ptr<ImageTransport>& receiver) noexcept {
+    const auto fail = [&](const char* message) {
+        {
+            std::lock_guard routing(receiver->routing);
+            if (receiver->stopping) return;
+            receiver->failed = true;
+        }
+        ++runtime->stream_failures;
+        report(*runtime, message);
+    };
     try {
         std::optional<std::uint64_t> stream_generation;
-        std::optional<std::uint64_t> clock_generation;
-        std::optional<std::chrono::nanoseconds> last_timestamp;
-        while (!state->stopping) {
-            auto result = state->stream->receive(50ms);
-            if (!result) {
-                // Classify at the cancellation observation: a backend stop
-                // alone does not establish provider-requested shutdown.
-                if (state->stopping) break;
-                if (result.error().code == backend::ErrorCode::timeout) continue;
-                ++state->runtime->stream_failures;
-                state->failed = true;
-                state->runtime->report(result.error().code == backend::ErrorCode::stopped && result.error().message.empty()
-                    ? "backend stream stopped without provider cancellation" : result.error().message);
+        while (!receiver->stopping) {
+            auto received = receiver->stream->receive(50ms);
+            if (receiver->stopping) break;
+            if (!received) {
+                if (received.error().code == backend::ErrorCode::timeout) continue;
+                fail(received.error().code == backend::ErrorCode::stopped && received.error().message.empty()
+                    ? "backend stream stopped without provider cancellation" : received.error().message.c_str());
                 break;
             }
-            auto frame = std::move(result).value();
-            if (state->stopping) break;
+            auto frame = std::move(received).value();
             const auto& d = frame.descriptor();
-            const auto& c = state->configuration;
-            const auto format = state->runtime->camera_capabilities.pixel_format;
-            const auto layout = backend::image_layout(format, c.width, c.height);
-            const bool layout_matches = d.width == c.width && d.height == c.height && d.configuration == c &&
-                d.source == backend::StreamId{} && d.product == backend::ImageProductId{} &&
-                d.configuration_generation == state->generation && (!stream_generation || d.stream_generation == *stream_generation) &&
-                layout && d.pixel_format == format && d.storage_bits_per_pixel == layout->storage_bits &&
-                d.significant_bits_per_pixel == layout->significant_bits && d.byte_order == layout->byte_order &&
-                d.bands == 1 && d.row_stride_bytes >= layout->row_bytes &&
-                (d.height == 1 || d.row_stride_bytes <=
-                    (std::numeric_limits<std::size_t>::max() - layout->row_bytes) / (d.height - 1));
-            const bool timestamp_matches = d.timestamp.valid && d.timestamp.domain == state->runtime->settings.timestamp_domain &&
-                d.timestamp.event == backend::TimestampEvent::integration_start;
-            if (!layout_matches || !timestamp_matches || d.status != backend::FrameStatus::complete ||
-                frame.bytes().size() < (d.height - 1) * d.row_stride_bytes + layout->row_bytes) {
-                ++state->runtime->rejected;
-                state->runtime->report("rejected incomplete frame or mismatched source, product, layout, generation, or timestamp contract");
+            const auto route = std::find_if(receiver->routes.begin(), receiver->routes.end(),
+                [&](const auto& r) { return r.product.id == d.product; });
+            if (d.source != receiver->source || route == receiver->routes.end() ||
+                !valid_frame(*runtime, *receiver, *route, stream_generation, frame)) {
+                ++runtime->rejected;
+                report(*runtime, "rejected incomplete frame or mismatched source, product, layout, generation, or timestamp contract");
                 continue;
             }
             stream_generation = d.stream_generation;
-            if ((clock_generation && *clock_generation != d.timestamp.clock_generation) ||
-                (last_timestamp && d.timestamp.value < *last_timestamp)) {
-                ++state->runtime->stream_failures;
-                state->failed = true;
-                state->runtime->report("timestamp epoch changed or clock regressed; disable and resolve the time mapping before restart");
-                break;
+            std::shared_ptr<ImageSubscription> sub;
+            {
+                std::lock_guard routing(receiver->routing);
+                if (route->clock_fault) continue;
+                sub = route->subscription;
+                if ((route->clock_generation && *route->clock_generation != d.timestamp.clock_generation) ||
+                    (route->last_timestamp && d.timestamp.value < *route->last_timestamp)) {
+                    // Atomically prevent a concurrent enable from joining a
+                    // product whose time mapping is no longer usable.
+                    route->clock_fault = true;
+                    if (sub && !sub->failed.exchange(true)) ++receiver->faulted_subscriptions;
+                }
             }
-            clock_generation = d.timestamp.clock_generation;
-            last_timestamp = d.timestamp.value;
-            const auto bytes = layout->image_bytes;
-            std::shared_ptr<HostBuffer> target;
-            for (const auto& buffer : state->buffers) if (buffer->acquire(bytes)) { target = buffer; break; }
-            if (!target) { ++state->runtime->dropped; continue; }
-            struct FillGuard {
-                std::shared_ptr<HostBuffer> buffer;
-                ~FillGuard() { buffer->cancel_fill(); }
-            } fill_guard{target};
-            auto* destination = static_cast<std::byte*>(target->getBufferAddress());
-            for (std::size_t row = 0; row < d.height; ++row)
-                std::memcpy(destination + row * layout->row_bytes,
-                            frame.bytes().data() + row * d.row_stride_bytes, layout->row_bytes);
-
-            ir::FrameHeader header;
-            header.setSystemTime(d.timestamp.value);
-            header.setIntegrationTime(c.exposure);
-            header.setWidth(d.width);
-            header.setHeight(d.height);
-            header.setBitsPerPixel(layout->storage_bits);
-            header.setNumBands(1);
-            header.setFormat(ir::PixelFormat::Mono);
-            header.setFrameID(static_cast<std::uint32_t>(d.native_frame_id & 0xffffffffULL));
-            header.setSubframeID(0);
-            header.setSubframeTotal(1);
-            header.setImageType(ir::ImageType::Staring);
-            header.setImageFlip(ir::ImageFlip::None);
-            header.setFlags({ir::ImageFlag::StareSnapshot});
-            header.setColumnOffset(c.offset_x);
-            header.setRowOffset(c.offset_y);
-            header.setHorizontalFieldOfView(state->image_field_of_view.horizontal_radians);
-            header.setVerticalFieldOfView(state->image_field_of_view.vertical_radians);
-            header.setFace({state->location, 0});
-            const auto control_pin = state->runtime->control.load().lock();
-            const auto channel = weak.lock();
-            if (!control_pin || !channel || channel->is_detached() || state->stopping) break;
-            target->publish();
-            ++state->runtime->delivered;
-            CallbackGuard guard(state->runtime.get());
-            try { state->listener->onImage(*channel, header, target); }
-            catch (...) {
-                // The callback may have retained the buffer before throwing.
-                // Never auto-release it and overwrite a live consumer lease.
-                ++state->runtime->callback_failures;
-                state->failed = true;
-                state->runtime->report("image callback threw; acquisition stopped, delivered buffer still requires release");
-                state->stopping = true;
-                state->stream->request_stop();
+            if (route->clock_fault) {
+                ++runtime->stream_failures;
+                report(*runtime, "timestamp epoch changed or clock regressed; disable and resolve the time mapping before restart");
+                if (receiver->routes.size() == 1) break;
+                continue;
             }
+            route->clock_generation = d.timestamp.clock_generation;
+            route->last_timestamp = d.timestamp.value;
+            if (sub && !sub->failed) deliver_image(runtime, *receiver, *route, sub, std::move(frame));
+            if (receiver->routes.size() == 1 && sub && sub->failed) break;
         }
-    } catch (const std::exception& error) {
-        ++state->runtime->stream_failures;
-        state->failed = true;
-        try { state->runtime->report(error.what()); } catch (...) {}
-    } catch (...) {
-        ++state->runtime->stream_failures;
-        state->failed = true;
+    } catch (const std::exception& error) { fail(error.what()); }
+    catch (...) { fail("Image transport worker threw an unknown exception"); }
+    // On self-retirement from deliver_image the handle is already gone. On
+    // external retirement it is kept alive until this worker has been joined.
+    if (receiver->stream) receiver->stream->stop();
+}
+
+void ChannelCore::deliver_image(const std::shared_ptr<Runtime>& runtime, ImageTransport& receiver,
+                                ImageRoute& route, const std::shared_ptr<ImageSubscription>& sub,
+                                backend::FrameLease incoming) {
+    const auto control_pin = runtime->control.load().lock();
+    const auto channel = sub->channel.lock();
+    auto frame = std::move(incoming); // retire even a dropped lease before releasing Control
+    if (!control_pin || !channel) return;
+    GIGE_MEL_IMAGE_ADMISSION_SEAM();
+    {
+        std::lock_guard lock(channel->callback_mutex_);
+        if (channel->is_detached() || !sub->accepting || sub->failed) return;
+        sub->in_flight = true;
     }
-    state->stream->stop();
+    // Covers filling as well as callback entry. A stale subscription cannot
+    // acquire a buffer after disable drains it and the channel registers again.
+    struct Admission {
+        ChannelCore& channel;
+        ImageSubscription& subscription;
+        ~Admission() {
+            { std::lock_guard lock(channel.callback_mutex_); subscription.in_flight = false; }
+            channel.callback_cv_.notify_all();
+        }
+    } admission{*channel, *sub};
+    const auto& layout = route.layout;
+    std::shared_ptr<HostBuffer> target;
+    for (const auto& buffer : sub->buffers) if (buffer->acquire(layout.image_bytes)) { target = buffer; break; }
+    if (!target) { ++runtime->dropped; return; }
+    struct FillGuard {
+        HostBuffer& buffer;
+        ~FillGuard() { buffer.cancel_fill(); }
+    } fill_guard{*target};
+    const auto d = frame.descriptor();
+    auto* destination = static_cast<std::byte*>(target->getBufferAddress());
+    for (std::size_t row = 0; row < d.height; ++row)
+        std::memcpy(destination + row * layout.row_bytes,
+                    frame.bytes().data() + row * d.row_stride_bytes, layout.row_bytes);
+    frame = backend::FrameLease({}, {}, {}); // release source before consumer code
+
+    ir::FrameHeader header;
+    header.setSystemTime(d.timestamp.value);
+    header.setIntegrationTime(d.configuration.exposure);
+    header.setWidth(d.width);
+    header.setHeight(d.height);
+    header.setBitsPerPixel(layout.storage_bits);
+    header.setNumBands(d.bands);
+    header.setFormat(ir::PixelFormat::Mono);
+    header.setFrameID(static_cast<std::uint32_t>(d.native_frame_id & 0xffffffffULL));
+    header.setSubframeID(0);
+    header.setSubframeTotal(1);
+    header.setImageType(ir::ImageType::Staring);
+    header.setImageFlip(ir::ImageFlip::None);
+    header.setFlags({ir::ImageFlag::StareSnapshot});
+    header.setColumnOffset(d.configuration.offset_x);
+    header.setRowOffset(d.configuration.offset_y);
+    header.setHorizontalFieldOfView(sub->field_of_view.horizontal_radians);
+    header.setVerticalFieldOfView(sub->field_of_view.vertical_radians);
+    header.setFace({sub->location, 0});
+    target->publish();
+    ++runtime->delivered;
+    CallbackGuard guard(runtime.get());
+    try { sub->listener->onImage(*channel, header, target); }
+    catch (...) {
+        // The consumer may have retained the destination even when throwing.
+        fault_product(receiver, route, sub, false);
+        ++runtime->callback_failures;
+        report(*runtime, receiver.routes.size() == 1
+            ? "image callback threw; acquisition stopped, delivered buffer still requires release"
+            : "image callback threw; product publication stopped, delivered buffer still requires release");
+    }
 }
 
 } // namespace provider_detail

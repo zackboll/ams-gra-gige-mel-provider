@@ -1,5 +1,6 @@
 #include "channels.hpp"
 #include "channel_core.hpp"
+#include "control.hpp"
 #include "unsupported_callbacks.hpp"
 #include "health_snapshot.hpp"
 #include "tasking.hpp"
@@ -160,7 +161,7 @@ public:
                 bool valid, active;
                 { std::lock_guard lock(runtime_->state_mutex);
                   valid = runtime_->initialized && runtime_->configuration_valid;
-                  active = runtime_->image_active; }
+                  active = runtime_->acquisition_active_locked(); }
                 if (!unset_scan(command.getScanParameters()))
                     reject(backend::ErrorCode::invalid_argument, "TaskSched does not accept scan parameters");
                 else if (!valid || active)
@@ -199,7 +200,7 @@ public:
                     // lifecycle/configuration changes under operations.
                     std::lock_guard lock(runtime_->state_mutex);
                     valid = runtime_->initialized && runtime_->configuration_valid;
-                    active = runtime_->image_active;
+                    active = runtime_->acquisition_active_locked();
                 }
                 if (!valid)
                     reject(backend::ErrorCode::invalid_state, "Standby requires initialized provider and known-valid configuration");
@@ -217,17 +218,8 @@ public:
                     }
                 }
                 else if (active) {
-                    const auto image_pin = runtime_->acquisition_channel.lock();
-                    if (!image_pin || image_pin->is_detached())
-                        reject(backend::ErrorCode::invalid_state, "owned acquisition is unavailable for shutdown");
-                    else {
-                        // Reuse disable's Image implementation, not disable()
-                        // itself: operations is already held. No buffer release,
-                        // unbinding, detach or diagnostic-history reset.
-                        image_pin->stop_auxiliary_locked();
-                        image_pin->stop_locked();
-                        outcome.success = true;
-                    }
+                    control_pin->standby_locked();
+                    outcome.success = true;
                 } else outcome.success = true; // Idempotent, no backend I/O.
             }
             result = outcome.error ? failed<ir::MFA_Mode>(map_error(outcome.error->code), outcome.description)

@@ -59,6 +59,8 @@ public:
         try {
             std::lock_guard operation(runtime_->operations);
             if (is_detached()) return failed<ir::NavigationReportResp>(mel::ErrorCode::InvalidState, "channel is detached");
+            if (!runtime_->legacy_image)
+                return failed<ir::NavigationReportResp>(mel::ErrorCode::Unsupported, "navigation is not associated with fixed Image products");
             if (const auto error = navigation_error(report))
                 return failed<ir::NavigationReportResp>(mel::ErrorCode::InvalidParameters, *error);
             if (latest_navigation_ && report.getSystemTime() <= latest_navigation_->getSystemTime())
@@ -106,7 +108,7 @@ public:
         {
             std::lock_guard operation(runtime_->operations);
             if (is_detached()) return ir::Return::Fail;
-            if (!runtime_->camera_capabilities.known_empty_defect_map) return ir::Return::NotSupported;
+            if (!runtime_->legacy_image || !runtime_->camera_capabilities.known_empty_defect_map) return ir::Return::NotSupported;
             const auto result = register_callback(bad_pixel_callback_, std::move(callback));
             if (result != ir::Return::Success) return result;
             // The slot is immutable after registration. Admit before releasing
@@ -136,6 +138,7 @@ public:
         if (!control_pin) return ir::Return::Fail;
         const auto self = shared_from_this();
         std::lock_guard operation(runtime_->operations);
+        if (!runtime_->legacy_image) return ir::Return::NotSupported;
         return register_callback(navigation_callback_, std::move(callback));
     }
     GIGE_UNSUPPORTED_CALLBACK(ir::CandidateObjectMessage)
@@ -148,6 +151,7 @@ public:
     /// Install the slot for typed Image camera responses, including C2-originated
     /// responses. No initial dispatch or callback for error-only outcomes.
     ir::Return registerMetadataCallback(std::function<void(ir::Channel&, const ir::CameraCommandResp* const)> callback) override {
+        if (!runtime_->legacy_image) return ir::Return::NotSupported;
         return register_callback(camera_callback_, std::move(callback));
     }
 
@@ -286,8 +290,9 @@ private:
     std::optional<mel::NavigationReport> latest_navigation_; // Runtime::operations
 };
 
-std::shared_ptr<ChannelCore> make_image_channel(const std::shared_ptr<Runtime>& runtime, const ir::Config& config) {
-    return std::make_shared<ImageChannelImpl>(runtime, config);
+std::shared_ptr<ChannelCore> make_image_channel(const std::shared_ptr<Runtime>& runtime, const ir::Config& config,
+                                               const backend::ImageProductDescriptor& product) {
+    return std::make_shared<ImageChannelImpl>(runtime, config, &product);
 }
 
 } // namespace provider_detail

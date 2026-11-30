@@ -1,5 +1,18 @@
 # Experimental image-stream profile, version 0.1
 
+## Fixed Image products under one Control (GIGE-MEL-MSTREAM-002)
+
+Each admitted Mono8 or unpacked Mono12 product supplies one standard Image
+capability and attachment. Products on the same transport share its source
+receiver and synchronous worker; other transports can dispatch concurrently.
+The SDK-free synthetic and recording fixtures qualify this path, not native
+multi-stream SDK operation. Fixed views reject device-wide configuration and
+advertise no ambiguous Image metadata. Device-local identities, time and
+FOV are not evidence of synchronization or physical optics. The default
+singleton, including its UUID and label, remains unchanged. See the
+[design](tasks/GIGE-MEL-MSTREAM-002-design.md) and
+[consumer example](consumer-integration.md#capture-multiple-image-channels-under-one-control).
+
 ## Virtual stare tasking foundation (GIGE-MEL-045)
 
 The common provider conditionally advertises Scheduling for qualified
@@ -288,11 +301,11 @@ already initialized device; repeated successful initialization preserves the
 snapshot. Initialize on a control thread before sharing the discovery capability
 reference; do not race discovery reads with initialization.
 
-Three discovery entries are returned: `IRSTImage`, `CommandAndControl`, and
+The default singleton returns three discovery entries: `IRSTImage`, `CommandAndControl`, and
 `HealthAndStatus`. The partial Health surface and its state/sampling semantics
 are specified in [Health status](health-status.md).
 Use the advertised UUID and channel type in `Config`; invented IDs are rejected.
-There may be one attached channel of each type per manager. Image attachment
+There may be one attached channel per Image UUID and one of each other type. Image attachment
 requires a non-null listener. IDs are local to the manager and are not globally
 unique multi-camera identity assignments.
 
@@ -502,7 +515,7 @@ schema extension must define their control path explicitly.
 
 ## Callbacks, threads, and shutdown
 
-Image callbacks run on one provider receive worker per active Image channel.
+Image callbacks run synchronously on one provider receive worker per active transport.
 Communications, camera-response and C2 command-status metadata callbacks run synchronously on the
 submitting thread before `send` returns. They are invoked outside the runtime
 operation and state locks. The same consumer may receive metadata and image
@@ -531,8 +544,9 @@ from the callback. A callback must not synchronously wait for queued work that
 could itself depend on callback completion. Callbacks must return in bounded
 time; a blocking callback can delay external stop.
 
-Normal external disable joins the worker, so no Image callback remains running
-when it returns. External detach closes metadata admission and drains all admitted
+Normal external disable drains that Image publication and joins the worker only
+if it is the last subscription. No callback for the retired generation remains
+running when it returns. External detach also closes metadata admission and drains all admitted
 metadata callbacks before returning, including callbacks enclosing nested calls
 to other providers. Destroying the Control detaches its channels. Defensive
 ownership guards handle the last external Control reference disappearing during

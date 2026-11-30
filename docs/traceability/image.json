@@ -880,7 +880,7 @@
       "implementation": [
         {
           "path": "src/provider/frame_delivery.cpp",
-          "symbol": "ChannelCore::run"
+          "symbol": "ChannelCore::run_images"
         },
         {
           "path": "include/gige_mel/backend.hpp",

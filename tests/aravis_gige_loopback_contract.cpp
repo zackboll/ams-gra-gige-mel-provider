@@ -1380,7 +1380,7 @@ struct Delivery {
     void* address{nullptr};
     std::vector<std::byte> bytes;
     std::optional<vc::SourceFrame> source;
-    bool registered{false}, matches_sdk{false}, matches_oracle{false}, source_lease_held{false}, stale{false};
+    bool registered{false}, matches_sdk{false}, matches_oracle{false}, source_lease_retired{false}, stale{false};
 };
 
 class Listener final : public ir::ImageListener {
@@ -1421,14 +1421,14 @@ private:
         const auto& s = *d.source;
         d.stale = s.run <= closed_run.load();
         const auto& od = s.original;
-        d.source_lease_held = ledger->outstanding() >= 1;
-        bool sdk = d.source_lease_held && s.original_data && od.width == header.getWidth() &&
+        d.source_lease_retired = ledger->outstanding() == 0;
+        bool sdk = s.original_bytes && od.width == header.getWidth() &&
                    od.height == header.getHeight() && s.original_size >= od.row_stride_bytes * od.height;
         bool good = sdk;
         for (std::uint32_t y = 0; y < od.height && (sdk || good); ++y)
             for (std::uint32_t x = 0; x < od.width; ++x) {
                 const auto actual = d.bytes[std::size_t{y} * od.width + x];
-                if (sdk && actual != s.original_data[std::size_t{y} * od.row_stride_bytes + x]) sdk = false;
+                if (sdk && actual != (*s.original_bytes)[std::size_t{y} * od.row_stride_bytes + x]) sdk = false;
                 if (std::to_integer<unsigned>(actual) != expected_pixel(x, y, od.native_frame_id, od.configuration.exposure))
                     good = false;
             }
@@ -1561,7 +1561,7 @@ void positive_publication_in(lb::Simulator& sim) {
         CHECK(unqualified(src.original.timestamp)); // the production network frame was unqualified
         CHECK(src.original.configuration == oracle && src.original.status == backend::FrameStatus::complete);
         CHECK(src.delivered_data == src.original_data && src.delivered_size == src.original_size);
-        CHECK(d.source_lease_held && d.matches_sdk && d.matches_oracle); // every byte: SDK and oracle
+        CHECK(d.source_lease_retired && d.matches_sdk && d.matches_oracle); // every byte: SDK and oracle
         const auto declared = vc::nominal(model, src.sequence);
         CHECK(declared && src.delivered.timestamp.value == declared->value);
         const auto& h = d.header;
@@ -1666,7 +1666,7 @@ void control_loss_provider() {
         s.listener->wait_count(4);
         const auto held = s.listener->all();
         for (const auto& d : held) {
-            CHECK(d.registered && d.matches_sdk && d.matches_oracle && d.source_lease_held);
+            CHECK(d.registered && d.matches_sdk && d.matches_oracle && d.source_lease_retired);
             CHECK(d.source && unqualified(d.source->original.timestamp));
             CHECK(d.header.getWidth() == oracle.width && d.header.getHeight() == oracle.height);
             CHECK(d.header.getBitsPerPixel() == 8 && d.header.getNumBands() == 1);

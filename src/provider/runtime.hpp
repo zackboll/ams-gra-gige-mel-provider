@@ -17,14 +17,16 @@ class ControlImpl;
 class C2ChannelImpl;
 class HostBuffer;
 struct StreamState;
+struct ImageTransport;
 
 /** @brief Shared state of one provider manager session, not one Control attachment.
  *
  * The manager, Control, attached or retained channels, and active worker state
  * can all pin this object. A successfully initialized device stays open across
  * channel detach and Control replacement. Host buffers retain only the affinity
- * token, not this object or the device. Weak publications of Control, channels,
- * acquisition and registered buffers avoid ownership cycles.
+ * token, not this object or the device. Weak publications of Control, channels
+ * and registered buffers do not extend their lifetimes. Control retirement
+ * empties the receiver slots and joins workers that pin Runtime.
  *
  * State | Synchronization
  * ----- | ---------------
@@ -61,12 +63,18 @@ struct Runtime {
     std::uint64_t los_subscription{0}; // operations; never reused across attachments
     bool initialized{false};
     bool configuration_valid{false};
-    bool image_active{false};
-    std::weak_ptr<StreamState> acquisition; // guarded by state_mutex
+    backend::StreamTopology topology; // immutable after admission
+    bool legacy_image{false}; // one transport/product, both compatibility IDs
+    // Indexed by admitted transport, not by the numeric StreamId. Mutations
+    // hold operations AND state_mutex; Health only takes state_mutex.
+    std::vector<std::shared_ptr<ImageTransport>> image_receivers;
+    std::weak_ptr<StreamState> stack_acquisition; // state_mutex
+    std::uint64_t image_run_token{0}; // operations; fixed topology receiver starts
     std::uint64_t configuration_generation{1};
     std::atomic<std::weak_ptr<ControlImpl>> control;
-    std::weak_ptr<ChannelCore> image_channel; // guarded by operations
-    std::weak_ptr<ChannelCore> acquisition_channel; // operations, Image OR Stack
+    bool control_owned{false}; // operations; weak publication can expire before teardown
+    std::weak_ptr<ChannelCore> legacy_image_channel; // operations; C2 replies only
+    bool acquisition_active_locked() const; // operations or state_mutex
     std::atomic<std::uint64_t> delivered{0}, dropped{0}, rejected{0}, callback_failures{0}, stream_failures{0};
     std::string last_error;
     // Manager lifetime; bounded latest completion and two category observations.

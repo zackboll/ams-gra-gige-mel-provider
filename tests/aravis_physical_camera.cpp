@@ -90,7 +90,7 @@ struct Delivery {
     std::int64_t context{0};
     std::vector<std::byte> bytes;
     std::optional<vc::SourceFrame> source;
-    bool registered{false}, matches_sdk{false}, source_lease_held{false};
+    bool registered{false}, matches_sdk{false}, source_lease_retired{false};
     std::size_t non_sentinel{0};
 };
 
@@ -135,17 +135,15 @@ private:
         if (!d.source) return;
         const auto& s = *d.source;
         const auto& od = s.original;
-        // The provider calls onImage while it holds the decorated lease of
-        // THIS frame, so original_data still points at its genuine SDK bytes.
-        d.source_lease_held = ledger->outstanding() >= 1;
-        bool sdk = d.source_lease_held && s.original_data && od.width == header.getWidth() &&
+        d.source_lease_retired = ledger->outstanding() == 0;
+        bool sdk = s.original_bytes && od.width == header.getWidth() &&
                    od.height == header.getHeight() && od.row_stride_bytes >= layout->row_bytes &&
                    od.height > 0 && od.row_stride_bytes <=
                        (std::numeric_limits<std::size_t>::max() - layout->row_bytes) / od.height &&
                    s.original_size >= (od.height - 1) * od.row_stride_bytes + layout->row_bytes;
         for (std::uint32_t y = 0; sdk && y < od.height; ++y)
             sdk = std::memcmp(d.bytes.data() + std::size_t{y} * layout->row_bytes,
-                              s.original_data + std::size_t{y} * od.row_stride_bytes, layout->row_bytes) == 0;
+                              s.original_bytes->data() + std::size_t{y} * od.row_stride_bytes, layout->row_bytes) == 0;
         d.matches_sdk = sdk;
     }
     mutable std::mutex mutex_;
@@ -252,7 +250,7 @@ void check_published(const Delivery& d, const vc::Model& model, const backend::C
     CHECK(layout && s.original.status == backend::FrameStatus::complete);
     CHECK(s.original.storage_bits_per_pixel == layout->storage_bits &&
           s.original.significant_bits_per_pixel == layout->significant_bits && s.original.byte_order == layout->byte_order);
-    CHECK(d.source_lease_held && d.matches_sdk); // destination == genuine SDK bytes, row by row
+    CHECK(d.source_lease_retired && d.matches_sdk); // destination == genuine SDK bytes, row by row
     CHECK(d.non_sentinel > 0);                   // the consumer memory was really written
     const auto declared = vc::nominal(model, s.sequence);
     CHECK(declared && d.header.getSystemTime() == declared->value); // TEST MODEL value, not camera time
