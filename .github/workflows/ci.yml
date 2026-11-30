@@ -60,6 +60,7 @@ jobs:
           cmake --build "$RUNNER_TEMP/installed-example-build"
           timeout 10s "$RUNNER_TEMP/installed-example-build/capture_one"
           timeout 10s "$RUNNER_TEMP/installed-example-build/capture_multi"
+          timeout 10s "$RUNNER_TEMP/installed-example-build/capture_mixed"
       - name: Installed MEL-only stacked-image consumer (SDK-free recording)
         run: |
           cmake -S tests/install_stack_consumer -B build/install-stack-consumer -G Ninja -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/gige-mel-install"

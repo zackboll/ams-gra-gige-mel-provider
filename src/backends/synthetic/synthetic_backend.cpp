@@ -249,8 +249,8 @@ public:
                     for (std::uint32_t x = 0; x < config.width; ++x) {
                         const auto offset = y * stride + static_cast<std::size_t>(x) * sample_bytes;
                         const auto value = synthetic::sample(format, x, y, frame_id);
-                        bytes[offset] = static_cast<std::byte>(value & 0xffU);
-                        if (sample_bytes == 2) bytes[offset + 1] = static_cast<std::byte>(value >> 8);
+                        for (std::size_t byte = 0; byte < sample_bytes; ++byte)
+                            bytes[offset + byte] = static_cast<std::byte>((value >> (8 * byte)) & 0xffU);
                     }
                 }
                 return FrameLease{descriptor, bytes, std::move(owner)};
@@ -426,26 +426,35 @@ private:
 
 class SyntheticBackend final : public ICameraBackend {
 public:
-    explicit SyntheticBackend(SyntheticOptions options, bool multi = false)
-        : options_(options), multi_(multi) {}
+    enum class Fixture { singleton, multi, mixed };
+    explicit SyntheticBackend(SyntheticOptions options, Fixture fixture = Fixture::singleton)
+        : options_(options), fixture_(fixture) {}
 
-    std::string_view id() const noexcept override { return multi_ ? "synthetic-multi" : "synthetic"; }
+    std::string_view id() const noexcept override {
+        return fixture_ == Fixture::mixed ? "synthetic-mixed" : fixture_ == Fixture::multi ? "synthetic-multi" : "synthetic";
+    }
 
     Result<std::vector<DeviceInfo>> enumerate() override {
-        if (multi_) return std::vector<DeviceInfo>{{"synthetic-multi", "synthetic-multi-0",
+        if (fixture_ == Fixture::mixed) return std::vector<DeviceInfo>{{"synthetic-mixed", "synthetic-mixed-0",
+                                                    "Deterministic Float32 and Mono16 camera"}};
+        if (fixture_ == Fixture::multi) return std::vector<DeviceInfo>{{"synthetic-multi", "synthetic-multi-0",
                                                    "Deterministic two-stream camera"}};
         return std::vector<DeviceInfo>{{"synthetic", "synthetic-0",
+            options_.representation == float32 ? "Deterministic Float32 camera" :
             options_.representation == mono16 ? "Deterministic Mono16 camera" :
             options_.representation == mono12 ? "Deterministic Mono12 camera" : "Deterministic Mono8 camera"}};
     }
 
     Result<std::shared_ptr<ICameraDevice>> open(std::string_view device_id) override {
-        if (device_id != (multi_ ? "synthetic-multi-0" : "synthetic-0"))
+        const auto expected = fixture_ == Fixture::mixed ? "synthetic-mixed-0" :
+                              fixture_ == Fixture::multi ? "synthetic-multi-0" : "synthetic-0";
+        if (device_id != expected)
             return error(ErrorCode::not_found, "Unknown synthetic device ID for the selected fixture");
         if (options_.frame_pool_size == 0 || options_.frame_pool_size > 64) {
             return error(ErrorCode::invalid_argument, "Synthetic frame pool size must be in [1,64]");
         }
-        if (options_.representation != mono8 && options_.representation != mono12 && options_.representation != mono16)
+        if (options_.representation != mono8 && options_.representation != mono12 &&
+            options_.representation != mono16 && options_.representation != float32)
             return error(ErrorCode::unsupported, "Unsupported synthetic pixel representation");
         const auto valid = validate(options_.initial_configuration);
         if (!valid) {
@@ -459,11 +468,12 @@ public:
             }
         }
         try {
-            auto topology = multi_ ? synthetic::multi_stream_topology() : StreamTopology{{{StreamId{}}}, {
+            auto topology = fixture_ == Fixture::mixed ? synthetic::mixed_image_topology() :
+                fixture_ == Fixture::multi ? synthetic::multi_stream_topology() : StreamTopology{{{StreamId{}}}, {
                 {ImageProductId{}, StreamId{}, options_.representation, options_.initial_configuration, options_.row_stride_bytes, {}}
             }};
             if (auto valid_topology = validate_stream_topology(topology); !valid_topology) {
-                if (!multi_) return error(ErrorCode::unsupported, "Unsupported synthetic pixel profile");
+                if (fixture_ == Fixture::singleton) return error(ErrorCode::unsupported, "Unsupported synthetic pixel profile");
                 return valid_topology.error();
             }
             auto state = std::make_shared<DeviceState>(options_, topology);
@@ -477,7 +487,7 @@ public:
 
 private:
     SyntheticOptions options_;
-    const bool multi_;
+    const Fixture fixture_;
     std::mutex mutex_;
     std::weak_ptr<DeviceState> opened_device_;
 };
@@ -489,7 +499,11 @@ std::shared_ptr<ICameraBackend> make_synthetic_backend(SyntheticOptions options)
 }
 
 std::shared_ptr<ICameraBackend> make_synthetic_multi_stream_backend(std::size_t frame_pool_size) {
-    return std::make_shared<SyntheticBackend>(SyntheticOptions{frame_pool_size}, true);
+    return std::make_shared<SyntheticBackend>(SyntheticOptions{frame_pool_size}, SyntheticBackend::Fixture::multi);
+}
+
+std::shared_ptr<ICameraBackend> make_synthetic_mixed_image_backend(std::size_t frame_pool_size) {
+    return std::make_shared<SyntheticBackend>(SyntheticOptions{frame_pool_size}, SyntheticBackend::Fixture::mixed);
 }
 
 } // namespace gige_mel::backend

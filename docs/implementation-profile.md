@@ -16,7 +16,14 @@ singleton, including its UUID and label, remains unchanged. See the
 [GIGE-MEL-PIXEL-001](pixel-representation.md) freezes the full descriptor per
 product. Mono16 uses the standard MEL Mono format, 16 stored bits and one band.
 Aravis and Pleora have native fixture coverage, not physical or production-time
-qualification. Float32 and uniform multicomponent layouts can be sized only.
+qualification. Uniform multicomponent layouts can be sized but not published.
+
+[PIXEL-002](pixel-representation.md) adds explicitly agreed binary32 Image
+products, byte-exact through the same MEL buffers and callbacks. Float32 is not
+self-describing in MEL and is disabled without a per-product agreement. Native
+evidence is limited to Aravis simulated GVSP, Pleora controlled SDK memory, and
+GenTL read-only profile admission. No production timestamps or auxiliary
+payload decoding are established.
 
 ## Virtual stare tasking foundation (GIGE-MEL-045)
 

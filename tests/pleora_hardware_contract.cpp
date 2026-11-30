@@ -290,7 +290,11 @@ void mel_admission(const std::string& device_id, const CameraFacts& facts, bool 
     settings.horizontal_radians_per_pixel = 0.0002; // VIRTUAL test optics
     settings.vertical_radians_per_pixel = 0.0003;
     settings.timestamp_domain = backend::ClockDomain::device;
-    auto manager = gige_mel::make_api_manager(settings, decorated);
+    std::vector<gige_mel::ImageRepresentationAgreement> agreements;
+#ifdef GIGE_MEL_PLEORA_CONTROLLED_MEL
+    if (facts.format == backend::float32) agreements.push_back({{}, backend::float32});
+#endif
+    auto manager = gige_mel::make_api_manager(settings, decorated, std::move(agreements));
     auto control = ir::getControl(settings.instance, manager);
     CHECK(control && control->init() == ir::Return::Success);
     const auto capabilities = control->getCapabilities();
@@ -371,6 +375,11 @@ void mel_admission(const std::string& device_id, const CameraFacts& facts, bool 
             // Independent expected pattern detects a wrong copy even if the
             // source/destination comparison accidentally shared an address.
             for (std::size_t i = 0; i < 128; ++i) {
+                if (facts.format == backend::float32) {
+                    CHECK(float32_fixture::load(item.pixels.data() + 4 * i) ==
+                          float32_fixture::bits[(i + source.original.native_frame_id) % float32_fixture::bits.size()]);
+                    continue;
+                }
                 const auto bits = *facts.format.sample.significant_bits;
                 const auto ramp = bits == 16 ? i * 521u : i;
                 const auto expected = (ramp + source.original.native_frame_id) & ((1u << bits) - 1);
@@ -412,7 +421,7 @@ int main(int argc, char** argv) {
     try {
 #ifdef GIGE_MEL_PLEORA_CONTROLLED_MEL
         (void)argc; (void)argv;
-        for (auto format : {backend::mono8, backend::mono12, backend::mono16}) {
+        for (auto format : {backend::mono8, backend::mono12, backend::mono16, backend::float32}) {
             const CameraFacts facts{pleora_controlled::configuration, format};
             for (bool test_clock : {false, true})
                 mel_admission("controlled-not-camera", facts, test_clock,

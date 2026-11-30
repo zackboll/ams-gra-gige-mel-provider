@@ -35,6 +35,8 @@ inline constexpr PixelRepresentation mono12{{SampleEncoding::unsigned_integer, 1
                                                 ByteOrder::little_endian, BitAlignment::least_significant}};
 inline constexpr PixelRepresentation mono16{{SampleEncoding::unsigned_integer, 16, 16,
                                                 ByteOrder::little_endian, BitAlignment::not_applicable}};
+inline constexpr PixelRepresentation float32{{SampleEncoding::ieee754_float, 32, std::nullopt,
+                                                ByteOrder::little_endian, BitAlignment::not_applicable}};
 
 inline constexpr bool valid_representation(const PixelRepresentation& p) noexcept {
     switch (p.layout) {

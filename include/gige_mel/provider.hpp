@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace gige_mel {
 
@@ -87,6 +88,23 @@ struct ProviderStatistics {
 /// @see @ref md_docs_2consumer-integration "Integrating a MEL Consumer"
 std::shared_ptr<API_Manager> make_api_manager(
     ProviderSettings settings, std::shared_ptr<backend::ICameraBackend> backend);
+
+/// A session-local agreement with the consumer, not discoverable MEL metadata.
+/// The compatibility singleton Image channel has product ID 0.
+struct ImageRepresentationAgreement {
+    backend::ImageProductId product;
+    backend::PixelRepresentation expected;
+};
+
+/// Compose a session with explicit Float32 publication enabled only for the
+/// listed products. Control::init rejects the entire topology unless each
+/// Float32 product has exactly one matching agreement and each entry names an
+/// actual Float32 product. An empty list is the default, integer-only policy.
+/// Consumers must independently verify the deployment mapping before attaching;
+/// MEL Mono and 32 bits cannot identify the sample encoding.
+std::shared_ptr<API_Manager> make_api_manager(
+    ProviderSettings settings, std::shared_ptr<backend::ICameraBackend> backend,
+    std::vector<ImageRepresentationAgreement> image_agreements);
 
 /// @brief Read a synchronized, owned snapshot of project diagnostics.
 /// @param manager A manager created by this provider (including its standard

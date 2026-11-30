@@ -932,6 +932,20 @@
           "demonstrates": "Same-extent Mono12 and Mono16 products on one receiver admit only exact descriptors, with byte-exact full-range Mono16 publication and independent destination lifetimes."
         },
         {
+          "path": "tests/provider_multistream_tests.cpp",
+          "scenario": "mixed_float32_routing",
+          "result": "positive",
+          "level": "SDK-free",
+          "demonstrates": "Two explicitly agreed Float32 products and one Mono16 product share two receivers without format-based routing; exact bytes, capabilities, independent pools, source retirement and product/transport faults are checked."
+        },
+        {
+          "path": "tests/aravis_gige_loopback_contract.cpp",
+          "scenario": "float32_gvsp",
+          "result": "positive",
+          "level": "simulated transport",
+          "demonstrates": "Aravis reports exact numeric Mono32f and received extent from loopback UDP, with byte-exact MEL delivery under a test-only clock."
+        },
+        {
           "path": "tests/aravis_gige_loopback_contract.cpp",
           "scenario": "positive_publication_in",
           "result": "positive",
@@ -943,10 +957,10 @@
           "scenario": "mel_admission",
           "result": "positive",
           "level": "native SDK fixture",
-          "demonstrates": "Controlled SDK-memory build uses native Mono8/Mono12/Mono16 copies; virtual clock permits callbacks, native invalid time produces zero callbacks."
+          "demonstrates": "Controlled SDK-memory build uses native Mono8/Mono12/Mono16/Mono32f copies; virtual clock permits callbacks, native invalid time produces zero callbacks."
         }
       ],
-      "gap": "Qualify native integration-start mapping, real optics and physical Mono12/Mono16. No production time claim.",
+      "gap": "Qualify native integration-start mapping, real optics, physical Mono12/Mono16/Mono32f and live eBUS Float32 receive. No production time claim.",
       "responsibility": "backend",
       "gap_groups": [
         "hardware-qualification"

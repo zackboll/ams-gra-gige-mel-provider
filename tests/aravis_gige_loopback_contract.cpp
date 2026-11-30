@@ -24,6 +24,8 @@
 #include "aravis_gv_loopback.hpp"
 #include "acquisition_policy.hpp"
 #include "aravis_virtual_clock.hpp"
+#include "support/float32_bits.hpp"
+#include "profiles/frame_policy.hpp"
 #include "device_registers.hpp"
 
 #include <arv.h>
@@ -1412,7 +1414,8 @@ private:
         d.context = buffer.getContext();
         const auto found = registered.find(d.address);
         d.registered = found != registered.end() && found->second == d.context;
-        const std::size_t size = std::size_t{header.getWidth()} * header.getHeight();
+        const std::size_t word = header.getBitsPerPixel() / 8;
+        const std::size_t size = std::size_t{header.getWidth()} * header.getHeight() * word;
         if (!d.address || static_cast<std::size_t>(buffer.getSize()) < size) return;
         const auto* begin = static_cast<const std::byte*>(d.address);
         d.bytes.assign(begin, begin + size);
@@ -1423,14 +1426,21 @@ private:
         const auto& od = s.original;
         d.source_lease_retired = ledger->outstanding() == 0;
         bool sdk = s.original_bytes && od.width == header.getWidth() &&
-                   od.height == header.getHeight() && s.original_size >= od.row_stride_bytes * od.height;
+                   od.height == header.getHeight() && word == od.representation.sample.storage_bits / 8 &&
+                   s.original_size >= od.row_stride_bytes * od.height;
         bool good = sdk;
         for (std::uint32_t y = 0; y < od.height && (sdk || good); ++y)
             for (std::uint32_t x = 0; x < od.width; ++x) {
-                const auto actual = d.bytes[std::size_t{y} * od.width + x];
-                if (sdk && actual != (*s.original_bytes)[std::size_t{y} * od.row_stride_bytes + x]) sdk = false;
-                if (std::to_integer<unsigned>(actual) != expected_pixel(x, y, od.native_frame_id, od.configuration.exposure))
+                const auto* actual = d.bytes.data() + (std::size_t{y} * od.width + x) * word;
+                if (sdk && !std::equal(actual, actual + word,
+                        s.original_bytes->data() + std::size_t{y} * od.row_stride_bytes + x * word)) sdk = false;
+                if (od.representation == backend::float32) {
+                    if (float32_fixture::load(actual) !=
+                        float32_fixture::bits[(x + 3 * y + od.native_frame_id) % float32_fixture::bits.size()])
+                        good = false;
+                } else if (std::to_integer<unsigned>(*actual) != expected_pixel(x, y, od.native_frame_id, od.configuration.exposure)) {
                     good = false;
+                }
             }
         d.matches_sdk = sdk;
         d.matches_oracle = good;
@@ -1456,18 +1466,19 @@ struct Session {
     std::shared_ptr<ir::ImageChannel> image;
     std::vector<std::shared_ptr<ir::Buffer>> buffers;
 
-    explicit Session(bool with_clock) {
+    explicit Session(bool with_clock, std::shared_ptr<backend::ICameraBackend> camera = aravis::make_backend(),
+                     std::vector<gige_mel::ImageRepresentationAgreement> agreements = {}) {
         storage.reserve(16); // stable addresses: never reallocated after a registration
         if (with_clock) clock = std::make_shared<vc::Clock>();
         listener->ledger = ledger;
-        decorated = std::make_shared<vc::Backend>(aravis::make_backend(), clock, ledger);
+        decorated = std::make_shared<vc::Backend>(std::move(camera), clock, ledger);
         settings.instance = "aravis-gige-loopback-test";
         settings.device_id = device_id; // the exact ID discovery reported
         settings.maximum_registered_buffers = 4;
         settings.horizontal_radians_per_pixel = h_rad_per_px;     // VIRTUAL test optics
         settings.vertical_radians_per_pixel = v_rad_per_px;       // VIRTUAL test optics
         settings.timestamp_domain = backend::ClockDomain::device; // the declared virtual domain
-        manager = gige_mel::make_api_manager(settings, decorated);
+        manager = gige_mel::make_api_manager(settings, decorated, std::move(agreements));
         CHECK(manager);
         control = ir::getControl(settings.instance, manager);
         CHECK(control && control->init() == ir::Return::Success); // GVCP open of the simulator
@@ -1519,6 +1530,87 @@ struct Session {
     }
     gige_mel::ProviderStatistics stats() const { return gige_mel::provider_statistics(manager); }
 };
+
+// The simulator's network sender uses the Fake camera payload capacity, not
+// the in-process Fake buffer's received length. The receiving ArvGvStream
+// independently observes the actual UDP bytes and sets its part extent.
+void float32_gv_fill(ArvBuffer* buffer, void*, guint32, guint32, ArvPixelFormat format) {
+    if (format != backend::profiles::pfnc_mono32f || arv_buffer_get_image_width(buffer) != 13 ||
+        arv_buffer_get_image_height(buffer) != 3) return;
+    auto* bytes = static_cast<unsigned char*>(const_cast<void*>(arv_buffer_get_data(buffer, nullptr)));
+    const auto id = arv_buffer_get_frame_id(buffer);
+    for (unsigned y = 0; y < 3; ++y) for (unsigned x = 0; x < 13; ++x) {
+        const auto bits = float32_fixture::bits[(x + 3 * y + id) % float32_fixture::bits.size()];
+        for (unsigned byte = 0; byte < 4; ++byte) bytes[(y * 13 + x) * 4 + byte] = static_cast<unsigned char>(bits >> (8 * byte));
+    }
+}
+
+void float32_gvsp() {
+    lb::Simulator sim;
+    arv_fake_camera_set_fill_pattern(sim.camera(), float32_gv_fill, nullptr);
+    Observer observed;
+    auto hooks = observed.hooks();
+    const auto watch = hooks.after_native_open;
+    hooks.after_native_open = [watch](ArvDevice* d) {
+        watch(d);
+        const auto add = [d](ArvDomNode* parent, const char* tag, const char* name, const char* text) {
+            auto* doc = ARV_DOM_DOCUMENT(arv_device_get_genicam(d));
+            auto* node = ARV_DOM_NODE(arv_dom_document_create_element(doc, tag));
+            CHECK(arv_dom_node_append_child(parent, node));
+            if (name) arv_dom_element_set_attribute(ARV_DOM_ELEMENT(node), "Name", name);
+            if (text) CHECK(arv_dom_node_append_child(node, ARV_DOM_NODE(arv_dom_document_create_text_node(doc, text))));
+            return node;
+        };
+        auto* format = ARV_DOM_NODE(arv_device_get_feature(d, "PixelFormat"));
+        add(add(format, "EnumEntry", "Mono32f", nullptr), "Value", nullptr, "18874671");
+        auto* root = ARV_DOM_NODE(arv_dom_document_get_document_element(ARV_DOM_DOCUMENT(arv_device_get_genicam(d))));
+        add(add(root, "String", "DeviceStreamChannelEndianness", nullptr), "Value", nullptr, "Little");
+        GError* error = nullptr;
+        arv_device_set_string_feature_value(d, "PixelFormat", "Mono32f", &error); CHECK(!error);
+        arv_device_set_integer_feature_value(d, "Width", 13, &error); CHECK(!error);
+        arv_device_set_integer_feature_value(d, "Height", 3, &error); CHECK(!error);
+    };
+    std::atomic<unsigned> decoded{0};
+    hooks.decoded_facts = [&](backend::profiles::NativeFrameFacts& f) {
+        if (f.status != backend::profiles::NativeStatus::success) return;
+        // Observation only. No changes to decoded facts or SDK buffers.
+        CHECK(f.native_format.code == backend::profiles::pfnc_mono32f && f.representation == backend::float32);
+        CHECK(f.width == 13 && f.height == 3 && f.padding_x == 0 && f.padding_y == 0);
+        CHECK(f.image_bytes == 156 && f.received_bytes == 156 && f.capacity_bytes == 156 && f.part_offset == 0);
+        ++decoded;
+    };
+    auto camera = aravis::make_backend_for_interface({"GigEVision", &arv_gv_interface_get_instance}, std::move(hooks));
+    (void)sim.discover(*camera);
+    {
+        auto device = open_device(*camera);
+        CHECK(device->capabilities().representation == backend::float32 && sim.payload_bytes() == 156);
+        auto stream = device->create_stream().value();
+        CHECK(stream->start(7));
+        auto lease = receive_ok(*stream);
+        CHECK(!lease.descriptor().timestamp.valid && lease.descriptor().row_stride_bytes == 52);
+        CHECK(lease.descriptor().configuration_generation == 7);
+        stream->stop(); CHECK(device->close());
+        CHECK(observed.live_buffers() >= 1);
+        for (unsigned x = 0; x < 13; ++x)
+            CHECK(float32_fixture::load(lease.bytes().data() + x * 4) ==
+                  float32_fixture::bits[(x + lease.descriptor().native_frame_id) % float32_fixture::bits.size()]);
+    }
+    CHECK(observed.live_buffers() == 0);
+    {
+        Session s(true, camera, {{{}, backend::float32}});
+        const auto cap = s.image->getCapabilities();
+        CHECK(cap.getBitDepth() == 32 && cap.getRowPitch() == 52 && cap.getBufferSize() == 156);
+        s.add_buffer(156, 0);
+        CHECK(s.image->enable() == ir::Return::Success);
+        s.listener->wait_count(1);
+        CHECK(s.image->disable() == ir::Return::Success);
+        const auto delivered = s.listener->all().front();
+        CHECK(delivered.matches_sdk && delivered.matches_oracle && delivered.source_lease_retired);
+        CHECK(delivered.header.getBitsPerPixel() == 32 && delivered.header.getNumBands() == 1);
+    }
+    CHECK(decoded >= 2 && observed.live_streams() == 0 && observed.live_buffers() == 0);
+    sim.finish();
+}
 
 bool all_sentinel(const std::vector<std::byte>& block) {
     return std::all_of(block.begin(), block.end(), [](std::byte b) { return b == sentinel; });
@@ -2134,6 +2226,7 @@ int main(int argc, char** argv) {
         {"A  GigE discovery, exact identity and device ownership (GVCP)", discovery_and_ownership},
         {"B  configuration through real GVCP", configuration_over_gvcp},
         {"C  real GVSP Mono8 transfer through ArvGvStream (every pixel)", gvsp_frame_transfer},
+        {"C2 Float32 real GVSP loopback, SDK extent and test-clock MEL delivery", float32_gvsp},
         {"D1 GVCP AcquisitionStart/Stop, restart, lease lifetime and reopen", acquisition_and_lifetime},
         {"D2 bounded cancellation of a blocked network receive", cancellation},
         {"E1 production capture_one() over GigE", direct_capture},

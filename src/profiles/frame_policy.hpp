@@ -84,12 +84,15 @@ inline constexpr std::uint32_t pfnc_mono8 = 0x01080001u;
 /// facts, not individual sample bits.
 inline constexpr std::uint32_t pfnc_mono12 = 0x01100005u;
 inline constexpr std::uint32_t pfnc_mono16 = 0x01100007u;
+/// EMVA Pixel Format Names and Values (2026-05-13); PFNC 2.5 binary floating point.
+inline constexpr std::uint32_t pfnc_mono32f = 0x0120012fu;
 
 /// Only these unpacked PFNC formats are implemented. Word order is independent evidence.
 inline constexpr PixelRepresentation unpacked_pfnc(NativeFormatIdentity id, ByteOrder word_order) noexcept {
     if (!id.vendor_namespace.empty()) return {};
     if (id.code == pfnc_mono8) return mono8;
-    auto p = id.code == pfnc_mono12 ? mono12 : id.code == pfnc_mono16 ? mono16 : PixelRepresentation{};
+    auto p = id.code == pfnc_mono12 ? mono12 : id.code == pfnc_mono16 ? mono16 :
+             id.code == pfnc_mono32f ? float32 : PixelRepresentation{};
     if (p.sample.encoding != SampleEncoding::unknown) p.sample.byte_order = word_order;
     return p;
 }

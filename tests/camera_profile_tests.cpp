@@ -127,6 +127,17 @@ void profile_translation() {
     bad.pixel_endianness = "Little";
     CHECK(profile::capabilities_from(bad).value().representation == backend::mono16);
     CHECK(!profile::acquisition_preflight(bad, n));
+    auto floats = bad;
+    floats.pixel_format = "Mono32f";
+    floats.pixel_format_code = 0x01200111; // Mono32, same occupied width
+    CHECK(!profile::capabilities_from(floats));
+    floats.pixel_format_code = backend::profiles::pfnc_mono32f;
+    CHECK(profile::capabilities_from(floats).value().representation == backend::float32);
+    CHECK(profile::configuration_from(floats).value() == profile::configuration_from(n).value());
+    CHECK(!profile::acquisition_preflight(floats, n));
+    auto changed = floats;
+    changed.pixel_endianness = "Big";
+    CHECK(!profile::acquisition_preflight(changed, floats));
     bad = n;
     bad.trigger_mode = "On";
     CHECK(contains(profile::capabilities_from(bad).error().message, "TriggerMode"));

@@ -193,10 +193,10 @@ Result<double> exposure_to_native(std::chrono::nanoseconds exposure) {
 Status check_preconditions(const NativeSnapshot& n) {
     const auto unsupported = [](std::string message) { return fail(ErrorCode::unsupported, std::move(message)); };
     const auto expected = n.pixel_format == "Mono8" ? pfnc_mono8 : n.pixel_format == "Mono12" ? pfnc_mono12 :
-                          n.pixel_format == "Mono16" ? pfnc_mono16 : 0u;
+                          n.pixel_format == "Mono16" ? pfnc_mono16 : n.pixel_format == "Mono32f" ? pfnc_mono32f : 0u;
     if (!expected || n.pixel_format_code != expected)
         return unsupported("Unsupported PixelFormat symbol or PFNC value for '" + n.pixel_format +
-                           "'; select Mono8, unpacked Mono12 or Mono16 explicitly");
+                           "'; select Mono8, unpacked Mono12, Mono16 or Mono32f explicitly");
     if (!n.pixel_format_available)
         return unsupported("PixelFormat entry " + n.pixel_format + " is not available");
     // PFNC does not prescribe word order. Require native stream evidence.
@@ -489,7 +489,7 @@ FrameDecision validate_frame(const NativeFrameFacts& f, const CameraConfiguratio
     const auto layout = image_layout(format, frozen.width, frozen.height);
     if (!layout) return reject("empty, overflowing or unsupported frozen image layout");
     const auto expected = format == mono8 ? pfnc_mono8 : format == mono12 ? pfnc_mono12 :
-                          format == mono16 ? pfnc_mono16 : 0u;
+                          format == mono16 ? pfnc_mono16 : format == float32 ? pfnc_mono32f : 0u;
     if (!expected || f.native_format != NativeFormatIdentity{expected})
         return reject("native pixel format does not match selected PFNC identity; packed and other formats are unsupported",
                       ErrorCode::unsupported);

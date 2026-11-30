@@ -148,8 +148,15 @@
           "symbol": "capability"
         }
       ],
-      "behavior": "Empty until successful publication of complete discovery, then immutable; neither failed discovery construction nor reconfiguration alters the snapshot. Reads must not race initialization.",
+      "behavior": "Empty until successful publication of complete discovery, then immutable; neither failed discovery construction nor reconfiguration alters the snapshot. Float32 products require exact per-product deployment agreements before discovery. Reads must not race initialization.",
       "evidence": [
+        {
+          "path": "tests/provider_multistream_tests.cpp",
+          "scenario": "float32_agreement",
+          "result": "positive",
+          "level": "SDK-free",
+          "demonstrates": "Missing, unknown, mismatched or duplicate Float32 agreements leave discovery entirely unpublished, including other valid products."
+        },
         {
           "path": "tests/provider_tests.cpp",
           "scenario": "factory_initialization_and_channel_identity",

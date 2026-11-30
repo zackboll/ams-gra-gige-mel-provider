@@ -49,7 +49,11 @@ Implement the state operations:
 [`MonoFreeRunningProfile` and `MonoFreeRunningProfileState`](../src/profiles/mono_free_running_profile.hpp)
 implement these interfaces for untriggered Continuous acquisition, manual
 exposure, integer-Hz rate control, and single Mono8 or explicitly little-endian
-unpacked Mono12/Mono16 images. The existing factory returns the default profile. It
+unpacked Mono12/Mono16 and qualified Mono32f images. Mono32f admission requires
+matching PFNC `0x0120012F` and native Little stream order. `Mono32` and `Data32f`
+are not default-profile aliases; SDK capacity or width alone is not identity or
+byte-order evidence. This admission is separate from the per-product Float32
+MEL deployment agreement. The existing factory returns the default profile. It
 uses the existing `mono_free_running` algorithms: first-implemented aliases,
 checked units/conversions, dynamic constraints, ordered ROI/timing writes,
 partial-write diagnostics and truthful readback.
