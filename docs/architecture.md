@@ -84,6 +84,12 @@ source lease retirement and explicit consumer release as the integer routes;
 neither format nor geometry is a routing key. MEL is not self-describing for
 the binary32 encoding. See [representation and agreement](pixel-representation.md).
 
+**GIGE-MEL-MSTREAM-003:** an explicitly selected fixed profile can map two
+native GVSP destinations on one Aravis device to independently identified
+Image products. A device-wide command owner serializes startup and teardown;
+each native receiver owns its own pool and receive generation. The common MEL
+provider still owns product routing. See the [SDK and lock-order audit](tasks/GIGE-MEL-MSTREAM-003-design.md).
+
 This repository implements a **native C++ provider of the AMS-GRA IR MEL API**. The default image source is deterministic synthetic. Optional Aravis and Pleora adapters supply real SDK control and source acquisition; production MEL image delivery remains gated by timestamp and camera-profile qualification.
 
 **Current SDK status.** Aravis 0.8.36 and Pleora eBUS Pv 6.5.3.7155 are

@@ -302,6 +302,8 @@ public:
         auto policy = profile_->open(features);
         if (!policy) return policy.error();
         if (!policy.value()) return Error{ErrorCode::invalid_state, "profile open returned null state"};
+        if (policy.value()->native_image_plan())
+            return Error{ErrorCode::unsupported, "Pleora does not implement fixed native image transport plans"};
         if (auto s = state->connected(); !s) return s.error();
         state->policy = std::move(policy).value();
         state->capabilities = state->policy->capabilities();

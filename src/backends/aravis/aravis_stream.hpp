@@ -4,7 +4,9 @@
 // concrete stream stay in aravis_stream.cpp; device ownership and close
 // stay in aravis_backend.cpp. Never installed.
 #include "aravis_native.hpp"
+#include "profiles/camera_profile.hpp"
 
+#include <atomic>
 #include <mutex>
 
 namespace gige_mel::backend::profiles {
@@ -50,17 +52,17 @@ struct DeviceCore {
     const std::shared_ptr<const TestHooks> hooks;
     const std::shared_ptr<ControlLoss> control_loss;
     gulong loss_handler{0}; // D; disconnected before releasing the native device
-    // Three distinct private concepts (GIGE-MEL-009-R1):
-    //  - receiver ownership: `active`, the run owning a native stream;
-    //  - camera-command outcome: `acquisition` and the wrapper token `owner`
-    //    that started it or must recover it (meaningful unless `none`);
-    //  - history: `fault`, a failure from the void stop() interface kept for
-    //    one report by close(); never itself an admission gate.
-    // Invariants after every public operation: `owned` <=> `active` is set;
-    // `uncertain` => no active run. Retiring a native receiver never proves
-    // that AcquisitionStop succeeded; only a successful command clears it.
-    std::shared_ptr<Run> active; // the run owning native acquisition, if any
-    std::shared_ptr<Run> latest; // most recent successful run (restart lease rule)
+    // D guards membership, the fixed plan, and native setup/cleanup. One command
+    // outcome for the whole device; `owner` grants explicit stop recovery only
+    // to the responsible wrapper (or 0 for a failed, unpublished batch).
+    std::vector<std::shared_ptr<Run>> active;
+    std::shared_ptr<Run> latest; // legacy singleton restart lease rule only
+    // Shared only with native buffer storage, never owning DeviceCore in return.
+    std::shared_ptr<std::atomic<std::size_t>> image_bytes;
+    std::optional<profiles::NativeImagePlan> image_plan;
+    StreamTopology topology;
+    bool setup_fenced{false}; // independent of command uncertainty/control loss
+    std::optional<Error> setup_fault;
     Acquisition acquisition{Acquisition::none};
     std::uint64_t owner{0};             // AravisStream token; 0 = none
     const char* attempted{nullptr};     // command(s) behind the current state (static text)
@@ -81,6 +83,10 @@ std::uint64_t active_generation_locked(const DeviceCore& core) noexcept;
 Error uncertain_refusal(const DeviceCore& core, const std::string& what);
 Status stop_command_locked(DeviceCore& core, const char* recovered_by);
 void retire_locked(DeviceCore& core, bool closing, std::optional<Error>* close_failure = nullptr) noexcept;
+Status discover_native_images_locked(DeviceCore& core);
+Error setup_refusal(const DeviceCore& core);
+Result<std::vector<std::unique_ptr<IFrameStream>>> start_native_images_locked(
+    const std::shared_ptr<DeviceCore>& core, std::span<const StreamId> selected, std::uint64_t generation);
 
 // Construct a stopped wrapper, retaining the device state without native I/O.
 std::unique_ptr<IFrameStream> make_stream(std::shared_ptr<DeviceCore> core);

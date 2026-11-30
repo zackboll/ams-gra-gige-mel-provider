@@ -112,6 +112,14 @@ if(BUILD_TESTING)
   # another process that binds it (ctest -j).
   set_tests_properties(aravis_gige_loopback_contract PROPERTIES TIMEOUT 600 RESOURCE_LOCK gige_gvcp_loopback_3956)
 
+  add_executable(aravis_multistream_contract_tests tests/aravis_multistream_contract.cpp
+    tests/support/aravis_multistream_wire.cpp tests/support/aravis_virtual_clock.cpp
+    tests/support/tsan_gige_loopback_sdk.cpp)
+  target_link_libraries(aravis_multistream_contract_tests PRIVATE gige_mel_provider gige_mel_aravis_test_support
+    gige_mel_build_options Threads::Threads)
+  add_test(NAME aravis_multistream_contract COMMAND aravis_multistream_contract_tests)
+  set_tests_properties(aravis_multistream_contract PROPERTIES TIMEOUT 90 RESOURCE_LOCK gige_gvcp_loopback_3956)
+
   # GIGE-MEL-018: OPT-IN physical-camera MEL test. Default OFF; hosted CI
   # never enables it. Needs a reachable camera that already satisfies the
   # profile; the test writes no camera feature.

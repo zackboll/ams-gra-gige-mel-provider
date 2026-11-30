@@ -299,6 +299,23 @@ provides the capability, and keeps the module mapped until the bridge's state
 reference retires. `navigation_handler.hpp` is in the build-identity closure, so
 modules built before GIGE-MEL-047 are refused and must be rebuilt with the host.
 
+## Fixed native transport declarations
+
+`ICameraProfileState::native_image_plan()` is opt-in and I/O-free. A plan maps
+qualified native channels to stable transport and product IDs and declares
+representation, effective timing and geometry, expected native `PayloadSize`,
+and permission to select, join and retire during acquisition. The companion
+`verify_native_image()` performs read-only checks in the adapter's serialized,
+selected-channel context; it must verify exact PFNC, independent endian evidence,
+and current configuration/payload. Do not infer product facts from channel count.
+
+The declaration is backend-independent; current native multi-stream support is
+Aravis only. Its test profile opts in for an exact controlled model; stock Fake,
+default profiles and Cognex do not opt in. Merely exposing multiple channels is
+not permission to change a selector or destination. Batch-only forbids live
+join; Aravis multi-stream still requires safe independent retirement. The current
+MEL provider cannot enable a complete batch at once. See the [native audit](tasks/GIGE-MEL-MSTREAM-003-design.md).
+
 ## Matched-C++ dynamic modules, v1 (GIGE-MEL-035)
 
 See the [independent build example](../examples/profile_module/README.md),
@@ -314,7 +331,7 @@ gige_mel_camera_profile_module_v1() noexcept;
 ```
 
 The static borrowed descriptor contains uint32 API version (1), exact structure
-size, profile-interface version (1), explicit Aravis/Pleora compatibility bits,
+size, profile-interface version (2), explicit Aravis/Pleora compatibility bits,
 bounded NUL-terminated build identity, profile ID, vendor and module version, and
 noexcept create/destroy function pointers. It must remain immutable until unload.
 Unknown versions, sizes, flags, missing metadata or callbacks are rejected before
@@ -322,6 +339,11 @@ creation. The factory writes a project diagnostic into a host-owned buffer and
 returns int32 zero with a nonnull owned profile on success, nonzero on error.
 The host validates `id()` against the descriptor before registration. Destruction
 uses the matching module callback exactly once, including error cleanup.
+
+Revision 2 adds the two native transport state methods above. Defaults preserve
+legacy source behavior, but v1 binaries must be rebuilt against the exact new
+headers and build identity. The descriptor layout, discovery symbol, and
+installed provider/backend headers are unchanged.
 
 Use `guarded_create` to catch standard and unknown factory exceptions in-module;
 neither discovery nor destruction may throw. Violating a noexcept callback is a

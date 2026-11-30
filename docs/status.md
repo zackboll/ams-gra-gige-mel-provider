@@ -38,6 +38,11 @@ channel under one Control. The test-only recording adds two products on one
 transport. Neither changes factory selection or qualifies native SDK multi-stream
 reception, auxiliary payload interpretation or physical optics/timestamps.
 
+The [controlled Aravis multi-stream path](tasks/GIGE-MEL-MSTREAM-003-design.md)
+uses two actual GVSP receivers on one simulated GigE device. Its live-join
+profile also supports sequential MEL Image enable with the fixture clock; it
+does not change supported hardware profiles or authorize a production timestamp.
+
 The [reusable monochrome defaults](camera-profile-authoring.md#reusing-the-monochrome-defaults)
 are internal and uninstalled. Cognex inherits capabilities and actual readback
 while retaining model-specific admission. [QE-SDKFREE-PROFILE-POLICY](qualification-evidence.md#sdk-free-provider-and-profiles)
