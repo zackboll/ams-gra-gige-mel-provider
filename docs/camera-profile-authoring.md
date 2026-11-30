@@ -49,7 +49,7 @@ Implement the state operations:
 [`MonoFreeRunningProfile` and `MonoFreeRunningProfileState`](../src/profiles/mono_free_running_profile.hpp)
 implement these interfaces for untriggered Continuous acquisition, manual
 exposure, integer-Hz rate control, and single Mono8 or explicitly little-endian
-unpacked Mono12 images. The existing factory returns the default profile. It
+unpacked Mono12/Mono16 images. The existing factory returns the default profile. It
 uses the existing `mono_free_running` algorithms: first-implemented aliases,
 checked units/conversions, dynamic constraints, ordered ROI/timing writes,
 partial-write diagnostics and truthful readback.

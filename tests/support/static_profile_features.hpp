@@ -37,6 +37,10 @@ public:
         if (found == strings_.end()) return missing(name);
         return found->second;
     }
+    b::Result<std::int64_t> read_enum_value(std::string_view name) override {
+        if (name == "PixelFormat") return 0x01080001;
+        return missing(name);
+    }
     b::Result<bool> read_boolean(std::string_view name) override { return missing(name); }
     b::Result<bool> enum_entry_available(std::string_view name, std::string_view entry) override {
         const auto found = strings_.find(name);

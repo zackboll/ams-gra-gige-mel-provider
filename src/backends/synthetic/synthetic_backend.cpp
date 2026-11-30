@@ -46,6 +46,7 @@ struct SourceState {
     ImageProductDescriptor product;
     CameraConfiguration running_configuration;
     std::size_t row_stride{};
+    std::size_t sample_bytes{};
     bool running{false};
     bool receiver_open{false};
     std::uint64_t stream_generation{0};
@@ -81,9 +82,17 @@ struct DeviceState {
                          "Release outstanding backend frames before restarting this source pool");
         }
         const auto& p = source.product;
-        const auto layout = *image_layout(p.pixel_format, p.configuration.width, p.configuration.height);
+        const auto layout = *image_layout(p.representation, p.configuration.width, p.configuration.height);
+        const auto span = minimum_source_span(layout, p.configuration.height, p.row_stride_bytes.value_or(layout.row_bytes));
+        if (!span || (p.span_bytes && *p.span_bytes < *span))
+            return error(ErrorCode::invalid_argument, "Synthetic source stride/span does not cover image rows");
+        const auto capacity = p.span_bytes.value_or(*span);
+        constexpr std::size_t pool_limit = 64 * 1024 * 1024; // includes native row padding
+        const auto pool_bytes = checked_size_product(capacity, pool_size);
+        if (!pool_bytes || *pool_bytes > pool_limit)
+            return error(ErrorCode::resource_exhausted, "Synthetic source pool exceeds its byte budget");
         std::vector<Slot> slots(pool_size);
-        for (auto& slot : slots) slot.bytes.resize(p.span_bytes.value_or(layout.image_bytes));
+        for (auto& slot : slots) slot.bytes.resize(capacity);
         return slots;
     }
 
@@ -93,7 +102,8 @@ struct DeviceState {
         source.running_configuration = source.product.configuration;
         const auto& c = source.running_configuration;
         source.row_stride = source.product.row_stride_bytes.value_or(
-            image_layout(source.product.pixel_format, c.width, c.height)->row_bytes);
+            image_layout(source.product.representation, c.width, c.height)->row_bytes);
+        source.sample_bytes = source.product.representation.sample.storage_bits / 8;
         source.configuration_generation = configuration_generation;
         ++source.stream_generation;
         source.running = true;
@@ -204,8 +214,8 @@ public:
                 }
                 const auto config = s.running_configuration;
                 const auto frame_id = s.next_frame_id++;
-                const auto format = s.product.pixel_format;
-                const auto layout = *image_layout(format, config.width, config.height);
+                const auto format = s.product.representation;
+                const auto sample_bytes = s.sample_bytes;
                 const auto stride = s.row_stride;
                 free_slot->in_use = true;
 
@@ -213,10 +223,7 @@ public:
                 descriptor.width = config.width;
                 descriptor.height = config.height;
                 descriptor.row_stride_bytes = stride;
-                descriptor.pixel_format = format;
-                descriptor.storage_bits_per_pixel = layout.storage_bits;
-                descriptor.significant_bits_per_pixel = layout.significant_bits;
-                descriptor.byte_order = layout.byte_order;
+                descriptor.representation = format;
                 descriptor.native_frame_id = frame_id;
                 descriptor.stream_generation = generation;
                 descriptor.configuration_generation = s.configuration_generation;
@@ -238,7 +245,6 @@ public:
                 // A committed slot pins the pool across stop/close. Do the
                 // pixel work without blocking commands or other receivers.
                 lock.unlock();
-                const auto sample_bytes = layout.storage_bits / 8;
                 for (std::uint32_t y = 0; y < config.height; ++y) {
                     for (std::uint32_t x = 0; x < config.width; ++x) {
                         const auto offset = y * stride + static_cast<std::size_t>(x) * sample_bytes;
@@ -292,15 +298,13 @@ public:
         CameraCapabilities caps;
         if (state_->multi) {
             // No authoritative legacy Image view. Use stream_topology().
-            caps.mono8 = false;
             caps.sensor_width = caps.sensor_height = 0;
             return caps;
         }
         // The deterministic generator introduces no defective pixels; this is
         // a source invariant, not a measurement or physical-sensor calibration.
         caps.known_empty_defect_map = true;
-        caps.pixel_format = state_->sources.front().product.pixel_format;
-        caps.mono8 = caps.pixel_format == PixelFormat::mono8;
+        caps.representation = state_->sources.front().product.representation;
         return caps;
     }
 
@@ -325,7 +329,13 @@ public:
         if (state_->active_receivers != 0) {
             return error(ErrorCode::invalid_state, "Stop the stream before applying configuration");
         }
-        state_->sources.front().product.configuration = config;
+        auto& product = state_->sources.front().product;
+        if (product.row_stride_bytes) {
+            const auto layout = image_layout(product.representation, config.width, config.height);
+            if (!layout || !minimum_source_span(*layout, config.height, *product.row_stride_bytes))
+                return error(ErrorCode::invalid_argument, "ROI cannot fit the fixed synthetic row stride");
+        }
+        product.configuration = config;
         return config;
     }
 
@@ -425,7 +435,8 @@ public:
         if (multi_) return std::vector<DeviceInfo>{{"synthetic-multi", "synthetic-multi-0",
                                                    "Deterministic two-stream camera"}};
         return std::vector<DeviceInfo>{{"synthetic", "synthetic-0",
-            options_.pixel_format == PixelFormat::mono12 ? "Deterministic Mono12 camera" : "Deterministic Mono8 camera"}};
+            options_.representation == mono16 ? "Deterministic Mono16 camera" :
+            options_.representation == mono12 ? "Deterministic Mono12 camera" : "Deterministic Mono8 camera"}};
     }
 
     Result<std::shared_ptr<ICameraDevice>> open(std::string_view device_id) override {
@@ -434,6 +445,8 @@ public:
         if (options_.frame_pool_size == 0 || options_.frame_pool_size > 64) {
             return error(ErrorCode::invalid_argument, "Synthetic frame pool size must be in [1,64]");
         }
+        if (options_.representation != mono8 && options_.representation != mono12 && options_.representation != mono16)
+            return error(ErrorCode::unsupported, "Unsupported synthetic pixel representation");
         const auto valid = validate(options_.initial_configuration);
         if (!valid) {
             return valid.error();
@@ -447,7 +460,7 @@ public:
         }
         try {
             auto topology = multi_ ? synthetic::multi_stream_topology() : StreamTopology{{{StreamId{}}}, {
-                {ImageProductId{}, StreamId{}, options_.pixel_format, options_.initial_configuration, {}, {}}
+                {ImageProductId{}, StreamId{}, options_.representation, options_.initial_configuration, options_.row_stride_bytes, {}}
             }};
             if (auto valid_topology = validate_stream_topology(topology); !valid_topology) {
                 if (!multi_) return error(ErrorCode::unsupported, "Unsupported synthetic pixel profile");

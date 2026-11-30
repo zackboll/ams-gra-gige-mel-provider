@@ -138,8 +138,8 @@ public:
         return representation_->preflight(features);
     }
     p::FrameDecision validate_frame(const p::NativeFrameFacts& facts, const b::CameraConfiguration& frozen,
-                                    b::PixelFormat pixel_format) const override {
-        return representation_->validate_frame(facts, frozen, pixel_format);
+                                    b::PixelRepresentation representation) const override {
+        return representation_->validate_frame(facts, frozen, representation);
     }
 
     /// Fixture policy: Aligning is unsupported; each position variance must not

@@ -82,7 +82,7 @@ public:
     /// @note May run concurrently during receive. Use immutable facts or
     /// synchronized instrumentation; no native I/O, borrowing of SDK state, or
     /// assumption that the device operation lock is held.
-    virtual FrameDecision validate_frame(const NativeFrameFacts&, const CameraConfiguration&, PixelFormat) const = 0;
+    virtual FrameDecision validate_frame(const NativeFrameFacts&, const CameraConfiguration&, PixelRepresentation) const = 0;
 };
 
 /// @brief Internal camera-model policy, constructed without opening a device.

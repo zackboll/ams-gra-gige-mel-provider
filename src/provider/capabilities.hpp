@@ -5,6 +5,9 @@
 namespace gige_mel {
 namespace [[gnu::visibility("hidden")]] provider_detail {
 
+std::optional<backend::ImageLayout> mel_image_layout(backend::PixelRepresentation p,
+                                                     const backend::CameraConfiguration& c);
+
 /// Check supported packed output layout, ROI containment in sensor pixels and
 /// MEL byte-count representability. Not a validation of all backend controls.
 bool valid_layout(const backend::CameraConfiguration& c, const backend::CameraCapabilities& caps);

@@ -51,7 +51,7 @@ public:
         return frozen;
     }
     p::FrameDecision validate_frame(const p::NativeFrameFacts& facts, const b::CameraConfiguration& frozen,
-                                    b::PixelFormat format) const override {
+                                    b::PixelRepresentation format) const override {
         ++counts_->frames;
         auto decision = representation_->validate_frame(facts, frozen, format);
         if (decision.verdict == p::FrameVerdict::accept && facts.frame_id % 2 != 0)

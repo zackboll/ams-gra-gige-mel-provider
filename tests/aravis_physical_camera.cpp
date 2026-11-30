@@ -122,7 +122,7 @@ private:
         d.context = buffer.getContext();
         for (const auto& [address, context] : registered)
             d.registered = d.registered || (address == d.address && context == d.context);
-        const auto format = header.getBitsPerPixel() == 16 ? backend::PixelFormat::mono12 : backend::PixelFormat::mono8;
+        const auto format = header.getBitsPerPixel() == 16 ? backend::mono12 : backend::mono8;
         const auto layout = backend::image_layout(format, header.getWidth(), header.getHeight());
         if (!layout) return;
         const auto size = layout->image_bytes;
@@ -246,16 +246,15 @@ void check_published(const Delivery& d, const vc::Model& model, const backend::C
     CHECK(s.run == run && s.substituted);
     CHECK(unqualified(s.original.timestamp)); // a genuine production adapter frame
     CHECK(s.original.configuration == c && s.original.width == c.width && s.original.height == c.height);
-    const auto layout = backend::image_layout(s.original.pixel_format, c.width, c.height);
+    const auto layout = backend::image_layout(s.original.representation, c.width, c.height);
     CHECK(layout && s.original.status == backend::FrameStatus::complete);
-    CHECK(s.original.storage_bits_per_pixel == layout->storage_bits &&
-          s.original.significant_bits_per_pixel == layout->significant_bits && s.original.byte_order == layout->byte_order);
+    CHECK(s.original.representation == backend::mono8 || s.original.representation == backend::mono12);
     CHECK(d.source_lease_retired && d.matches_sdk); // destination == genuine SDK bytes, row by row
     CHECK(d.non_sentinel > 0);                   // the consumer memory was really written
     const auto declared = vc::nominal(model, s.sequence);
     CHECK(declared && d.header.getSystemTime() == declared->value); // TEST MODEL value, not camera time
     const auto& h = d.header;
-    CHECK(h.getWidth() == c.width && h.getHeight() == c.height && h.getBitsPerPixel() == layout->storage_bits && h.getNumBands() == 1);
+    CHECK(h.getWidth() == c.width && h.getHeight() == c.height && h.getBitsPerPixel() == layout->storage_bits_per_pixel && h.getNumBands() == 1);
     CHECK(h.getFormat() == ir::PixelFormat::Mono && h.getImageType() == ir::ImageType::Staring);
     CHECK(h.getColumnOffset() == c.offset_x && h.getRowOffset() == c.offset_y);
     CHECK(h.getIntegrationTime() == c.exposure); // actual configuration readback

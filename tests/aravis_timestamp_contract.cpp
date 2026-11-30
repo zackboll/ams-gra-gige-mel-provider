@@ -393,9 +393,7 @@ bool same_timestamp(const backend::FrameTimestamp& a, const backend::FrameTimest
 // Every descriptor field except the timestamp is preserved by the decorator.
 bool same_except_timestamp(const backend::FrameDescriptor& a, const backend::FrameDescriptor& b) {
     return a.width == b.width && a.height == b.height && a.row_stride_bytes == b.row_stride_bytes &&
-           a.storage_bits_per_pixel == b.storage_bits_per_pixel &&
-           a.significant_bits_per_pixel == b.significant_bits_per_pixel && a.bands == b.bands &&
-           a.pixel_format == b.pixel_format && a.byte_order == b.byte_order && a.status == b.status &&
+           a.representation == b.representation && a.status == b.status &&
            a.native_frame_id == b.native_frame_id && a.stream_generation == b.stream_generation &&
            a.configuration_generation == b.configuration_generation && a.configuration == b.configuration;
 }
@@ -413,7 +411,7 @@ void check_published(const Delivery& d, const vc::Model& model, const backend::C
     CHECK(unqualified(o.timestamp));
     CHECK(same_except_timestamp(o, v));
     CHECK(o.configuration == c && o.width == c.width && o.height == c.height && o.row_stride_bytes == c.width);
-    CHECK(o.pixel_format == backend::PixelFormat::mono8 && o.status == backend::FrameStatus::complete);
+    CHECK(o.representation == backend::mono8 && o.status == backend::FrameStatus::complete);
     CHECK(s.delivered_data == s.original_data && s.delivered_size == s.original_size);
     const auto declared = vc::nominal(model, s.sequence);
     CHECK(declared && same_timestamp(v.timestamp, *declared));

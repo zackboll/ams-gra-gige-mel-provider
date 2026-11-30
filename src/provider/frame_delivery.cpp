@@ -115,16 +115,15 @@ bool valid_frame(const Runtime& runtime, const ImageTransport& receiver, const I
     const auto& c = p.configuration;
     const auto& l = route.layout;
     if (d.configuration != c || d.width != c.width || d.height != c.height ||
-        d.pixel_format != p.pixel_format || d.storage_bits_per_pixel != l.storage_bits ||
-        d.significant_bits_per_pixel != l.significant_bits || d.byte_order != l.byte_order || d.bands != 1 ||
+        d.representation != p.representation ||
         d.configuration_generation != receiver.generation || (!runtime.legacy_image && d.stream_generation == 0) ||
         (run && d.stream_generation != *run) || d.status != backend::FrameStatus::complete ||
         !d.timestamp.valid || d.timestamp.domain != runtime.settings.timestamp_domain ||
         d.timestamp.event != backend::TimestampEvent::integration_start ||
-        (p.row_stride_bytes && d.row_stride_bytes != *p.row_stride_bytes) || d.row_stride_bytes < l.row_bytes ||
-        d.height - 1 > (std::numeric_limits<std::size_t>::max() - l.row_bytes) / d.row_stride_bytes)
+        (p.row_stride_bytes && d.row_stride_bytes != *p.row_stride_bytes))
         return false;
-    return frame.bytes().data() && frame.bytes().size() >= (d.height - 1) * d.row_stride_bytes + l.row_bytes &&
+    const auto span = backend::minimum_source_span(l, d.height, d.row_stride_bytes);
+    return span && frame.bytes().data() && frame.bytes().size() >= *span &&
         (!p.span_bytes || frame.bytes().size() >= *p.span_bytes);
 }
 
@@ -248,8 +247,8 @@ void ChannelCore::deliver_image(const std::shared_ptr<Runtime>& runtime, ImageTr
     header.setIntegrationTime(d.configuration.exposure);
     header.setWidth(d.width);
     header.setHeight(d.height);
-    header.setBitsPerPixel(layout.storage_bits);
-    header.setNumBands(d.bands);
+    header.setBitsPerPixel(static_cast<std::uint32_t>(layout.storage_bits_per_pixel));
+    header.setNumBands(d.representation.components_per_pixel);
     header.setFormat(ir::PixelFormat::Mono);
     header.setFrameID(static_cast<std::uint32_t>(d.native_frame_id & 0xffffffffULL));
     header.setSubframeID(0);

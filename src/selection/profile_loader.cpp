@@ -38,7 +38,7 @@ public:
         return state_->apply(f, r, c, w);
     }
     b::Result<b::CameraConfiguration> preflight(b::device_features::IDeviceFeatures& f) const override { return state_->preflight(f); }
-    p::FrameDecision validate_frame(const p::NativeFrameFacts& f, const b::CameraConfiguration& c, b::PixelFormat format) const override {
+    p::FrameDecision validate_frame(const p::NativeFrameFacts& f, const b::CameraConfiguration& c, b::PixelRepresentation format) const override {
         return state_->validate_frame(f, c, format);
     }
 private:

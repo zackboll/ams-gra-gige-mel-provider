@@ -26,13 +26,9 @@ operations; do not call provider or consumer code from a sink. See
 [navigation backend forwarding](navigation-backend-forwarding.md) for data,
 failure, lifetime and test contracts. No production navigation transport exists.
 
-GIGE-MEL-022 adds explicit CameraCapabilities.pixel_format selection and
-PixelFormat::mono12, not a CameraConfiguration selector. See
-[Mono12](mono12-image-profile.md): checked two-byte layouts, LSB alignment,
-independently established little-endian words, minimal last-row spans and
-immutable per-device format. The old Mono8 default is unchanged. PFNC alone
-does not establish word endianness. Historical Mono8-only references below
-describe the original profile, not a limitation of the current provider.
+The [pixel representation contract](pixel-representation.md) separates
+per-product descriptors from native identities and checked source/destination
+layout. Selecting an image format is not a CameraConfiguration operation.
 
 The project-owned source contract is [`include/gige_mel/backend.hpp`](../include/gige_mel/backend.hpp), in namespace `gige_mel::backend`. The SDK-free implementation is [`synthetic/synthetic_backend.cpp`](../src/backends/synthetic/synthetic_backend.cpp).
 
@@ -168,13 +164,13 @@ The current `CameraConfiguration` is a complete typed snapshot:
 | `exposure` | Integration duration as `std::chrono::nanoseconds` |
 
 The current monochrome profile is staring, one band, free-running, with Mono8
-or explicitly admitted unpacked little-endian Mono12. Do not silently add Bayer
+or explicitly admitted unpacked little-endian Mono12 or Mono16. Do not silently add Bayer
 conversion, free-running/trigger switching, fractional-rate rounding,
 auto-exposure, or arbitrary gain controls under the same semantics.
 
 `CameraCapabilities` exposes sensor bounds, ROI increments, rate limits, minimum
-exposure, an explicit `pixel_format`, and evidence/support flags including
-`mono8`, `external_trigger`, `external_buffer_acquisition` and `known_empty_defect_map`.
+exposure, a singleton `representation`, and evidence/support flags including
+`external_trigger`, `external_buffer_acquisition` and `known_empty_defect_map`.
 Do not interpret scalar envelopes as every admissible combination: profiles
 enforce fresh coupled bounds and discrete-rate policy. Fractional configuration
 rates and runtime format switching are not represented. Extend the model only
@@ -195,7 +191,7 @@ registration and lifetime contract in [camera-profile authoring](camera-profile-
 | Width/height/offset | Feature names, limits/increments, order of updates, acquisition-stop requirement | Read/write typed native features and report actual values |
 | Integration time | Which exposure feature exists; nanoseconds versus its native unit; allowed rounding | Convert with overflow checks, set, read back, and report the actual duration |
 | Frame rate | Whether rate control is enabled; allowable rate; coupling to exposure and trigger mode | Perform native operations without hidden unrelated changes |
-| Monochrome payload | Admit the current Mono8 or independently established Mono12 representation, geometry and spans | Decode native facts and describe actual returned bytes; do not silently change pixel format |
+| Monochrome payload | Admit the observed Mono8, Mono12 or Mono16 representation, geometry and spans | Decode native facts and describe actual returned bytes; do not silently change pixel format |
 | Camera status | Which events or polling values describe connection/acquisition faults | Translate vendor events into project errors/state |
 
 SFNC is useful naming guidance, but SDK convenience methods can have broader effects than a single feature write. For example, Aravis documents its exposure API in microseconds and states that its frame-rate setter disables triggers. The adapter/profile must account for those behaviors; it cannot assume an exposure number is already nanoseconds or that a frame-rate update preserves trigger configuration. See the official [Aravis camera API][aravis-camera].
@@ -219,8 +215,7 @@ The initial contract represents host-readable bytes. GPU pointers and RDMA regis
 | Descriptor field | Adapter obligation |
 | --- | --- |
 | `width`, `height`, `row_stride_bytes` | Actual image layout, with padding represented in stride |
-| `storage_bits_per_pixel`, `significant_bits_per_pixel` | Distinguish storage representation from sensor dynamic range |
-| `bands`, `pixel_format`, `byte_order` | Actual data organization; selected Mono8 or unpacked Mono12 must satisfy the [image format contract](mono12-image-profile.md), including independent byte-order evidence |
+| `representation` | Actual encoding, storage/significant bits, alignment, byte order and component organization; must match the admitted product. See the [image format contract](pixel-representation.md). |
 | `status` | Mark incomplete images truthfully; a received buffer is not necessarily a complete image |
 | `native_frame_id` | Preserve the native ID in its available width; MEL conversion/wrap policy belongs in the shared runtime |
 | `stream_generation` | Distinguish stream restarts and stale deliveries |
@@ -272,7 +267,7 @@ A future adapter should expose enough diagnostics to identify source pool pressu
 
 1. Acquire an SDK-owned or SDK-managed source buffer normally.
 2. Return it as a backend lease with accurate metadata.
-3. The provider copies/repackages only validated rows of the selected Mono8 or Mono12 representation into a free registered MEL buffer.
+3. The provider copies/repackages only validated rows of the admitted representation into a free registered MEL buffer.
 4. Release the source lease independently of the consumer's destination lease.
 
 This is the required first implementation path. It avoids assuming every SDK accepts an arbitrary consumer allocation and lets source layouts differ from the published tight layout.

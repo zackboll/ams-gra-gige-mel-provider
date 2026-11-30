@@ -246,7 +246,7 @@ void enumeration_and_owned_values() {
     const auto opened = envelope(unavailable);
     unavailable.nodes["PixelFormat"].entries["Mono8"] = false;
     const auto snapshot = profile::read_snapshot(unavailable);
-    CHECK(snapshot && !snapshot.value().mono8_available);
+    CHECK(snapshot && !snapshot.value().pixel_format_available);
     expect_error(profile::read_configuration(unavailable, opened, connected), backend::ErrorCode::unsupported, "Mono8");
     CHECK(unavailable.writes().empty());
 
@@ -265,6 +265,7 @@ void enumeration_and_owned_values() {
 
     auto mono12 = baseline();
     mono12.nodes["PixelFormat"] = text_node("Mono12");
+    mono12.nodes["PixelFormat"].integer.value = backend::profiles::pfnc_mono12;
     mono12.nodes["DeviceStreamChannelEndianness"] = text_node("Little", Kind::string);
     mono12.on_call = [](RecordingFeatures& device, const Call& call) -> std::optional<backend::Error> {
         // A later operation invalidates the fixture's original backing text.
@@ -275,9 +276,9 @@ void enumeration_and_owned_values() {
         return std::nullopt;
     };
     const auto copied = profile::read_snapshot(mono12);
-    CHECK(copied && copied.value().pixel_format == "Mono12" && copied.value().mono12_available && !copied.value().mono8_available);
+    CHECK(copied && copied.value().pixel_format == "Mono12" && copied.value().pixel_format_available);
     CHECK(copied.value().exposure_us.unit == "us" && copied.value().pixel_endianness == "Little");
-    CHECK(profile::capabilities_from(copied.value()).value().pixel_format == backend::PixelFormat::mono12);
+    CHECK(profile::capabilities_from(copied.value()).value().representation == backend::mono12);
 }
 
 void fresh_snapshot_before_any_write() {

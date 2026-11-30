@@ -302,8 +302,8 @@ bool unqualified(const backend::FrameTimestamp& t) {
 void check_frame(const backend::FrameLease& frame, const backend::CameraConfiguration& c, std::uint64_t generation) {
     const auto& d = frame.descriptor();
     CHECK(d.width == c.width && d.height == c.height && d.row_stride_bytes == c.width);
-    CHECK(d.storage_bits_per_pixel == 8 && d.significant_bits_per_pixel == 8 && d.bands == 1);
-    CHECK(d.pixel_format == backend::PixelFormat::mono8 && d.byte_order == backend::ByteOrder::not_applicable);
+    CHECK(d.representation.sample.storage_bits == 8 && d.representation.sample.significant_bits == 8 && d.representation.components_per_pixel == 1);
+    CHECK(d.representation == backend::mono8 && d.representation.sample.byte_order == backend::ByteOrder::not_applicable);
     CHECK(d.status == backend::FrameStatus::complete);
     CHECK(d.configuration == c && d.configuration_generation == generation);
     CHECK(d.stream_generation != 0 && d.native_frame_id >= 1 && d.native_frame_id <= 65535);
@@ -472,7 +472,7 @@ void configuration_over_gvcp() {
     const auto initial = device->configuration();
     CHECK(initial && initial.value() == fake_default);
     const auto caps = device->capabilities();
-    CHECK(caps.sensor_width == 2048 && caps.sensor_height == 2048 && caps.mono8);
+    CHECK(caps.sensor_width == 2048 && caps.sensor_height == 2048 && caps.representation == backend::mono8);
     CHECK(caps.width_increment == 1 && caps.height_increment == 1);
     CHECK(caps.offset_x_increment == 1 && caps.offset_y_increment == 1);
     // The requested profile lies inside the ACTUAL advertised bounds.

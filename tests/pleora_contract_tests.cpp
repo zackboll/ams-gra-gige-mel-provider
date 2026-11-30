@@ -244,6 +244,13 @@ void string_enum_boolean_facts_and_entry_errors() {
     CHECK(take(view.read_float_feature("ExposureTime", ReadAccess::readable)).value == 2000);
     CHECK(owned_float.value == 1000 && owned_float.unit == "us");
     CHECK(owned_string == "original local GenApi fixture");
+    camera.port.integer(fixture::frame_rate_enabled, 1);
+    camera.port.integer(fixture::pixel_format, backend::profiles::pfnc_mono16);
+    CHECK(take(view.read_enum_value("PixelFormat")) == backend::profiles::pfnc_mono16);
+    const auto state = take(backend::profiles::make_mono_free_running_profile()->open(view));
+    CHECK(state->capabilities().representation == backend::mono16 && state->preflight(view));
+    camera.port.integer(fixture::pixel_format, profile::pfnc_mono12);
+    CHECK(!state->preflight(view) && camera.port.write_attempts() == 0);
 }
 
 void cache_freshness_and_dynamic_constraint_order() {
@@ -313,7 +320,7 @@ void unchanged_profile_prevalidation_and_truthful_readback() {
         camera.port.fail_read = fixture::width;
         rejected(state->configuration(view, connected), backend::ErrorCode::io_error, "injected test port read failure");
         camera.port.fail_read.reset();
-        auto source = std::make_shared<pleora_controlled::Source>(backend::PixelFormat::mono8, request);
+        auto source = std::make_shared<pleora_controlled::Source>(backend::mono8, request);
         auto stream = pleora::make_stream(source, state);
         CHECK(stream->start(1));
         loaded = {}; state.reset(); // only the stream retains module/state
@@ -328,7 +335,7 @@ void unchanged_profile_prevalidation_and_truthful_readback() {
         rejected(reopened.profile->open(view), backend::ErrorCode::unsupported, "Mono8");
         camera.port.integer(fixture::pixel_format, profile::pfnc_mono8);
         auto mono_state = take(reopened.profile->open(view));
-        auto mono12_source = std::make_shared<pleora_controlled::Source>(backend::PixelFormat::mono12, request);
+        auto mono12_source = std::make_shared<pleora_controlled::Source>(backend::mono12, request);
         auto mono12_stream = pleora::make_stream(mono12_source, mono_state);
         CHECK(mono12_stream->start(2)); // controlled source bypasses camera preflight intentionally
         rejected(mono12_stream->receive(100ms), backend::ErrorCode::unsupported, "Mono8");
@@ -417,7 +424,7 @@ void unchanged_profile_prevalidation_and_truthful_readback() {
             CHECK(local.port.write_attempts() == 0);
             local.port.integer(fixture::trigger_mode, 0);
             local.port.real(fixture::rate, 20);
-            auto source = std::make_shared<pleora_controlled::Source>(backend::PixelFormat::mono8, requested);
+            auto source = std::make_shared<pleora_controlled::Source>(backend::mono8, requested);
             auto stream = pleora::make_stream(source, state);
             CHECK(stream->start(3));
             bound.reset(); // no catalog/backend/profile remains
@@ -443,7 +450,7 @@ void unchanged_profile_prevalidation_and_truthful_readback() {
     catch (const std::invalid_argument&) { null_rejected = true; }
     CHECK(null_rejected);
     null_rejected = false;
-    try { (void)pleora::make_stream(std::make_shared<pleora_controlled::Source>(backend::PixelFormat::mono8), nullptr); }
+    try { (void)pleora::make_stream(std::make_shared<pleora_controlled::Source>(backend::mono8), nullptr); }
     catch (const std::invalid_argument&) { null_rejected = true; }
     CHECK(null_rejected);
     fixture::Fixture camera;

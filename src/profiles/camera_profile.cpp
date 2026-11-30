@@ -35,7 +35,7 @@ std::vector<std::pair<std::string, std::string>> MonoFreeRunningProfileState::na
     values.emplace_back("OffsetY", integer_text(n.offset_y));
     values.emplace_back(n.frame_rate_feature, float_text(n.frame_rate_hz));
     values.emplace_back(n.exposure_feature, float_text(n.exposure_us));
-    values.emplace_back("PixelFormat", n.pixel_format + (n.mono8_available ? " (Mono8 available)" : " (Mono8 unavailable)"));
+    values.emplace_back("PixelFormat", n.pixel_format + (n.pixel_format_available ? " (available)" : " (unavailable)"));
     values.emplace_back("TriggerSelector", n.trigger_selector.value_or("<absent>"));
     values.emplace_back("TriggerMode", n.trigger_mode.value_or("<absent>"));
     values.emplace_back("ExposureAuto", n.exposure_auto.value_or("<absent>"));
@@ -68,7 +68,7 @@ Result<CameraConfiguration> MonoFreeRunningProfileState::preflight(device_featur
 }
 
 FrameDecision MonoFreeRunningProfileState::validate_frame(const NativeFrameFacts& facts,
-    const CameraConfiguration& frozen, PixelFormat format) const {
+    const CameraConfiguration& frozen, PixelRepresentation format) const {
     return mono::validate_frame(facts, frozen, format);
 }
 

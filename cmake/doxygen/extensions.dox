@@ -42,7 +42,7 @@ provenance. See @ref src/profiles/frame_policy.hpp "frame facts and layout sourc
 
 @ref gige_mel::backend::profiles::MonoFreeRunningProfile and
 @ref gige_mel::backend::profiles::MonoFreeRunningProfileState implement the
-untriggered Continuous, manual-exposure Mono8 and unpacked little-endian Mono12
+untriggered Continuous, manual-exposure Mono8 and unpacked little-endian Mono12/Mono16
 assumptions. For a derived model, override
 @ref gige_mel::backend::profiles::MonoFreeRunningProfile::open to construct the
 derived state. The @ref gige_mel::backend::profiles::MonoFreeRunningProfileState::MonoFreeRunningProfileState

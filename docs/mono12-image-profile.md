@@ -2,7 +2,9 @@
 
 ## Scope and selection
 
-Supported formats are **Mono8** and **unpacked Mono12**, one monochrome band.
+This record describes the original **Mono8** and **unpacked Mono12** profile.
+See the [current descriptor contract](pixel-representation.md) for Mono16 and
+the updated backend interface.
 No Mono12Packed, Mono12p, Mono10Packed, Bayer, RGB, multi-band, unpacking,
 scaling, normalization, intensity modification or automatic conversion is added.
 MEL interfaces and factory signatures are unchanged.
@@ -12,7 +14,7 @@ An embedding explicitly selects the internal synthetic profile:
 
 ```cpp
 gige_mel::backend::SyntheticOptions options;
-options.pixel_format = gige_mel::backend::PixelFormat::mono12;
+options.representation = gige_mel::backend::mono12;
 auto backend = gige_mel::backend::make_synthetic_backend(options);
 auto manager = gige_mel::make_api_manager({}, backend);
 ```

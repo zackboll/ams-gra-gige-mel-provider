@@ -119,12 +119,14 @@ int main(int argc, char** argv) {
                     const auto bytes = frame.value().bytes();
                     std::cout << "frame " << d.native_frame_id << ' ' << d.width << 'x' << d.height
                               << " stride " << d.row_stride_bytes
-                              << " format " << (d.pixel_format == backend::PixelFormat::mono8 ? "Mono8" : "Mono12")
+                              << " format " << (d.representation == backend::mono8 ? "Mono8" :
+                                                d.representation == backend::mono12 ? "Mono12" :
+                                                d.representation == backend::mono16 ? "Mono16" : "unsupported")
                               << " bytes " << bytes.size() << " complete=" << (d.status == backend::FrameStatus::complete)
                               << " timestamp invalid\n";
                     if (i == 0 && argc == 5) {
                         // Save every row, unmodified, including any SDK watermark.
-                        FILE* output = d.pixel_format == backend::PixelFormat::mono8 ? std::fopen(argv[4], "wbx") : nullptr;
+                        FILE* output = d.representation == backend::mono8 ? std::fopen(argv[4], "wbx") : nullptr;
                         bool saved = output != nullptr;
                         if (output) {
                             saved = std::fprintf(output, "P5\n# %s\n%u %u\n255\n",

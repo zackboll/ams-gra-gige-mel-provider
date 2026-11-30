@@ -2,7 +2,7 @@
 
 ## Fixed Image products under one Control (GIGE-MEL-MSTREAM-002)
 
-Each admitted Mono8 or unpacked Mono12 product supplies one standard Image
+Each admitted Mono8, unpacked Mono12 or Mono16 product supplies one standard Image
 capability and attachment. Products on the same transport share its source
 receiver and synchronous worker; other transports can dispatch concurrently.
 The SDK-free synthetic and recording fixtures qualify this path, not native
@@ -12,6 +12,11 @@ FOV are not evidence of synchronization or physical optics. The default
 singleton, including its UUID and label, remains unchanged. See the
 [design](tasks/GIGE-MEL-MSTREAM-002-design.md) and
 [consumer example](consumer-integration.md#capture-multiple-image-channels-under-one-control).
+
+[GIGE-MEL-PIXEL-001](pixel-representation.md) freezes the full descriptor per
+product. Mono16 uses the standard MEL Mono format, 16 stored bits and one band.
+Aravis and Pleora have native fixture coverage, not physical or production-time
+qualification. Float32 and uniform multicomponent layouts can be sized only.
 
 ## Virtual stare tasking foundation (GIGE-MEL-045)
 

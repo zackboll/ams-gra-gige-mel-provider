@@ -71,7 +71,8 @@ if(BUILD_TESTING)
   target_link_libraries(aravis_mono12_tests PRIVATE gige_mel_provider gige_mel_aravis_test_support
     gige_mel_build_options Threads::Threads)
   add_test(NAME aravis_mono12_simulated COMMAND aravis_mono12_tests)
-  set_tests_properties(aravis_mono12_simulated PROPERTIES TIMEOUT 30)
+  add_test(NAME aravis_mono16_simulated COMMAND aravis_mono12_tests mono16)
+  set_tests_properties(aravis_mono12_simulated aravis_mono16_simulated PROPERTIES TIMEOUT 30)
 
   # GIGE-MEL-010: native timestamp observation, the shared time-probe routine
   # against the private Fake, and positive/negative MEL publication through a

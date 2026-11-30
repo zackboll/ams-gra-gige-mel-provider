@@ -192,16 +192,16 @@ Result<double> exposure_to_native(std::chrono::nanoseconds exposure) {
 
 Status check_preconditions(const NativeSnapshot& n) {
     const auto unsupported = [](std::string message) { return fail(ErrorCode::unsupported, std::move(message)); };
-    if (n.pixel_format != "Mono8" && n.pixel_format != "Mono12")
-        return unsupported("PixelFormat is '" + n.pixel_format + "'; profile " + std::string(profile_name) +
-                           " requires the camera to be set to Mono8 or unpacked Mono12 beforehand (the adapter never changes it)");
-    if ((n.pixel_format == "Mono8" && !n.mono8_available) ||
-        (n.pixel_format == "Mono12" && !n.mono12_available))
+    const auto expected = n.pixel_format == "Mono8" ? pfnc_mono8 : n.pixel_format == "Mono12" ? pfnc_mono12 :
+                          n.pixel_format == "Mono16" ? pfnc_mono16 : 0u;
+    if (!expected || n.pixel_format_code != expected)
+        return unsupported("Unsupported PixelFormat symbol or PFNC value for '" + n.pixel_format +
+                           "'; select Mono8, unpacked Mono12 or Mono16 explicitly");
+    if (!n.pixel_format_available)
         return unsupported("PixelFormat entry " + n.pixel_format + " is not available");
-    // PFNC §1.1 explicitly does NOT prescribe word endianness. Require a
-    // native declaration instead of inferring it from the code or host CPU.
-    if (n.pixel_format == "Mono12" && n.pixel_endianness != std::optional<std::string>{"Little"})
-        return unsupported("DeviceStreamChannelEndianness must explicitly read Little for unpacked Mono12");
+    // PFNC does not prescribe word order. Require native stream evidence.
+    if (expected != pfnc_mono8 && n.pixel_endianness != std::optional<std::string>{"Little"})
+        return unsupported("DeviceStreamChannelEndianness must explicitly read Little for " + n.pixel_format);
     if (n.trigger_selector && *n.trigger_selector != "FrameStart")
         return unsupported("TriggerSelector is '" + *n.trigger_selector +
                            "'; the profile inspects FrameStart only and does not change the selector");
@@ -274,8 +274,7 @@ Result<CameraCapabilities> capabilities_from(const NativeSnapshot& n) {
     const auto& exposure = n.exposure_us; // bounds validated by check_limits()
     caps.minimum_exposure = std::chrono::nanoseconds{
         std::max<std::int64_t>(1, static_cast<std::int64_t>(std::ceil(exposure.minimum * 1000.0)))};
-    caps.pixel_format = n.pixel_format == "Mono12" ? PixelFormat::mono12 : PixelFormat::mono8;
-    caps.mono8 = caps.pixel_format == PixelFormat::mono8;
+    caps.representation = unpacked_pfnc({n.pixel_format_code}, ByteOrder::little_endian);
     caps.external_trigger = false;
     caps.external_buffer_acquisition = false;
     return caps;
@@ -377,7 +376,7 @@ Status unchanged_profile(const NativeSnapshot& n, const NativeSnapshot& envelope
                                                 "; the published capabilities no longer describe the camera; "
                                                 "close and reopen the device; nothing was written");
     };
-    if (n.pixel_format != envelope.pixel_format)
+    if (n.pixel_format != envelope.pixel_format || n.pixel_format_code != envelope.pixel_format_code)
         return changed("PixelFormat", envelope.pixel_format, n.pixel_format);
     if (n.pixel_endianness != envelope.pixel_endianness)
         return changed("DeviceStreamChannelEndianness", envelope.pixel_endianness.value_or("absent"),
@@ -465,7 +464,7 @@ Result<std::vector<NativeWrite>> plan_writes(const CameraConfiguration& c, const
 // ---------------------------------------------------------------------------
 // Acquisition profile.
 
-FrameDecision validate_frame(const NativeFrameFacts& f, const CameraConfiguration& frozen, PixelFormat format) {
+FrameDecision validate_frame(const NativeFrameFacts& f, const CameraConfiguration& frozen, PixelRepresentation format) {
     FrameDecision d;
     const auto reject = [&](std::string reason, ErrorCode code = ErrorCode::io_error) {
         d.verdict = FrameVerdict::reject;
@@ -489,16 +488,13 @@ FrameDecision validate_frame(const NativeFrameFacts& f, const CameraConfiguratio
     if (!f.part_is_2d_image) return reject("part 0 is not a 2-D image", ErrorCode::unsupported);
     const auto layout = image_layout(format, frozen.width, frozen.height);
     if (!layout) return reject("empty, overflowing or unsupported frozen image layout");
-    if (f.pixel_format != (format == PixelFormat::mono12 ? pfnc_mono12 : pfnc_mono8)) {
-        char code[16];
-        std::snprintf(code, sizeof code, "0x%08x", static_cast<unsigned>(f.pixel_format));
-        return reject(std::string("pixel format ") + code +
-                      (format == PixelFormat::mono12 ? " is not Mono12" : " is not Mono8") +
-                      "; packed and other formats are unsupported", ErrorCode::unsupported);
-    }
-    if (f.storage_bits != layout->storage_bits || f.significant_bits != layout->significant_bits ||
-        f.byte_order != layout->byte_order)
-        return reject("storage/significant bits or byte order differs from the selected profile", ErrorCode::unsupported);
+    const auto expected = format == mono8 ? pfnc_mono8 : format == mono12 ? pfnc_mono12 :
+                          format == mono16 ? pfnc_mono16 : 0u;
+    if (!expected || f.native_format != NativeFormatIdentity{expected})
+        return reject("native pixel format does not match selected PFNC identity; packed and other formats are unsupported",
+                      ErrorCode::unsupported);
+    if (f.representation != format)
+        return reject("native sample representation differs from the selected representation", ErrorCode::unsupported);
     const auto geometry = [](auto w, auto h, auto x, auto y) {
         return std::to_string(w) + "x" + std::to_string(h) + "@(" + std::to_string(x) + "," + std::to_string(y) + ")";
     };
@@ -511,14 +507,11 @@ FrameDecision validate_frame(const NativeFrameFacts& f, const CameraConfiguratio
         return reject("padding (" + std::to_string(f.padding_x) + ", " + std::to_string(f.padding_y) +
                       ") is unsupported; only nonnegative X padding without Y padding is representable", ErrorCode::unsupported);
     if (!f.data_present) return reject("the SDK reported no image data");
-    const auto width = layout->row_bytes;
     const auto pad = static_cast<std::uint64_t>(f.padding_x);
-    if (pad > std::numeric_limits<std::size_t>::max() - width) return reject("row stride overflows");
-    const auto stride = static_cast<std::size_t>(width + pad);
-    const auto height = static_cast<std::size_t>(f.height);
-    if (height > 1 && stride > (std::numeric_limits<std::size_t>::max() - width) / (height - 1))
-        return reject("image span overflows");
-    const std::size_t span = stride * (height - 1) + width;
+    if (pad > std::numeric_limits<std::size_t>::max()) return reject("row padding overflows");
+    const auto stride = checked_size_sum(layout->row_bytes, static_cast<std::size_t>(pad));
+    const auto span = stride ? minimum_source_span(*layout, frozen.height, *stride) : std::nullopt;
+    if (!span) return reject("image stride or span overflows");
     // The image part must lie inside both the received payload and the
     // allocation (subtractions are guarded, so nothing wraps).
     if (f.received_bytes > f.capacity_bytes || f.part_offset > f.received_bytes ||
@@ -528,15 +521,14 @@ FrameDecision validate_frame(const NativeFrameFacts& f, const CameraConfiguratio
                       " within the buffer capacity " + std::to_string(f.capacity_bytes));
     // A plain image may include its final X padding or omit it. No unrelated
     // trailing data, hidden prefix, fabricated padding or truncated row.
-    const bool full_rows = stride <= std::numeric_limits<std::size_t>::max() / height &&
-                           f.image_bytes == stride * height;
-    if ((f.image_bytes != span && !full_rows) || f.part_offset != 0 || f.received_bytes != f.image_bytes)
-        return reject("SDK image size " + std::to_string(f.image_bytes) + " bytes is shorter than row stride " +
-                      std::to_string(stride) + " x height " + std::to_string(height) + " = " + std::to_string(span) +
-                      " bytes; no padding is fabricated");
+    const auto full_rows = checked_size_product(*stride, frozen.height);
+    if ((f.image_bytes != *span && f.image_bytes != full_rows) || f.part_offset != 0 ||
+        f.received_bytes != f.image_bytes)
+        return reject("SDK image size " + std::to_string(f.image_bytes) + " bytes does not match the plain image span " +
+                      std::to_string(*span) + "; no padding is fabricated");
     d.verdict = FrameVerdict::accept;
-    d.row_stride = stride;
-    d.span_bytes = span;
+    d.row_stride = *stride;
+    d.span_bytes = *span;
     return d;
 }
 

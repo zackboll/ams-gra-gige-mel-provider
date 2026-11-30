@@ -43,7 +43,7 @@ public:
     /// Validate native status, monochrome representation, geometry and span
     /// against the frozen run settings without native I/O.
     FrameDecision validate_frame(const NativeFrameFacts& facts, const CameraConfiguration& frozen,
-        PixelFormat format) const override;
+        PixelRepresentation format) const override;
 
 protected:
     /// Borrow the immutable admission snapshot for the lifetime of this state.

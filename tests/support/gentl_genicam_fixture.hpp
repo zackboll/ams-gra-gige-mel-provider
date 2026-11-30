@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -42,6 +43,7 @@ struct Model {
     std::int64_t w{2592}, h{1944}, x{0}, y{0};
     std::int64_t width_increment{8};   // read through <pInc> from a register
     std::string pixel{"Mono8"};
+    std::optional<std::string> stream_endianness;
     std::string trigger{"Off"};
     std::string mode{"Continuous"};
     bool rate_enabled{true};
@@ -58,7 +60,7 @@ struct Model {
 };
 
 inline std::map<std::string, std::int64_t> pixel_values() {
-    return {{"Mono8", 0x01080001}, {"Mono12", 0x01100005}, {"RGB8", 0x02180014}};
+    return {{"Mono8", 0x01080001}, {"Mono12", 0x01100005}, {"Mono16", 0x01100007}, {"RGB8", 0x02180014}};
 }
 
 inline std::string endian(const Model& m) { return m.big_endian ? "BigEndian" : "LittleEndian"; }
@@ -148,7 +150,9 @@ inline std::string xml(const Model& m) {
     x += integer_feature(m, "Height", height, "<Min>64</Min><pMax>HeightMax</pMax><Inc>2</Inc>");
     x += integer_feature(m, "OffsetX", offset_x, "<Min>0</Min><pMax>OffsetXMax</pMax><Inc>8</Inc>");
     x += integer_feature(m, "OffsetY", offset_y, "<Min>0</Min><pMax>OffsetYMax</pMax><Inc>2</Inc>");
-    x += enumeration(m, "PixelFormat", pixel_format, {{"Mono8", 0x01080001}});
+    x += enumeration(m, "PixelFormat", pixel_format, {{"Mono8", 0x01080001}, {"Mono16", 0x01100007}});
+    if (m.stream_endianness)
+        x += "<String Name=\"DeviceStreamChannelEndianness\"><Value>" + *m.stream_endianness + "</Value></String>";
     x += enumeration(m, "TriggerSelector", trigger_selector, {{"FrameStart", 0}});
     if (m.include_trigger_mode) x += enumeration(m, "TriggerMode", trigger_mode, {{"Off", 0}, {"On", 1}});
     if (m.include_acquisition_mode)

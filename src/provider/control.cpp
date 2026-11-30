@@ -57,7 +57,7 @@ ir::Return ControlImpl::init(const std::string& aperture_config_id) {
                 topology.products.front().id == backend::ImageProductId{};
             const auto caps = device->capabilities();
             if (!std::all_of(topology.products.begin(), topology.products.end(), valid_product_layout) ||
-                (legacy && (caps.pixel_format != topology.products.front().pixel_format ||
+                (legacy && (caps.representation != topology.products.front().representation ||
                     !valid_layout(topology.products.front().configuration, caps)))) {
                 runtime_->report("backend topology does not satisfy the MEL Image representation or layout");
                 return ir::Return::Fail;

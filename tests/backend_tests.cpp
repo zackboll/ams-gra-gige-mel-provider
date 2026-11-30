@@ -29,10 +29,10 @@ struct Camera {
     std::shared_ptr<ICameraDevice> device;
     std::unique_ptr<IFrameStream> stream;
 
-    explicit Camera(std::size_t pool_size = 4, PixelFormat format = PixelFormat::mono8) {
+    explicit Camera(std::size_t pool_size = 4, PixelRepresentation format = mono8) {
         SyntheticOptions options;
         options.frame_pool_size = pool_size;
-        options.pixel_format = format;
+        options.representation = format;
         options.initial_configuration.frame_rate_hz = 120;
         backend = make_synthetic_backend(options);
         auto opened = backend->open("synthetic-0");
@@ -139,9 +139,9 @@ void frame_metadata_and_retention() {
     CHECK(metadata.row_stride_bytes == 64);
     CHECK(metadata.configuration_generation == 42);
     CHECK(metadata.stream_generation == 1);
-    CHECK(metadata.storage_bits_per_pixel == 8);
-    CHECK(metadata.significant_bits_per_pixel == 8);
-    CHECK(metadata.bands == 1);
+    CHECK(metadata.representation.sample.storage_bits == 8);
+    CHECK(metadata.representation.sample.significant_bits == 8);
+    CHECK(metadata.representation.components_per_pixel == 1);
     CHECK(metadata.status == FrameStatus::complete);
     CHECK(metadata.timestamp.valid);
     CHECK(metadata.timestamp.domain == ClockDomain::host_monotonic);
@@ -268,19 +268,19 @@ void move_lease_does_not_release_early() {
 }
 
 void mono12_profile() {
-    CHECK(!image_layout(PixelFormat::mono12, 0, 1));
-    CHECK(!image_layout(PixelFormat::mono12, 0xffffffffu, 0xffffffffu));
-    CHECK(!image_layout(static_cast<PixelFormat>(99), 64, 48));
-    Camera camera(2, PixelFormat::mono12);
-    CHECK(camera.device->capabilities().pixel_format == PixelFormat::mono12);
-    CHECK(!camera.device->capabilities().mono8);
+    CHECK(!image_layout(mono12, 0, 1));
+    CHECK(!image_layout(mono12, 0xffffffffu, 0xffffffffu));
+    CHECK(!image_layout(PixelRepresentation{}, 64, 48));
+    Camera camera(2, mono12);
+    CHECK(camera.device->capabilities().representation == mono12);
+    CHECK(camera.device->capabilities().representation == mono12);
     CHECK(camera.stream->start(3));
     auto first = camera.next();
     const auto saved = std::vector(first.bytes().begin(), first.bytes().end());
     const auto d = first.descriptor();
     CHECK(d.row_stride_bytes == 128 && first.bytes().size() == 6144);
-    CHECK(d.storage_bits_per_pixel == 16 && d.significant_bits_per_pixel == 12);
-    CHECK(d.byte_order == ByteOrder::little_endian && d.pixel_format == PixelFormat::mono12);
+    CHECK(d.representation.sample.storage_bits == 16 && d.representation.sample.significant_bits == 12);
+    CHECK(d.representation.sample.byte_order == ByteOrder::little_endian && d.representation == mono12);
     for (std::size_t y = 0; y < 48; ++y) for (std::size_t x = 0; x < 64; ++x) {
         const auto i = y * 128 + x * 2;
         const auto value = std::to_integer<unsigned>(saved[i]) | (std::to_integer<unsigned>(saved[i + 1]) << 8);

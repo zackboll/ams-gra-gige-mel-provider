@@ -36,7 +36,7 @@ Status native_contract(IDeviceFeatures& features, const mono::NativeSnapshot& n)
     if (n.exposure_feature != "ExposureTimeAbs")
         return Error{ErrorCode::unsupported, "cognex_cic_5000r_v1 requires ExposureTimeAbs (microseconds)"};
     if (n.pixel_format != "Mono8")
-        return Error{ErrorCode::unsupported, "cognex_cic_5000r_v1 requires actual PixelFormat Mono8; Mono12 byte order is unqualified"};
+        return Error{ErrorCode::unsupported, "cognex_cic_5000r_v1 requires actual PixelFormat Mono8; word byte order is unqualified"};
     if (!n.frame_rate_enable || !*n.frame_rate_enable)
         return Error{ErrorCode::unsupported, "AcquisitionFrameRateEnable must be present and true; the profile does not enable it"};
     if (!n.trigger_mode || *n.trigger_mode != "Off")
@@ -77,8 +77,8 @@ public:
         return frozen;
     }
     FrameDecision validate_frame(const NativeFrameFacts& facts, const CameraConfiguration& frozen,
-        PixelFormat format) const override {
-        if (format != PixelFormat::mono8)
+        PixelRepresentation format) const override {
+        if (format != mono8)
             return {FrameVerdict::reject, ErrorCode::unsupported, 0, 0, "cognex_cic_5000r_v1 admits Mono8 only"};
         return MonoFreeRunningProfileState::validate_frame(facts, frozen, format);
     }

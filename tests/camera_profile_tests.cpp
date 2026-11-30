@@ -82,7 +82,8 @@ profile::NativeSnapshot snapshot_model() {
     n.exposure_us = {10000.0, 10.0, 1e7, std::nullopt, std::nullopt};
     n.exposure_feature = "ExposureTimeAbs";
     n.pixel_format = "Mono8";
-    n.mono8_available = true;
+    n.pixel_format_available = true;
+    n.pixel_format_code = profile::pfnc_mono8;
     n.trigger_selector = "FrameStart";
     n.trigger_mode = "Off";
     return n;
@@ -97,19 +98,19 @@ std::vector<std::string> order(const std::vector<profile::NativeWrite>& plan) {
 void profile_translation() {
     auto n = snapshot_model();
     const auto caps = profile::capabilities_from(n).value();
-    CHECK(caps.sensor_width == 2048 && caps.sensor_height == 2048 && caps.width_increment == 1 && caps.mono8);
+    CHECK(caps.sensor_width == 2048 && caps.sensor_height == 2048 && caps.width_increment == 1 && caps.representation == backend::mono8);
     CHECK(caps.minimum_frame_rate_hz == 1 && caps.maximum_frame_rate_hz == 1000 && caps.minimum_exposure == 10'000ns);
     CHECK(!caps.external_trigger && !caps.external_buffer_acquisition);
 
     auto mono12 = n;
     mono12.pixel_format = "Mono12";
-    mono12.mono12_available = true;
+    mono12.pixel_format_code = profile::pfnc_mono12;
     CHECK(!profile::capabilities_from(mono12)); // PFNC alone cannot establish endianness
     mono12.pixel_endianness = "Big";
     CHECK(!profile::capabilities_from(mono12));
     mono12.pixel_endianness = "Little";
     const auto twelve = profile::capabilities_from(mono12).value();
-    CHECK(twelve.pixel_format == backend::PixelFormat::mono12 && !twelve.mono8);
+    CHECK(twelve.representation == backend::mono12);
     CHECK(profile::configuration_from(mono12).value() == profile::configuration_from(n).value());
     CHECK(!profile::acquisition_preflight(mono12, n)); // format is immutable per open
     mono12.pixel_format = "Mono12Packed";
@@ -119,7 +120,13 @@ void profile_translation() {
     auto bad = n;
     bad.pixel_format = "Mono16";
     CHECK(contains(profile::capabilities_from(bad).error().message, "Mono16"));
-    CHECK(contains(profile::capabilities_from(bad).error().message, "profile aravis-mono8-free-running-v1"));
+    bad.pixel_format_code = backend::profiles::pfnc_mono16;
+    CHECK(!profile::capabilities_from(bad));
+    bad.pixel_endianness = "Big";
+    CHECK(!profile::capabilities_from(bad));
+    bad.pixel_endianness = "Little";
+    CHECK(profile::capabilities_from(bad).value().representation == backend::mono16);
+    CHECK(!profile::acquisition_preflight(bad, n));
     bad = n;
     bad.trigger_mode = "On";
     CHECK(contains(profile::capabilities_from(bad).error().message, "TriggerMode"));
@@ -488,26 +495,26 @@ void roi_maxima_by_write_order() {
 
 void pool_planning() {
     const backend::CameraConfiguration c{64, 48, 0, 0, 25, 10ms};
-    CHECK(profile::plan_pool(3072, c, 4, test_frame_limit, test_pool_limit, backend::PixelFormat::mono8).value().total_bytes == 4 * 3072);
-    CHECK(profile::plan_pool(0, c, 4, test_frame_limit, test_pool_limit, backend::PixelFormat::mono8).error().code == backend::ErrorCode::unsupported);
-    CHECK(profile::plan_pool(-1, c, 4, test_frame_limit, test_pool_limit, backend::PixelFormat::mono8).error().code == backend::ErrorCode::unsupported);
-    CHECK(contains(profile::plan_pool(3071, c, 4, test_frame_limit, test_pool_limit, backend::PixelFormat::mono8).error().message, "smaller than the 64x48 Mono8 image"));
-    CHECK(profile::plan_pool(std::int64_t{65} << 20, c, 4, test_frame_limit, test_pool_limit, backend::PixelFormat::mono8).error().code == backend::ErrorCode::resource_exhausted);
-    CHECK(profile::plan_pool(std::numeric_limits<std::int64_t>::max(), c, 4, test_frame_limit, test_pool_limit, backend::PixelFormat::mono8).error().code ==
+    CHECK(profile::plan_pool(3072, c, 4, test_frame_limit, test_pool_limit, backend::mono8).value().total_bytes == 4 * 3072);
+    CHECK(profile::plan_pool(0, c, 4, test_frame_limit, test_pool_limit, backend::mono8).error().code == backend::ErrorCode::unsupported);
+    CHECK(profile::plan_pool(-1, c, 4, test_frame_limit, test_pool_limit, backend::mono8).error().code == backend::ErrorCode::unsupported);
+    CHECK(contains(profile::plan_pool(3071, c, 4, test_frame_limit, test_pool_limit, backend::mono8).error().message, "smaller than the 64x48 unpacked image"));
+    CHECK(profile::plan_pool(std::int64_t{65} << 20, c, 4, test_frame_limit, test_pool_limit, backend::mono8).error().code == backend::ErrorCode::resource_exhausted);
+    CHECK(profile::plan_pool(std::numeric_limits<std::int64_t>::max(), c, 4, test_frame_limit, test_pool_limit, backend::mono8).error().code ==
           backend::ErrorCode::resource_exhausted);
-    CHECK(profile::plan_pool(std::int64_t{64} << 20, c, 5, test_frame_limit, test_pool_limit, backend::PixelFormat::mono8).error().code == backend::ErrorCode::resource_exhausted);
-    CHECK(profile::plan_pool(std::int64_t{64} << 20, c, 4, test_frame_limit, test_pool_limit, backend::PixelFormat::mono8).value().total_bytes == std::size_t{256} << 20);
+    CHECK(profile::plan_pool(std::int64_t{64} << 20, c, 5, test_frame_limit, test_pool_limit, backend::mono8).error().code == backend::ErrorCode::resource_exhausted);
+    CHECK(profile::plan_pool(std::int64_t{64} << 20, c, 4, test_frame_limit, test_pool_limit, backend::mono8).value().total_bytes == std::size_t{256} << 20);
     const auto huge = std::numeric_limits<std::size_t>::max();
-    CHECK(profile::plan_pool(4096, c, huge, huge, huge, backend::PixelFormat::mono8).error().code == backend::ErrorCode::resource_exhausted);
+    CHECK(profile::plan_pool(4096, c, huge, huge, huge, backend::mono8).error().code == backend::ErrorCode::resource_exhausted);
 
     // Another backend may choose different budgets for the same camera.
     // The shared arithmetic must honor those inputs without imposing Aravis's
     // four-buffer policy or its resource ceilings.
-    const auto pair = profile::plan_pool(3072, c, 2, 3072, 6144, backend::PixelFormat::mono8);
+    const auto pair = profile::plan_pool(3072, c, 2, 3072, 6144, backend::mono8);
     CHECK(pair && pair.value().buffers == 2 && pair.value().buffer_bytes == 3072 && pair.value().total_bytes == 6144);
-    CHECK(profile::plan_pool(3072, c, 2, 3071, 6144, backend::PixelFormat::mono8).error().code == backend::ErrorCode::resource_exhausted);
-    CHECK(profile::plan_pool(3072, c, 2, 3072, 6143, backend::PixelFormat::mono8).error().code == backend::ErrorCode::resource_exhausted);
-    CHECK(profile::plan_pool(3072, c, 0, 3072, 6144, backend::PixelFormat::mono8).error().code == backend::ErrorCode::invalid_argument);
+    CHECK(profile::plan_pool(3072, c, 2, 3071, 6144, backend::mono8).error().code == backend::ErrorCode::resource_exhausted);
+    CHECK(profile::plan_pool(3072, c, 2, 3072, 6143, backend::mono8).error().code == backend::ErrorCode::resource_exhausted);
+    CHECK(profile::plan_pool(3072, c, 0, 3072, 6144, backend::mono8).error().code == backend::ErrorCode::invalid_argument);
 }
 
 void mono8_frame_validation() {
@@ -515,11 +522,11 @@ void mono8_frame_validation() {
     profile::NativeFrameFacts f;
     f.status = profile::NativeStatus::success;
     f.payload = profile::NativePayload::image;
-    f.parts = 1; f.part_is_2d_image = true; f.pixel_format = profile::pfnc_mono8;
+    f.parts = 1; f.part_is_2d_image = true; f.native_format = {profile::pfnc_mono8}; f.representation = backend::mono8;
     f.width = 64; f.height = 48; f.padding_x = 7;
     f.image_bytes = f.received_bytes = f.capacity_bytes = 3401; // 47 padded rows and one 64-byte row
     f.data_present = true;
-    const auto check = [&](const auto& facts) { return profile::validate_frame(facts, c, backend::PixelFormat::mono8); };
+    const auto check = [&](const auto& facts) { return profile::validate_frame(facts, c, backend::mono8); };
     const auto accepted = check(f);
     CHECK(accepted.verdict == profile::FrameVerdict::accept && accepted.row_stride == 71 && accepted.span_bytes == 3401);
     auto full_padding = f;
@@ -534,10 +541,10 @@ void mono8_frame_validation() {
         {"chunks", [](auto& n) { n.has_chunks = true; }},
         {"part count", [](auto& n) { n.parts = 2; }},
         {"non-image part", [](auto& n) { n.part_is_2d_image = false; }},
-        {"pixel format", [](auto& n) { n.pixel_format = profile::pfnc_mono12; }},
-        {"storage bits", [](auto& n) { n.storage_bits = 16; }},
-        {"significant bits", [](auto& n) { n.significant_bits = 12; }},
-        {"byte order", [](auto& n) { n.byte_order = backend::ByteOrder::little_endian; }},
+        {"pixel format", [](auto& n) { n.native_format = {profile::pfnc_mono12}; }},
+        {"storage bits", [](auto& n) { n.representation.sample.storage_bits = 16; }},
+        {"significant bits", [](auto& n) { n.representation.sample.significant_bits = 12; }},
+        {"byte order", [](auto& n) { n.representation.sample.byte_order = backend::ByteOrder::little_endian; }},
         {"width", [](auto& n) { ++n.width; }},
         {"height", [](auto& n) { n.height = 0; }},
         {"offset", [](auto& n) { ++n.offset_x; }},
@@ -567,20 +574,19 @@ void mono12_frame_validation() {
     const backend::CameraConfiguration c{};
     profile::NativeFrameFacts f;
     f.status = profile::NativeStatus::success; f.payload = profile::NativePayload::image;
-    f.parts = 1; f.part_is_2d_image = true; f.pixel_format = profile::pfnc_mono12;
+    f.parts = 1; f.part_is_2d_image = true; f.native_format = {profile::pfnc_mono12};
     f.width = 64; f.height = 48; f.padding_x = 7;
     f.image_bytes = f.received_bytes = f.capacity_bytes = 135 * 47 + 128;
-    f.data_present = true; f.storage_bits = 16; f.significant_bits = 12;
-    f.byte_order = backend::ByteOrder::little_endian;
-    const auto check = [&](const auto& facts) { return profile::validate_frame(facts, c, backend::PixelFormat::mono12); };
+    f.data_present = true; f.representation = backend::mono12;
+    const auto check = [&](const auto& facts) { return profile::validate_frame(facts, c, backend::mono12); };
     CHECK(check(f).verdict == profile::FrameVerdict::accept && check(f).span_bytes == 6473);
     using Edit = std::function<void(profile::NativeFrameFacts&)>;
     const std::vector<Edit> edits{
-        [](auto& n) { n.pixel_format = 0x010c0006; }, // Mono12Packed
-        [](auto& n) { n.pixel_format = 0x010c0004; }, // Mono10Packed
-        [](auto& n) { n.pixel_format = profile::pfnc_mono8; },
-        [](auto& n) { n.storage_bits = 12; }, [](auto& n) { n.significant_bits = 16; },
-        [](auto& n) { n.byte_order = backend::ByteOrder::big_endian; },
+        [](auto& n) { n.native_format = {0x010c0006}; }, // Mono12Packed
+        [](auto& n) { n.native_format = {0x010c0004}; }, // Mono10Packed
+        [](auto& n) { n.native_format = {profile::pfnc_mono8}; },
+        [](auto& n) { n.representation.sample.storage_bits = 12; }, [](auto& n) { n.representation.sample.significant_bits = 16; },
+        [](auto& n) { n.representation.sample.byte_order = backend::ByteOrder::big_endian; },
         [](auto& n) { ++n.width; }, [](auto& n) { n.height = 0; },
         [](auto& n) { n.padding_x = -1; }, [](auto& n) { n.padding_x = INT64_MAX; },
         [](auto& n) { --n.image_bytes; }, [](auto& n) { --n.received_bytes; },
@@ -594,10 +600,10 @@ void mono12_frame_validation() {
     auto full_padding = f;
     full_padding.image_bytes = full_padding.received_bytes = full_padding.capacity_bytes = 135 * 48;
     CHECK(check(full_padding).verdict == profile::FrameVerdict::accept);
-    CHECK(!profile::plan_pool(6143, c, 4, test_frame_limit, test_pool_limit, backend::PixelFormat::mono12));
-    CHECK(profile::plan_pool(6144, c, 4, test_frame_limit, test_pool_limit, backend::PixelFormat::mono12));
+    CHECK(!profile::plan_pool(6143, c, 4, test_frame_limit, test_pool_limit, backend::mono12));
+    CHECK(profile::plan_pool(6144, c, 4, test_frame_limit, test_pool_limit, backend::mono12));
     auto impossible = c; impossible.width = impossible.height = UINT32_MAX;
-    CHECK(!profile::plan_pool(INT64_MAX, impossible, 4, SIZE_MAX, SIZE_MAX, backend::PixelFormat::mono12));
+    CHECK(!profile::plan_pool(INT64_MAX, impossible, 4, SIZE_MAX, SIZE_MAX, backend::mono12));
 }
 
 } // namespace

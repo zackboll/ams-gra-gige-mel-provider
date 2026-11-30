@@ -14,7 +14,7 @@ namespace gige_mel::backend::pleora {
 namespace {
 namespace profile = profiles;
 using namespace std::chrono_literals;
-using FrameValidator = std::function<profiles::FrameDecision(const profiles::NativeFrameFacts&, const CameraConfiguration&, PixelFormat)>;
+using FrameValidator = std::function<profiles::FrameDecision(const profiles::NativeFrameFacts&, const CameraConfiguration&, PixelRepresentation)>;
 constexpr std::size_t pool_size = 4;
 constexpr std::size_t frame_limit = 64 * 1024 * 1024;
 constexpr std::size_t pool_limit = 256 * 1024 * 1024;
@@ -156,7 +156,13 @@ private:
             facts.frame_id = buffer.GetBlockID();
             if (facts.payload == profile::NativePayload::image) {
                 auto* image = buffer.GetImage();
-                facts.pixel_format = static_cast<std::uint32_t>(image->GetPixelType());
+                static_assert(PvPixelMono8 == profile::pfnc_mono8 && PvPixelMono12 == profile::pfnc_mono12 &&
+                              PvPixelMono16 == profile::pfnc_mono16);
+                facts.native_format = {static_cast<std::uint32_t>(image->GetPixelType())};
+                // SDK exposes native bytes; the run's word order was checked at preflight.
+                facts.representation = profile::unpacked_pfnc(facts.native_format, run_.format.sample.byte_order);
+                if (image->GetBitsPerPixel() != facts.representation.sample.storage_bits)
+                    facts.representation = {};
                 facts.width = image->GetWidth(); facts.height = image->GetHeight();
                 facts.offset_x = image->GetOffsetX(); facts.offset_y = image->GetOffsetY();
                 facts.padding_x = image->GetPaddingX(); facts.padding_y = image->GetPaddingY();
@@ -165,10 +171,6 @@ private:
                 const auto data = reinterpret_cast<std::uintptr_t>(image->GetDataPointer());
                 facts.data_present = base != 0 && data >= base;
                 if (facts.data_present) facts.part_offset = data - base;
-                facts.storage_bits = image->GetBitsPerPixel();
-                facts.significant_bits = run_.format == PixelFormat::mono12 ? 12u : 8u;
-                facts.byte_order = run_.format == PixelFormat::mono12
-                    ? ByteOrder::little_endian : ByteOrder::not_applicable;
             }
         }
         const auto decision = validate_(facts, run_.configuration, run_.format);
@@ -183,20 +185,13 @@ private:
             if (decision.span_bytes > slot->size())
                 return Error{ErrorCode::io_error, "eBUS frame exceeds frozen copy capacity"};
             std::memcpy(slot->data(), buffer.GetImage()->GetDataPointer(), decision.span_bytes);
-            if (run_.format == PixelFormat::mono12) {
-                const auto row = image_layout(run_.format, run_.configuration.width, run_.configuration.height)->row_bytes;
-                for (std::size_t y = 0; y < run_.configuration.height; ++y)
-                    for (std::size_t x = 1; x < row; x += 2)
-                        if ((std::to_integer<unsigned>((*slot)[y * decision.row_stride + x]) & 0xf0u) != 0)
-                            return Error{ErrorCode::io_error, "eBUS Mono12 sample has nonzero unused bits"};
-            }
+            if (facts.representation == mono12 &&
+                !profile::mono12_unused_bits_zero(*slot, decision.row_stride, run_.configuration))
+                return Error{ErrorCode::io_error, "eBUS Mono12 sample has nonzero unused bits"};
             FrameDescriptor descriptor;
             descriptor.width = run_.configuration.width; descriptor.height = run_.configuration.height;
             descriptor.row_stride_bytes = decision.row_stride;
-            descriptor.storage_bits_per_pixel = facts.storage_bits;
-            descriptor.significant_bits_per_pixel = facts.significant_bits;
-            descriptor.byte_order = facts.byte_order;
-            descriptor.pixel_format = run_.format;
+            descriptor.representation = facts.representation;
             descriptor.native_frame_id = facts.frame_id;
             descriptor.configuration = run_.configuration;
             descriptor.configuration_generation = configuration_generation_;
@@ -228,7 +223,7 @@ std::unique_ptr<IFrameStream> make_stream(std::shared_ptr<NativeSource> source,
     std::shared_ptr<const profiles::ICameraProfileState> policy) {
     if (!policy) throw std::invalid_argument("Pleora stream requires profile state");
     return std::make_unique<Stream>(std::move(source),
-        [policy = std::move(policy)](const profiles::NativeFrameFacts& facts, const CameraConfiguration& frozen, PixelFormat format) {
+        [policy = std::move(policy)](const profiles::NativeFrameFacts& facts, const CameraConfiguration& frozen, PixelRepresentation format) {
             return policy->validate_frame(facts, frozen, format);
         });
 }

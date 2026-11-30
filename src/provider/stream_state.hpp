@@ -34,8 +34,8 @@ struct ImageSubscription {
 };
 
 struct ImageRoute {
-    backend::ImageProductDescriptor product; // immutable during this run
-    backend::ImageLayout layout;
+    backend::ImageProductDescriptor product; // includes frozen representation and source layout constraints
+    backend::ImageLayout layout; // checked, tightly packed MEL destination
     std::shared_ptr<ImageSubscription> subscription; // routing mutex
     bool clock_fault{false}; // routing mutex, requires a fresh run
     // Receive-worker only; independent across products even on the same transport.

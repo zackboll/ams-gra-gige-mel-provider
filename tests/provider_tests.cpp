@@ -967,15 +967,15 @@ public:
             for (std::size_t row = 0; row < descriptor.height; ++row) {
                 std::memcpy(storage->data() + row * descriptor.row_stride_bytes,
                             lease->bytes().data() + row * lease->descriptor().row_stride_bytes,
-                            static_cast<std::size_t>(descriptor.width) * descriptor.storage_bits_per_pixel / 8);
+                            static_cast<std::size_t>(descriptor.width) * descriptor.representation.sample.storage_bits / 8);
             }
             return backend::FrameLease(descriptor, std::span<const std::byte>{*storage}, storage);
         }
         if (transform_ == Transform::incomplete) descriptor.status = backend::FrameStatus::incomplete;
-        if (transform_ == Transform::wrong_format) descriptor.pixel_format = backend::PixelFormat::mono8;
-        if (transform_ == Transform::wrong_storage) descriptor.storage_bits_per_pixel = 12;
-        if (transform_ == Transform::wrong_significance) descriptor.significant_bits_per_pixel = 16;
-        if (transform_ == Transform::wrong_order) descriptor.byte_order = backend::ByteOrder::big_endian;
+        if (transform_ == Transform::wrong_format) descriptor.representation = backend::mono8;
+        if (transform_ == Transform::wrong_storage) descriptor.representation.sample.storage_bits = 12;
+        if (transform_ == Transform::wrong_significance) descriptor.representation.sample.significant_bits = 16;
+        if (transform_ == Transform::wrong_order) descriptor.representation.sample.byte_order = backend::ByteOrder::big_endian;
         if (transform_ == Transform::wrong_width) ++descriptor.width;
         if (transform_ == Transform::wrong_height) descriptor.height = 0;
         if (transform_ == Transform::impossible_geometry) descriptor.width = descriptor.height = UINT32_MAX;
@@ -1083,10 +1083,10 @@ private:
 class TransformBackend final : public backend::ICameraBackend {
 public:
     explicit TransformBackend(Transform transform, std::shared_ptr<ReceivePlan> plan = {}, std::shared_ptr<ConfigurationProbe> probe = {},
-                              backend::PixelFormat format = backend::PixelFormat::mono8)
+                              backend::PixelRepresentation format = backend::mono8)
         : transform_(transform), plan_(std::move(plan)), probe_(std::move(probe)) {
         backend::SyntheticOptions options;
-        options.pixel_format = format;
+        options.representation = format;
         inner_ = backend::make_synthetic_backend(options);
     }
     std::string_view id() const noexcept override { return "decorated-synthetic"; }
@@ -1107,7 +1107,7 @@ private:
 };
 
 std::shared_ptr<backend::ICameraBackend> mono12_backend(Transform transform = Transform::none) {
-    return std::make_shared<TransformBackend>(transform, nullptr, nullptr, backend::PixelFormat::mono12);
+    return std::make_shared<TransformBackend>(transform, nullptr, nullptr, backend::mono12);
 }
 
 std::vector<std::byte> mono12_bytes(const Delivered& frame) {

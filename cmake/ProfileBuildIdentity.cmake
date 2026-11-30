@@ -7,7 +7,7 @@ function(gige_mel_profile_identity root output)
   # in these interfaces or their value/layout dependencies needs a rebuild.
   # The default state base and the native snapshot it owns also cross the
   # source-extension boundary as inheritance/layout dependencies.
-  foreach(header include/gige_mel/backend.hpp include/gige_mel/navigation.hpp
+  foreach(header include/gige_mel/backend.hpp include/gige_mel/pixel_representation.hpp include/gige_mel/navigation.hpp
       include/gige_mel/image_field_of_view.hpp src/profiles/image_field_of_view.hpp
       src/device_features.hpp src/profiles/frame_policy.hpp src/profiles/camera_profile.hpp
       src/profiles/mono_free_running_profile.hpp src/profiles/mono_free_running.hpp src/profiles/mono_free_running_device.hpp
