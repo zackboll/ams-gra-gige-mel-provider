@@ -17,6 +17,9 @@ Start with the **[documentation index](docs/index.md)**, the
 [capability and evidence status](docs/status.md), and the
 [implementation profile](docs/implementation-profile.md).
 
+The [pixel representation reference](docs/pixel-representation.md) describes
+per-product layouts, native evidence and the backend/module rebuild boundary.
+
 The [virtual stare TaskSched foundation](docs/task-scheduling-provider.md) is
 available only with an explicitly selected SDK-free recording executor. Default
 synthetic and production backends do not advertise tasking. This does not qualify
@@ -117,7 +120,7 @@ and [matched-C++ profile authoring](docs/camera-profile-authoring.md).
 
 | Backend / profile | Implemented | Evidence / limit |
 | --- | --- | --- |
-| Synthetic / default | SDK-free image delivery, controls, Mono8 and explicit Mono12 | Contract/portability tests; virtual clock and optics only |
+| Synthetic / default | SDK-free image delivery, controls, Mono8 and explicit Mono12/Mono16 | Contract/portability tests; virtual clock and optics only |
 | Aravis 0.8.36 / default monochrome | Optional discovery, control/readback and bounded source acquisition | Fake/loopback tests and limited physical Cognex Mono8 observations; **no production MEL image delivery** (invalid timestamps) |
 | Pleora eBUS Pv 6.5.3.7155 / default monochrome | Optional control/readback and bounded host-copy source acquisition | Native fixtures and limited watermarked Cognex evaluation; entitlement/production licensing unresolved; **no production MEL image delivery** |
 | Cognex `cognex_cic_5000r_v1` module / Aravis or Pleora | Exact model/firmware admission; Mono8 at conservative 1/2/4/5/8/10 Hz | Module fixture-qualified only; earlier physical evidence informs policy, not new module/hardware/time qualification |

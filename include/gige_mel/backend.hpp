@@ -2,6 +2,7 @@
 
 #include <gige_mel/navigation.hpp>
 #include <gige_mel/line_of_sight.hpp>
+#include <gige_mel/pixel_representation.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -98,42 +99,6 @@ struct CameraConfiguration {
     bool operator==(const CameraConfiguration&) const = default;
 };
 
-/// @brief Selected single-band formats: Mono8 or unpacked Mono12 (not Mono12p).
-/// Mono12 is PFNC 0x01100005: unsigned LSB-aligned 12-bit values in 16-bit
-/// words with the high nibble zero. PFNC does not establish native word byte
-/// order; the adapter must qualify it independently of the format ID.
-/// @see @ref md_docs_2mono12-image-profile "Unpacked Mono12 profile"
-enum class PixelFormat { mono8, mono12 };
-/// Byte order of multibyte samples (not_applicable for Mono8).
-enum class ByteOrder { not_applicable, little_endian, big_endian };
-
-/// @brief Tightly packed destination geometry; excludes native row padding.
-struct ImageLayout {
-    std::size_t row_bytes;             ///< Bytes per destination row.
-    std::size_t image_bytes;           ///< Bytes for the full destination image.
-    std::uint32_t significant_bits;    ///< Signal bits per sample (8 or 12).
-    std::uint32_t storage_bits;        ///< Stored bits per sample (8 or 16).
-    ByteOrder byte_order;              ///< Selected destination order; Mono12 is low byte first.
-};
-
-/// @brief Compute the selected destination representation for dimensions in pixels.
-/// @return Layout whose packed rows and image byte count fit size_t, or
-/// std::nullopt for a zero dimension, unknown format, or arithmetic overflow.
-/// @note Does not check MEL's narrower fields, native ROI/stride constraints,
-/// sensor byte order, or timestamp provenance.
-inline std::optional<ImageLayout> image_layout(PixelFormat format, std::uint32_t width,
-                                               std::uint32_t height) noexcept {
-    if (width == 0 || height == 0 || (format != PixelFormat::mono8 && format != PixelFormat::mono12))
-        return std::nullopt;
-    const std::size_t sample_bytes = format == PixelFormat::mono12 ? 2 : 1;
-    if (width > std::numeric_limits<std::size_t>::max() / sample_bytes) return std::nullopt;
-    const auto row = static_cast<std::size_t>(width) * sample_bytes;
-    if (height > std::numeric_limits<std::size_t>::max() / row) return std::nullopt;
-    return ImageLayout{row, row * height, format == PixelFormat::mono12 ? 12u : 8u,
-                       format == PixelFormat::mono12 ? 16u : 8u,
-                       format == PixelFormat::mono12 ? ByteOrder::little_endian : ByteOrder::not_applicable};
-}
-
 /// Device-local transport key, not a product, format, or MEL channel ID.
 struct StreamId {
     std::uint32_t value{}; ///< Zero is the legacy singleton stream key.
@@ -157,7 +122,7 @@ struct TransportStreamDescriptor {
 struct ImageProductDescriptor {
     ImageProductId id;
     StreamId source;
-    PixelFormat pixel_format{PixelFormat::mono8};
+    PixelRepresentation representation{mono8};
     CameraConfiguration configuration;
     std::optional<std::size_t> row_stride_bytes;
     std::optional<std::size_t> span_bytes;
@@ -197,16 +162,15 @@ inline Status validate_stream_topology(const StreamTopology& topology) {
         if (std::none_of(streams.begin(), streams.end(), [&](const auto& s) { return s.id == product->source; }))
             return Error{ErrorCode::invalid_argument, "Image product refers to an unknown transport stream"};
         const auto& c = product->configuration;
-        const auto layout = image_layout(product->pixel_format, c.width, c.height);
+        const auto layout = image_layout(product->representation, c.width, c.height);
         if (!layout)
             return Error{ErrorCode::invalid_argument, "Unsupported image representation or geometry"};
-        const auto stride = product->row_stride_bytes.value_or(layout->row_bytes);
-        if (stride < layout->row_bytes || c.height - 1 >
-                (std::numeric_limits<std::size_t>::max() - layout->row_bytes) / stride)
-            return Error{ErrorCode::invalid_argument, "Invalid or overflowing image stride"};
-        const auto min_span = (c.height - 1) * stride + layout->row_bytes;
-        if (product->span_bytes && *product->span_bytes < min_span)
-            return Error{ErrorCode::invalid_argument, "Image span does not cover the final row"};
+        if (layout->plane_count > 1 && product->row_stride_bytes)
+            return Error{ErrorCode::invalid_argument, "Pitched native planes require explicit plane layouts"};
+        const auto span = layout->plane_count > 1 ? std::optional{layout->image_bytes} :
+            minimum_source_span(*layout, c.height, product->row_stride_bytes.value_or(layout->row_bytes));
+        if (!span || (product->span_bytes && *product->span_bytes < *span))
+            return Error{ErrorCode::invalid_argument, "Invalid image stride or span"};
     }
     return {};
 }
@@ -226,14 +190,13 @@ struct CameraCapabilities {
     std::uint32_t minimum_frame_rate_hz{1};
     std::uint32_t maximum_frame_rate_hz{120};
     std::chrono::nanoseconds minimum_exposure{1};
-    bool mono8{true};                      ///< Legacy source indicator; pixel_format is authoritative.
     bool external_trigger{false};          ///< Source capability, not a MEL trigger guarantee.
     bool external_buffer_acquisition{false}; ///< Source capability; provider still copies into MEL buffers.
     /// Explicit source evidence of an empty defect map across supported
     /// configurations; false means no such evidence, not proof of defects.
     bool known_empty_defect_map{false};
     /// Selected format for the legacy singleton view, not a CameraCommand setting.
-    PixelFormat pixel_format{PixelFormat::mono8};
+    PixelRepresentation representation{mono8};
 };
 
 /// @brief Owned enumeration record. Only device_id is the backend's open key.
@@ -276,11 +239,7 @@ struct FrameDescriptor {
     std::uint32_t width{0};                ///< Image columns in pixels.
     std::uint32_t height{0};               ///< Image rows in pixels.
     std::size_t row_stride_bytes{0};       ///< Byte distance between row starts; may include padding.
-    std::uint32_t storage_bits_per_pixel{8}; ///< Bits occupied by one pixel.
-    std::uint32_t significant_bits_per_pixel{8}; ///< Signal bits per pixel.
-    std::uint32_t bands{1};
-    PixelFormat pixel_format{PixelFormat::mono8};
-    ByteOrder byte_order{ByteOrder::not_applicable};
+    PixelRepresentation representation{mono8};
     FrameStatus status{FrameStatus::complete};
     std::uint64_t native_frame_id{0};      ///< Source identifier; MEL Image uses its low 32 bits.
     std::uint64_t stream_generation{0};   ///< Backend acquisition run identity.
@@ -608,7 +567,7 @@ public:
         auto config = configuration();
         if (!config) return config.error();
         StreamTopology topology{{{StreamId{}}},
-            {{ImageProductId{}, StreamId{}, capabilities().pixel_format, config.value(), {}, {}}}};
+            {{ImageProductId{}, StreamId{}, capabilities().representation, config.value(), {}, {}}}};
         if (auto valid = validate_stream_topology(topology); !valid) return valid.error();
         return topology;
     }
@@ -671,7 +630,8 @@ public:
 struct SyntheticOptions {
     std::size_t frame_pool_size{4}; ///< Native source pool size, [1, 64].
     CameraConfiguration initial_configuration{};
-    PixelFormat pixel_format{PixelFormat::mono8};
+    PixelRepresentation representation{mono8};
+    std::optional<std::size_t> row_stride_bytes{}; ///< Fixed source pitch across ROIs, if selected.
 };
 
 /// Construct a synthetic backend without device I/O. Allocation may throw;

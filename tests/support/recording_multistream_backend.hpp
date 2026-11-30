@@ -13,13 +13,17 @@ using namespace std::chrono_literals;
 
 inline b::StreamTopology topology() {
     return {{{{0}}, {{1}}}, {
-        {{100}, {0}, b::PixelFormat::mono8, {8, 5, 2, 3, 10, 1ms}, 8, 40},
-        {{300}, {0}, b::PixelFormat::mono12, {9, 4, 5, 6, 7, 2ms}, 22, 84},
-        {{200}, {1}, b::PixelFormat::mono12, {10, 3, 8, 9, 5, 3ms}, 26, 72},
+        {{100}, {0}, b::mono8, {8, 5, 2, 3, 10, 1ms}, 8, 40},
+        {{300}, {0}, b::mono16, {9, 4, 5, 6, 7, 2ms}, 22, 84},
+        {{200}, {1}, b::mono12, {10, 3, 8, 9, 5, 3ms}, 26, 72},
     }};
 }
 
 inline std::uint16_t sample(b::ImageProductId product, std::uint32_t id, std::size_t x, std::size_t y) {
+    if (product.value == 300) {
+        constexpr std::uint16_t words[]{0, 1, 0xff, 0x100, 0xfff, 0x1000, 0x7fff, 0x8000, 0xfffe, 0xffff};
+        return words[(x + 3 * y + id) % 10];
+    }
     return static_cast<std::uint16_t>((product.value * 13 + id * 3 + x * 17 + y * 31) &
                                       (product.value == 100 ? 0xffu : 0xfffu));
 }
@@ -173,15 +177,13 @@ inline void deliver(const std::shared_ptr<Recording>& recording, b::ImageProduct
     const auto stride = *p.row_stride_bytes;
     d.source = p.source; d.product = p.id; d.configuration = c;
     d.width = c.width; d.height = c.height; d.row_stride_bytes = stride;
-    const auto layout = b::image_layout(p.pixel_format, c.width, c.height).value();
-    d.pixel_format = p.pixel_format; d.significant_bits_per_pixel = layout.significant_bits;
-    d.storage_bits_per_pixel = layout.storage_bits; d.byte_order = layout.byte_order;
+    d.representation = p.representation;
     d.native_frame_id = (1ULL << 43) | native_id;
     d.stream_generation = source.generation; d.configuration_generation = source.token;
     d.timestamp = {std::chrono::nanoseconds{product.value * 1000 + native_id}, b::ClockDomain::host_monotonic,
                    b::TimestampEvent::integration_start, true, product.value};
     auto pixels = std::make_shared<Pixels>(recording, source, *p.span_bytes);
-    const auto word = layout.storage_bits / 8;
+    const auto word = p.representation.sample.storage_bits / 8;
     for (std::size_t y = 0; y < c.height; ++y) for (std::size_t x = 0; x < c.width; ++x) {
         const auto value = sample(p.id, native_id, x, y);
         pixels->data[y * stride + word * x] = static_cast<std::byte>(value & 0xff);

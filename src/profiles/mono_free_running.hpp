@@ -51,9 +51,9 @@ struct NativeSnapshot {
     std::string frame_rate_feature{mono_free_running::frame_rate_feature}; // selected frame_rate_features entry
     std::string exposure_feature;
     std::string pixel_format;
-    bool mono8_available{false};
-    bool mono12_available{false};
-    std::optional<std::string> pixel_endianness; // SFNC DeviceStreamChannelEndianness; required for Mono12
+    std::uint32_t pixel_format_code{};
+    bool pixel_format_available{false};
+    std::optional<std::string> pixel_endianness; // SFNC DeviceStreamChannelEndianness; required for multibyte formats
     std::optional<std::string> trigger_selector;
     std::optional<std::string> trigger_mode;
     std::optional<std::string> exposure_auto;
@@ -173,6 +173,6 @@ using profiles::FrameDecision;
 // Accept one complete chunk-free 2-D image matching frozen geometry and format,
 // checked minimal/final-padded spans, no Y padding and no fabricated bytes.
 FrameDecision validate_frame(const NativeFrameFacts& facts, const CameraConfiguration& frozen,
-                             PixelFormat format = PixelFormat::mono8);
+                             PixelRepresentation format = mono8);
 
 } // namespace gige_mel::backend::profiles::mono_free_running

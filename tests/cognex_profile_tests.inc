@@ -46,6 +46,7 @@ void cognex_contract() {
             }
             auto mono12 = cognex_features();
             mono12.nodes["PixelFormat"] = text_node("Mono12");
+            mono12.nodes["PixelFormat"].integer.value = backend::profiles::pfnc_mono12;
             mono12.nodes["DeviceStreamChannelEndianness"] = text_node("Little");
             expect_error(loaded.profile->open(mono12), backend::ErrorCode::unsupported, "Mono8");
             state = take(loaded.profile->open(f));
@@ -150,16 +151,16 @@ void cognex_contract() {
         CHECK(state->apply(f, request, connected, allow_write));
         p::NativeFrameFacts facts;
         facts.status = p::NativeStatus::success; facts.payload = p::NativePayload::image;
-        facts.parts = 1; facts.part_is_2d_image = true; facts.pixel_format = p::pfnc_mono8;
+        facts.parts = 1; facts.part_is_2d_image = true; facts.native_format = {p::pfnc_mono8}; facts.representation = backend::mono8;
         facts.width = request.width; facts.height = request.height; facts.data_present = true;
         facts.image_bytes = facts.received_bytes = facts.capacity_bytes = 2592 * 1944;
         for (auto id : {1u, 2u, 65535u}) {
             facts.frame_id = id;
-            CHECK(state->validate_frame(facts, request, backend::PixelFormat::mono8).verdict == p::FrameVerdict::accept);
+            CHECK(state->validate_frame(facts, request, backend::mono8).verdict == p::FrameVerdict::accept);
         }
         --facts.capacity_bytes;
-        CHECK(state->validate_frame(facts, request, backend::PixelFormat::mono8).verdict != p::FrameVerdict::accept);
-        CHECK(state->validate_frame(facts, request, backend::PixelFormat::mono12).verdict == p::FrameVerdict::reject);
+        CHECK(state->validate_frame(facts, request, backend::mono8).verdict != p::FrameVerdict::accept);
+        CHECK(state->validate_frame(facts, request, backend::mono12).verdict == p::FrameVerdict::reject);
         f = {}; // state destructor and capabilities cannot depend on borrowed features
         CHECK(!state->native_diagnostics().empty());
         state.reset();

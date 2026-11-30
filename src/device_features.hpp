@@ -79,6 +79,9 @@ public:
     /// fail on unavailable/inaccessible features, wrong type or native error.
     virtual Result<std::string> read_string_or_enum(std::string_view name) = 0;
 
+    /// Read the current native numeric enumeration value, without writing.
+    virtual Result<std::int64_t> read_enum_value(std::string_view name) = 0;
+
     /// Read a currently available and readable Boolean; do not coerce other types.
     virtual Result<bool> read_boolean(std::string_view name) = 0;
 

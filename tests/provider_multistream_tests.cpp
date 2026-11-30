@@ -189,7 +189,7 @@ void discovery() {
     CHECK(failed == ir::Return::Fail && s.control->getCapabilities().empty());
     CHECK(s.control->init("") == ir::Return::Success && s.recording->opens == 1 && s.recording->reads == 0);
     check_cap(s.cap(ir::ChannelType::IRSTImage, 100), 8, 5, 8, 8);
-    check_cap(s.cap(ir::ChannelType::IRSTImage, 300), 9, 4, 12, 18);
+    check_cap(s.cap(ir::ChannelType::IRSTImage, 300), 9, 4, 16, 18);
     check_cap(s.cap(ir::ChannelType::IRSTImage, 200), 10, 3, 12, 20);
     using Uuid = std::array<std::uint8_t, mel::UUID_SIZE>;
     auto ids = [](Session& x) {
@@ -215,7 +215,7 @@ void discovery() {
     CHECK(channel && !s.control->attachChannel(cfg));
     cfg.setChannelType(CT::CommandAndControl); CHECK(!s.control->attachChannel(cfg));
     cfg.setChannelType(CT::IRSTImage); cfg.setChanID({}); CHECK(!s.control->attachChannel(cfg));
-    for (unsigned fault = 0; fault < 8; ++fault) {
+    for (unsigned fault = 0; fault < 12; ++fault) {
         Session malformed;
         auto& t = malformed.recording->declaration;
         auto& p = t.products[0];
@@ -223,11 +223,31 @@ void discovery() {
         case 0: t.streams[1].id = t.streams[0].id; break;
         case 1: p.id = t.products[1].id; break;
         case 2: p.source = {42}; break;
-        case 3: p.pixel_format = static_cast<b::PixelFormat>(42); break;
+        case 3: p.representation = b::PixelRepresentation{}; break;
         case 4: p.row_stride_bytes = 7; break;
         case 5: p.span_bytes = 39; break;
-        case 6: p.configuration.width = UINT32_MAX; p.row_stride_bytes.reset(); p.span_bytes.reset(); break;
+        case 6:
+            p.representation = b::mono16; p.configuration.width = UINT32_MAX;
+            p.row_stride_bytes.reset(); p.span_bytes.reset();
+            CHECK(b::validate_stream_topology(t)); // valid storage, too large for MEL size fields
+            break;
         case 7: p.configuration.exposure = 0ns; break;
+        case 8:
+            p.representation = {{b::SampleEncoding::ieee754_float, 32, {}, b::ByteOrder::little_endian}};
+            p.row_stride_bytes.reset(); p.span_bytes.reset();
+            CHECK(b::validate_stream_topology(t));
+            break;
+        case 9:
+        case 10:
+            p.representation.components_per_pixel = 2;
+            p.representation.layout = fault == 9 ? b::ComponentLayout::pixel_interleaved : b::ComponentLayout::planar;
+            p.row_stride_bytes.reset(); p.span_bytes.reset();
+            CHECK(b::validate_stream_topology(t));
+            break;
+        case 11:
+            p.representation.sample.encoding = b::SampleEncoding::signed_integer;
+            CHECK(b::validate_stream_topology(t));
+            break;
         }
         CHECK(malformed.control->init("") == ir::Return::Fail && malformed.control->getCapabilities().empty());
         CHECK(malformed.recording->closes == 1);
@@ -272,7 +292,7 @@ void routing_and_buffers() {
     const auto verify = [&](unsigned product, const Frame& frame) {
         const auto t = rm::topology();
         const auto& p = *std::ranges::find(t.products, b::ImageProductId{product}, &b::ImageProductDescriptor::id);
-        check_pixels(frame, p.configuration.width, p.configuration.height, p.pixel_format == b::PixelFormat::mono8 ? 1 : 2,
+        check_pixels(frame, p.configuration.width, p.configuration.height, p.representation == b::mono8 ? 1 : 2,
             [=](auto x, auto y, auto id) { return rm::sample({product}, id, x, y); });
         CHECK(frame.header.getIntegrationTime() == p.configuration.exposure);
         CHECK(frame.header.getColumnOffset() == p.configuration.offset_x && frame.header.getRowOffset() == p.configuration.offset_y);
@@ -296,6 +316,51 @@ void routing_and_buffers() {
     const auto last = a->at(1);
     CHECK(std::equal(last.bytes.begin(), last.bytes.end(), static_cast<const std::byte*>(held->getImageAddress())));
     CHECK(held->release() == ir::Return::Success && held->release() == ir::Return::Fail);
+}
+
+void shared_word_representations() {
+    Session s;
+    auto& products = s.recording->declaration.products;
+    // Same transport, even identical geometry and extent: only the product key
+    // and complete representation distinguish these two word images.
+    products[0].source = {1};
+    products[2].source = {0};
+    products[2].configuration = products[1].configuration;
+    products[2].row_stride_bytes = products[1].row_stride_bytes;
+    products[2].span_bytes = products[1].span_bytes;
+    CHECK(s.control->init("") == ir::Return::Success);
+    auto full = std::make_shared<Listener>(), narrow = std::make_shared<Listener>();
+    full->retain = true;
+    std::atomic<bool> retired_at_callback{false};
+    full->hook = [&] { retired_at_callback = s.recording->sources[0].held_leases == 0; };
+    auto a = s.image(300, full), b12 = s.image(200, narrow);
+    CHECK(a->enable() == ir::Return::Success && b12->enable() == ir::Return::Success);
+    CHECK(ownership(s, 0).starts == 1);
+    rm::deliver(s.recording, {300}, 1, [](auto& d, auto&) { d.representation = b::mono12; });
+    rm::deliver(s.recording, {200}, 1, [](auto& d, auto&) { d.representation = b::mono16; });
+    rm::deliver(s.recording, {300}, 2, [](auto& d, auto&) { d.representation.sample.encoding = b::SampleEncoding::signed_integer; });
+    rm::deliver(s.recording, {300}, 3, [](auto& d, auto&) { d.representation.sample.byte_order = b::ByteOrder::big_endian; });
+    rm::deliver(s.recording, {300}, 4);
+    full->wait(1);
+    eventually([&] { return retired_at_callback.load(); });
+    CHECK(s.stats().rejected_frames == 4 && narrow->count() == 0 && full->at(0).header.getFrameID() == 4);
+    const auto frame = full->at(0);
+    check_pixels(frame, 9, 4, 2, [](auto x, auto y, auto id) { return rm::sample({300}, id, x, y); });
+    rm::deliver(s.recording, {300}, 5); // held Mono16 destination cannot be reused
+    rm::deliver(s.recording, {200}, 2);
+    narrow->wait(1);
+    CHECK(s.stats().dropped_no_buffer == 1 && full->count() == 1);
+    CHECK(a->disable() == ir::Return::Success && s.control->detachChannel(a) == ir::Return::Success);
+    const auto* retained = static_cast<const std::byte*>(frame.held->getImageAddress());
+    CHECK(std::equal(frame.bytes.begin(), frame.bytes.end(), retained));
+    CHECK(frame.held->release() == ir::Return::Success);
+    a = s.image(300, full, false);
+    CHECK(a->registerBuffer(frame.held) == ir::Return::Success && a->enable() == ir::Return::Success);
+    rm::deliver(s.recording, {300}, 6);
+    full->wait(2);
+    CHECK(full->at(1).held == frame.held && full->at(1).header.getFrameID() == 6);
+    CHECK(a->disable() == ir::Return::Success && b12->disable() == ir::Return::Success);
+    CHECK(full->at(1).held->release() == ir::Return::Success);
 }
 
 void fault_and_standby() {
@@ -476,6 +541,7 @@ int main() {
         {"synthetic MEL delivery, Mono8/Mono12 bytes and cadence", synthetic_delivery},
         {"atomic product discovery, UUIDs and attachment admission", discovery},
         {"shared receiver, frame admission, buffer isolation and retained bytes", routing_and_buffers},
+        {"shared transport Mono12/Mono16 descriptor integrity and buffer reuse", shared_word_representations},
         {"partial startup, transport and clock faults, Health and Standby", fault_and_standby},
         {"concurrent transport workers and independent callback drain", concurrent_drain},
         {"detach before callback admission rejects old enable generation", detach_before_admission},

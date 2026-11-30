@@ -35,7 +35,6 @@ be::CameraCapabilities fixture_capabilities() {
     caps.minimum_frame_rate_hz = 10;
     caps.maximum_frame_rate_hz = 90;
     caps.minimum_exposure = minimum_exposure;
-    caps.mono8 = true;
     caps.external_trigger = false;
     caps.external_buffer_acquisition = false;
     return caps;
@@ -241,11 +240,7 @@ be::Result<be::FrameLease> FixtureStream::produce(std::unique_lock<std::mutex>& 
     d.width = c.width;
     d.height = c.height;
     d.row_stride_bytes = stride;
-    d.storage_bits_per_pixel = 8;
-    d.significant_bits_per_pixel = 8;
-    d.bands = 1;
-    d.pixel_format = be::PixelFormat::mono8;
-    d.byte_order = be::ByteOrder::not_applicable;
+    d.representation = be::mono8;
     d.status = be::FrameStatus::complete;
     d.native_frame_id = id;
     d.stream_generation = shared_->stream_generation;

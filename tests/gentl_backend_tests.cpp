@@ -250,7 +250,7 @@ void mono_default_profile() {
     CHECK(caps.sensor_width == 2592 && caps.sensor_height == 1944);
     CHECK(caps.width_increment == 8 && caps.height_increment == 2 && caps.offset_x_increment == 8);
     CHECK(caps.minimum_frame_rate_hz == 1 && caps.maximum_frame_rate_hz == 1000000);
-    CHECK(caps.minimum_exposure == 35us && caps.pixel_format == b::PixelFormat::mono8 && !caps.external_trigger);
+    CHECK(caps.minimum_exposure == 35us && caps.representation == b::mono8 && !caps.external_trigger);
     const auto config = take(device->configuration());
     CHECK(config == (b::CameraConfiguration{640, 480, 16, 8, 25, 10ms}));
     const auto info = g::inspect(*device);
@@ -511,6 +511,26 @@ void undeclared_port_byte_order() {
 
 
 // ---- Device contract, access mode and offline write semantics --------------
+
+void mono16_read_only() {
+    Fixture fixture;
+    auto s = prepare(p::make_mono_free_running_profile());
+    Mock mock;
+    fx::Model m;
+    m.pixel = "Mono16";
+    m.stream_endianness = "Big";
+    mock.model(m);
+    expect(s.backend->open(device_a), ErrorCode::unsupported, "Endianness");
+    m.stream_endianness = "Little"; // deliberately independent of big-endian register access
+    mock.model(m);
+    auto device = take(s.backend->open(device_a));
+    CHECK(device->capabilities().representation == b::mono16);
+    const auto current = take(device->configuration());
+    expect(device->apply(current), ErrorCode::unsupported, "read-only");
+    expect(device->create_stream(), ErrorCode::unsupported, "streaming is out of scope");
+    CHECK(fixture.count("GCWritePort") == 0 && fixture.count("DevOpenDataStream") == 0);
+    CHECK(device->close());
+}
 
 void unsupported_operations_and_readonly() {
     Fixture fixture;
@@ -1095,6 +1115,7 @@ int main(int argc, char** argv) {
         {"composite_identifiers", composite_identifiers},
         {"enumerate_and_exact_selection", enumerate_and_exact_selection},
         {"mono_default_profile", mono_default_profile},
+        {"mono16_read_only", mono16_read_only},
         {"cognex_matching_identity", cognex_matching_identity},
         {"cognex_identity_mismatch", cognex_identity_mismatch},
         {"cognex_required_features_and_types", cognex_required_features_and_types},

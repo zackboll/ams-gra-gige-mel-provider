@@ -202,8 +202,8 @@ ir::Return ChannelCore::start_image_locked() {
         if (changed) { product.row_stride_bytes.reset(); product.span_bytes.reset(); }
     }
     const auto& c = product.configuration;
-    const auto layout = backend::image_layout(product.pixel_format, c.width, c.height);
-    if (!layout || layout->image_bytes > std::numeric_limits<std::uint32_t>::max()) return ir::Return::Fail;
+    const auto layout = mel_image_layout(product.representation, c);
+    if (!layout) return ir::Return::Fail;
     for (const auto& buffer : buffers_)
         if (buffer->outstanding() || static_cast<std::size_t>(buffer->getSize()) < layout->image_bytes)
             return ir::Return::Fail;
@@ -247,7 +247,7 @@ ir::Return ChannelCore::start_image_locked() {
         const auto& admitted = p.id == product.id ? product : p;
         const auto& geometry = admitted.configuration;
         receiver->routes.push_back({admitted,
-            *backend::image_layout(admitted.pixel_format, geometry.width, geometry.height),
+            *mel_image_layout(admitted.representation, geometry),
             {}, false, {}, {}});
     }
     route_for(*receiver).subscription = sub;

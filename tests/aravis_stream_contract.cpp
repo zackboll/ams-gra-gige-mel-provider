@@ -170,8 +170,8 @@ bool pixels_match(const backend::FrameLease& frame) {
 void check_descriptor(const backend::FrameLease& frame, std::uint64_t configuration_generation) {
     const auto& d = frame.descriptor();
     CHECK(d.width == oracle.width && d.height == oracle.height && d.row_stride_bytes == oracle.width);
-    CHECK(d.storage_bits_per_pixel == 8 && d.significant_bits_per_pixel == 8 && d.bands == 1);
-    CHECK(d.pixel_format == backend::PixelFormat::mono8 && d.byte_order == backend::ByteOrder::not_applicable);
+    CHECK(d.representation.sample.storage_bits == 8 && d.representation.sample.significant_bits == 8 && d.representation.components_per_pixel == 1);
+    CHECK(d.representation == backend::mono8 && d.representation.sample.byte_order == backend::ByteOrder::not_applicable);
     CHECK(d.status == backend::FrameStatus::complete);
     CHECK(d.configuration == oracle && d.configuration_generation == configuration_generation);
     CHECK(d.stream_generation != 0 && d.native_frame_id >= 1 && d.native_frame_id <= 65535); // Fake: 16-bit, 0 invalid
@@ -707,7 +707,7 @@ void invalid_native_facts() {
         arv_device_set_string_feature_value(d, "PixelFormat", "Mono16", nullptr);
     });
     const auto mono16 = stream->start(1);
-    CHECK(!mono16 && contains(mono16.error().message, "PixelFormat is 'Mono16'"));
+    CHECK(!mono16 && contains(mono16.error().message, "DeviceStreamChannelEndianness must explicitly read Little for Mono16"));
     CHECK(seen.streams_created == 0);
     native(*device, [](ArvDevice* d) { arv_device_set_string_feature_value(d, "PixelFormat", "Mono8", nullptr); });
     CHECK(stream->start(1));
@@ -728,14 +728,14 @@ void seam_cases() {
         {"is not a plain image", [](auto& f) { f.payload = profile::NativePayload::multipart; f.raw_payload = 10; }},
         {"chunk data", [](auto& f) { f.has_chunks = true; }},
         {"exactly one image part", [](auto& f) { f.parts = 2; }},
-        {"is not Mono8", [](auto& f) { f.pixel_format = 0x010c0006u; }}, // packed 12-bit
+        {"does not match selected PFNC", [](auto& f) { f.native_format = {0x010c0006u}; }}, // packed 12-bit
         {"differs from the frozen configuration", [](auto& f) { f.width -= 1; }},
         {"Y padding", [](auto& f) { f.padding_y = 64; }},
         {"no padding is fabricated", [](auto& f) { f.padding_x = 1; }}, // stride 65 needs 3120 bytes
         {"no padding is fabricated", [](auto& f) { f.image_bytes -= 1; }},
         {"is not inside the received size", [](auto& f) { f.received_bytes = f.capacity_bytes + 1; }},
         {"is not inside the received size", [](auto& f) { f.part_offset = 1; }},
-        {"image span overflows", [](auto& f) { f.padding_x = std::numeric_limits<std::int64_t>::max(); }},
+        {"image stride or span overflows", [](auto& f) { f.padding_x = std::numeric_limits<std::int64_t>::max(); }},
     };
     Observer seen;
     std::atomic<const Case*> armed{nullptr};

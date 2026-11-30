@@ -51,8 +51,8 @@ void topology() {
     }
     const auto& a = t.products[0];
     const auto& b = t.products[1];
-    CHECK(a.id == mono8 && a.pixel_format == PixelFormat::mono8);
-    CHECK(b.id == mono12 && b.pixel_format == PixelFormat::mono12);
+    CHECK(a.id == mono8 && a.representation == gige_mel::backend::mono8);
+    CHECK(b.id == mono12 && b.representation == gige_mel::backend::mono12);
     CHECK((a.configuration == CameraConfiguration{64, 48, 0, 0, 10}));
     CHECK((b.configuration == CameraConfiguration{80, 60, 0, 0, 5}));
     CHECK(a.row_stride_bytes == 64 && a.span_bytes == 3072);
@@ -101,13 +101,12 @@ void topology() {
 void check_frame(const FrameLease& frame, const ImageProductDescriptor& product, std::uint64_t config_generation) {
     const auto& d = frame.descriptor();
     const auto& c = product.configuration;
-    const auto layout = image_layout(product.pixel_format, c.width, c.height);
+    const auto layout = image_layout(product.representation, c.width, c.height);
     CHECK(layout);
     CHECK(d.source == product.source && d.product == product.id);
     CHECK(d.configuration == c && d.configuration_generation == config_generation);
-    CHECK(d.width == c.width && d.height == c.height && d.bands == 1);
-    CHECK(d.pixel_format == product.pixel_format && d.byte_order == layout->byte_order);
-    CHECK(d.significant_bits_per_pixel == layout->significant_bits && d.storage_bits_per_pixel == layout->storage_bits);
+    CHECK(d.width == c.width && d.height == c.height && d.representation.components_per_pixel == 1);
+    CHECK(d.representation == product.representation);
     CHECK(d.row_stride_bytes == product.row_stride_bytes && frame.bytes().size() == product.span_bytes);
     CHECK(d.status == FrameStatus::complete && d.timestamp.valid);
     CHECK(d.timestamp.domain == ClockDomain::host_monotonic && d.timestamp.event == TimestampEvent::integration_start);

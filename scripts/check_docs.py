@@ -213,7 +213,8 @@ HIERARCHY = {
     ENGINEERING: (TRACEABILITY, QUALIFICATION, EXPERIMENTS, HISTORICAL, DESIGN),
     TRACEABILITY: (TRACE_EVIDENCE,),
     EXPERIMENTS: (guide("device-register-transport"),),
-    DESIGN: (*map(guide, ("architecture", "mel-surface-roadmap", "upstream-provenance", "documentation-warnings")),
+    DESIGN: (*map(guide, ("architecture", "pixel-representation", "mel-surface-roadmap", "upstream-provenance",
+                         "documentation-warnings")),
              "md_CONTRIBUTING.html"),
 }
 ORIGINAL_RECORDS = {

@@ -99,8 +99,12 @@ Result<NativeSnapshot> read_snapshot(device_features::IDeviceFeatures& features)
     n.pixel_format = std::move(pixel).value();
     const auto available = features.enum_entry_available("PixelFormat", n.pixel_format);
     if (!available) return available.error();
-    n.mono8_available = n.pixel_format == "Mono8" && available.value();
-    n.mono12_available = n.pixel_format == "Mono12" && available.value();
+    n.pixel_format_available = available.value();
+    auto code = features.read_enum_value("PixelFormat");
+    if (!code) return code.error();
+    if (code.value() <= 0 || code.value() > UINT32_MAX)
+        return fail(ErrorCode::unsupported, "PixelFormat numeric value is outside the PFNC code range");
+    n.pixel_format_code = static_cast<std::uint32_t>(code.value());
 
     struct { std::string_view name; std::optional<std::string>* target; } optional_strings[] = {
         {"TriggerSelector", &n.trigger_selector}, {"TriggerMode", &n.trigger_mode}, {"ExposureAuto", &n.exposure_auto},
@@ -125,6 +129,7 @@ Result<CameraConfiguration> read_configuration(device_features::IDeviceFeatures&
     if (!native) return native.error();
     if (auto ok = check_preconditions(native.value()); !ok) return ok.error();
     if (native.value().pixel_format != envelope.pixel_format ||
+        native.value().pixel_format_code != envelope.pixel_format_code ||
         native.value().pixel_endianness != envelope.pixel_endianness)
         return fail(ErrorCode::unsupported, "PixelFormat changed since open; close and reopen explicitly");
     return configuration_from(native.value());

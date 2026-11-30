@@ -337,6 +337,17 @@ public:
         return f;
     }
 
+    Result<std::int64_t> read_enum_value(std::string_view name) override {
+        auto node = feature_node(name, false);
+        if (!node) return node.error();
+        if (!ARV_IS_GC_ENUMERATION(node.value()))
+            return fail(ErrorCode::unsupported, "feature '" + std::string(name) + "' is not an enumeration");
+        ErrorSlot error;
+        const auto value = arv_gc_enumeration_get_int_value(ARV_GC_ENUMERATION(node.value()), error.out());
+        if (error.failed()) return translate("read", name, *error.raw);
+        return value;
+    }
+
     Result<std::string> read_string_or_enum(std::string_view name) override {
         auto node = feature_node(name, false);
         if (!node) return node.error();

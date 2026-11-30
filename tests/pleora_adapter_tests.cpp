@@ -21,8 +21,10 @@ namespace p = b::pleora;
 class Source final : public p::NativeSource {
 public:
     b::CameraConfiguration config{16, 8, 0, 0, 10, 1ms};
-    b::PixelFormat format{b::PixelFormat::mono8};
+    b::PixelRepresentation format{b::mono8};
     PvBuffer buffer;
+    std::optional<PvPixelType> native_type;
+    std::uint16_t padding_x{};
     bool timeout{false}, incomplete{false}, short_image{false}, fail_release{false}, fail_stop{false};
     unsigned releases{0}, starts{0}, stops{0};
     std::optional<std::size_t> payload_override;
@@ -32,11 +34,13 @@ public:
     b::Result<p::RunConfiguration> start() override {
         ++starts;
         auto r = buffer.GetImage()->Alloc(short_image ? 15u : config.width, config.height,
-            format == b::PixelFormat::mono12 ? PvPixelMono12 : PvPixelMono8);
+            native_type.value_or(format == b::mono16 ? PvPixelMono16 : format == b::mono12 ? PvPixelMono12 : PvPixelMono8),
+            padding_x);
         CHECK(r.IsOK());
         std::memset(buffer.GetImage()->GetDataPointer(), 3, buffer.GetImage()->GetImageSize());
         return p::RunConfiguration{config, format,
-            payload_override.value_or(b::image_layout(format, config.width, config.height)->image_bytes)};
+            payload_override.value_or(padding_x ? buffer.GetImage()->GetImageSize() :
+                b::image_layout(format, config.width, config.height)->image_bytes)};
     }
     b::Result<p::NativeBuffer> next(std::uint32_t ms) override {
         if (notify) { notify = false; waiting.set_value(); }
@@ -124,13 +128,48 @@ void failures() {
         if (mode >= 3) CHECK(!stream->start(2));
     }
     auto source = std::make_shared<Source>();
-    source->format = b::PixelFormat::mono12;
+    source->format = b::mono12;
     auto stream = p::make_stream(source);
     CHECK(stream->start(1));
     CHECK(stream->receive(10ms));
     source->buffer.GetDataPointer()[1] = 0xf0;
     CHECK(!stream->receive(10ms));
 }
+void mono16_words() {
+    auto source = std::make_shared<Source>();
+    source->format = b::mono16;
+    source->config.width = 11;
+    source->config.height = 3;
+    source->padding_x = 4;
+    auto stream = p::make_stream(source);
+    CHECK(stream->start(10));
+    auto* image = source->buffer.GetImage();
+    CHECK(image->GetPixelType() == PvPixelMono16 && image->GetBitsPerPixel() == 16);
+    CHECK(image->GetPaddingX() == 4 && image->GetImageSize() == 78);
+    constexpr unsigned words[]{0, 1, 0xff, 0x100, 0xfff, 0x1000, 0x7fff, 0x8000, 0xfffe, 0xffff};
+    auto* data = image->GetDataPointer();
+    for (unsigned y = 0; y < 3; ++y) for (unsigned x = 0; x < 11; ++x) {
+        const auto value = words[(x + 3 * y) % 10];
+        data[y * 26 + x * 2] = static_cast<unsigned char>(value & 0xff);
+        data[y * 26 + x * 2 + 1] = static_cast<unsigned char>(value >> 8);
+    }
+    {
+        auto f = stream->receive(10ms);
+        if (!f) throw std::runtime_error(f.error().message);
+        CHECK(f.value().descriptor().representation == b::mono16 && !f.value().descriptor().timestamp.valid);
+        CHECK(f.value().descriptor().row_stride_bytes == 26 && f.value().bytes().size() == 74 && source->releases == 1);
+        CHECK(std::memcmp(f.value().bytes().data(), data, 74) == 0);
+        std::memset(data, 0, 78);
+        CHECK(f.value().bytes()[19] == std::byte{0xff}); // retained copy of 0xffff survives native reuse
+    }
+    stream->stop();
+    source->native_type = PvPixelMono12; // same occupied bits, wrong PFNC
+    CHECK(stream->start(11));
+    auto wrong = stream->receive(10ms);
+    CHECK(!wrong && wrong.error().code == b::ErrorCode::unsupported && source->releases == 2);
+    stream->stop();
+}
+
 void cancellation() {
     auto source = std::make_shared<Source>();
     source->timeout = true; source->notify = true;
@@ -232,7 +271,7 @@ int main() {
         CHECK(!features.write_float("missing", 1));
         CHECK(p::native_error(PvResult(PvResult::Code::NO_LICENSE), "test").code == b::ErrorCode::unsupported);
         CHECK(p::native_error(PvResult(PvResult::Code::NOT_CONNECTED), "test").code == b::ErrorCode::disconnected);
-        licensing(); leases(); failures(); cancellation(); budgets_and_native_errors();
+        licensing(); leases(); failures(); mono16_words(); cancellation(); budgets_and_native_errors();
         std::cout << "Pleora controlled-source contracts passed (not camera qualification)\n";
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

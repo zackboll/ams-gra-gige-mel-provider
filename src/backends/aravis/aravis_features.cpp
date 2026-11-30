@@ -134,6 +134,17 @@ Result<device_features::FloatFeature> AravisDeviceFeatures::read_float_feature(s
     return f;
 }
 
+Result<std::int64_t> AravisDeviceFeatures::read_enum_value(std::string_view name) {
+    const auto node = feature_node(device_, name, false);
+    if (!node) return node.error();
+    if (!ARV_IS_GC_ENUMERATION(node.value()))
+        return fail(ErrorCode::unsupported, "feature '" + std::string(name) + "' is not an enumeration");
+    ErrorSlot error;
+    const auto value = arv_gc_enumeration_get_int_value(ARV_GC_ENUMERATION(node.value()), error.out());
+    if (error.failed()) return translate("read", name, *error.take());
+    return value;
+}
+
 Result<std::string> AravisDeviceFeatures::read_string_or_enum(std::string_view name) {
     const auto node = feature_node(device_, name, false);
     if (!node) return node.error();

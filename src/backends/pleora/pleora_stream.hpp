@@ -10,7 +10,7 @@ namespace gige_mel::backend::pleora {
 
 struct RunConfiguration {
     CameraConfiguration configuration;
-    PixelFormat format{PixelFormat::mono8};
+    PixelRepresentation format{mono8};
     std::size_t payload_bytes{0};
 };
 struct NativeBuffer {

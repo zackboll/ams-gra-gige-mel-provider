@@ -186,6 +186,15 @@ are unchanged. [Implemented behavior and tests](navigation-backend-forwarding.md
 do not establish navigation accuracy, clock synchronization, image correlation
 or sensor-side processing completion. No production navigation transport exists.
 
+## Per-product descriptors and Mono16 (GIGE-MEL-PIXEL-001)
+
+[Pixel representation](pixel-representation.md) separates native identity,
+sample encoding and source layout from the normalized Image contract. Scalar
+little-endian Mono16 joins Mono8 and Mono12 on the existing MEL Image surface.
+Float32 layout calculation does not enable Float32 delivery. Auxiliary payload
+admission, multi-component publication and production-time qualification remain
+open. The project C++ backend and profile modules need a matched rebuild.
+
 ## Unpacked Mono12 (GIGE-MEL-022)
 
 The existing Image capability/header/buffer surface maps explicitly selected

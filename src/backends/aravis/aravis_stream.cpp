@@ -76,7 +76,11 @@ Status execute_command(ArvDevice* device, std::string_view name, const TestHooks
 // Public-accessor decoding of one popped buffer. Image accessors are called
 // only when their documented precondition (successful 2-D image part) holds,
 // so no GLib critical is provoked by an unexpected payload.
-profile::NativeFrameFacts decode(ArvBuffer* buffer, std::size_t capacity) {
+static_assert(ARV_PIXEL_FORMAT_MONO_8 == profile::pfnc_mono8 &&
+              ARV_PIXEL_FORMAT_MONO_12 == profile::pfnc_mono12 &&
+              ARV_PIXEL_FORMAT_MONO_16 == profile::pfnc_mono16);
+
+profile::NativeFrameFacts decode(ArvBuffer* buffer, std::size_t capacity, ByteOrder word_order) {
     profile::NativeFrameFacts f;
     f.capacity_bytes = capacity;
     f.frame_id = arv_buffer_get_frame_id(buffer);
@@ -103,14 +107,10 @@ profile::NativeFrameFacts decode(ArvBuffer* buffer, std::size_t capacity) {
     if (f.payload != profile::NativePayload::image || f.parts < 1) return f;
     f.part_is_2d_image = arv_buffer_get_part_data_type(buffer, 0) == ARV_BUFFER_PART_DATA_TYPE_2D_IMAGE;
     if (!f.part_is_2d_image) return f;
-    f.pixel_format = static_cast<std::uint32_t>(arv_buffer_get_image_pixel_format(buffer));
-    if (f.pixel_format == profile::pfnc_mono12) {
-        f.storage_bits = 16;
-        f.significant_bits = 12;
-        // Native DeviceStreamChannelEndianness=Little was required at
-        // open/start; PFNC supplies alignment, NOT endianness. SDK copies bytes.
-        f.byte_order = ByteOrder::little_endian;
-    }
+    f.native_format = {static_cast<std::uint32_t>(arv_buffer_get_image_pixel_format(buffer))};
+    // The profile checked the native stream order at open and start. Aravis
+    // supplies the image bytes unchanged; PFNC itself does not give word order.
+    f.representation = profile::unpacked_pfnc(f.native_format, word_order);
     gint x = 0, y = 0, w = 0, h = 0, px = 0, py = 0;
     arv_buffer_get_image_region(buffer, &x, &y, &w, &h);
     arv_buffer_get_image_padding(buffer, &px, &py);
@@ -242,7 +242,7 @@ struct Run {
     const std::uint64_t stream_generation;
     const std::uint64_t configuration_generation;
     const CameraConfiguration configuration; // frozen from start()'s fresh readback
-    PixelFormat pixel_format{PixelFormat::mono8}; // fixed before run publication
+    PixelRepresentation representation{mono8}; // fixed before run publication
     const std::size_t buffer_count;
     const std::size_t buffer_bytes;
 
@@ -624,13 +624,13 @@ Status AravisStream::start(std::uint64_t configuration_generation) {
     auto payload = features.read_integer("PayloadSize");
     if (!payload) return payload.error();
     auto pool = profiles::plan_pool(payload.value(), frozen.value(), pool_buffers,
-                                   maximum_frame_bytes, maximum_pool_bytes, core.caps.pixel_format);
+                                   maximum_frame_bytes, maximum_pool_bytes, core.caps.representation);
     if (!pool) return pool.error();
     if (core.lost()) return control_loss_error(); // last admission check before native stream creation
 
     auto run = std::make_shared<Run>(stream_generations.fetch_add(1) + 1, configuration_generation, frozen.value(),
                                      pool.value().buffers, pool.value().buffer_bytes);
-    run->pixel_format = core.caps.pixel_format;
+    run->representation = core.caps.representation;
     {
         ErrorSlot error;
         run->stream.reset(arv_device_create_stream(device, nullptr, nullptr, error.out()));
@@ -832,7 +832,7 @@ Result<FrameLease> AravisStream::receive_observed(std::chrono::milliseconds time
         if (starved_now) starvation_.fetch_add(1);
         if (popped) {
             GObjectPtr<ArvBuffer> buffer(popped); // transfer full from the pop
-            auto facts = decode(buffer.get(), run->buffer_bytes);
+            auto facts = decode(buffer.get(), run->buffer_bytes, run->representation.sample.byte_order);
             if (hooks->decoded_facts) {
                 try {
                     hooks->decoded_facts(facts);
@@ -841,18 +841,21 @@ Result<FrameLease> AravisStream::receive_observed(std::chrono::milliseconds time
                     throw;
                 }
             }
-            const auto decision = core_->policy->validate_frame(facts, run->configuration, run->pixel_format);
+            const auto decision = core_->policy->validate_frame(facts, run->configuration, run->representation);
             if (decision.verdict == profile::FrameVerdict::accept) {
                 const auto* data = static_cast<const std::byte*>(arv_buffer_get_image_data(buffer.get(), nullptr));
+                if (facts.representation == mono12 &&
+                    !profile::mono12_unused_bits_zero({data, decision.span_bytes}, decision.row_stride, run->configuration)) {
+                    malformed = Error{ErrorCode::io_error, "Aravis Mono12 sample has nonzero unused bits"};
+                    recycle(*run, buffer.release());
+                    if (Clock::now() >= deadline) break;
+                    continue;
+                }
                 FrameDescriptor d;
                 d.width = run->configuration.width;
                 d.height = run->configuration.height;
                 d.row_stride_bytes = decision.row_stride;
-                d.storage_bits_per_pixel = facts.storage_bits;
-                d.significant_bits_per_pixel = facts.significant_bits;
-                d.bands = 1;
-                d.pixel_format = run->pixel_format;
-                d.byte_order = facts.byte_order;
+                d.representation = facts.representation;
                 d.status = FrameStatus::complete;
                 d.native_frame_id = facts.frame_id; // SDK value, unmodified
                 d.stream_generation = run->stream_generation;

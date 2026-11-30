@@ -52,7 +52,7 @@ constexpr const char* xml = R"xml(<?xml version="1.0" encoding="utf-8"?>
  <IntReg Name="ExposureAvailable"><Address>0x40</Address><Length>8</Length><AccessMode>RW</AccessMode><pPort>Device</pPort><Cachable>WriteThrough</Cachable><Sign>Unsigned</Sign><Endianess>LittleEndian</Endianess></IntReg>
  <IntReg Name="WidthLocked"><Address>0x48</Address><Length>8</Length><AccessMode>RW</AccessMode><pPort>Device</pPort><Cachable>WriteThrough</Cachable><Sign>Unsigned</Sign><Endianess>LittleEndian</Endianess></IntReg>
 
- <Enumeration Name="PixelFormat"><EnumEntry Name="Mono8"><pIsAvailable>Mono8Available</pIsAvailable><Value>17301505</Value></EnumEntry><EnumEntry Name="Mono12"><Value>17825797</Value></EnumEntry><pValue>PixelFormatReg</pValue></Enumeration>
+ <Enumeration Name="PixelFormat"><EnumEntry Name="Mono8"><pIsAvailable>Mono8Available</pIsAvailable><Value>17301505</Value></EnumEntry><EnumEntry Name="Mono12"><Value>17825797</Value></EnumEntry><EnumEntry Name="Mono16"><Value>17825799</Value></EnumEntry><pValue>PixelFormatReg</pValue></Enumeration>
  <IntReg Name="PixelFormatReg"><Address>0x50</Address><Length>8</Length><AccessMode>RW</AccessMode><pPort>Device</pPort><Cachable>WriteThrough</Cachable><Sign>Unsigned</Sign><Endianess>LittleEndian</Endianess></IntReg>
  <IntReg Name="Mono8Available"><Address>0x58</Address><Length>8</Length><AccessMode>RW</AccessMode><pPort>Device</pPort><Cachable>WriteThrough</Cachable><Sign>Unsigned</Sign><Endianess>LittleEndian</Endianess></IntReg>
  <Boolean Name="AcquisitionFrameRateEnable"><pValue>FrameRateEnableReg</pValue><OnValue>1</OnValue><OffValue>0</OffValue></Boolean>

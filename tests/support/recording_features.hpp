@@ -100,6 +100,13 @@ public:
         return node.value()->integer.value;
     }
 
+    backend::Result<std::int64_t> read_enum_value(std::string_view name) override {
+        if (auto error = record(query("read_enum_value", name))) return *error;
+        auto node = checked(name, Kind::enumeration, features::ReadAccess::readable);
+        if (!node) return node.error();
+        return node.value()->integer.value;
+    }
+
     backend::Result<features::IntegerFeature> read_integer_feature(std::string_view name,
                                                                   features::ReadAccess access) override {
         auto call = query("read_integer_feature", name);
@@ -235,6 +242,7 @@ inline RecordingFeatures baseline() {
     device.nodes["AcquisitionFrameRate"] = float_node(25.0, 0.1, 1000.0, "Hz");
     device.nodes["ExposureTimeAbs"] = float_node(10000.0, 10.0, 1e7, "us");
     device.nodes["PixelFormat"] = text_node("Mono8");
+    device.nodes["PixelFormat"].integer.value = 0x01080001;
     device.nodes["TriggerSelector"] = text_node("FrameStart");
     device.nodes["TriggerMode"] = text_node("Off");
     return device;

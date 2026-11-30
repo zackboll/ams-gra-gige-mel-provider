@@ -625,7 +625,7 @@ void capabilities_and_configuration() {
     CHECK(caps.sensor_width == 2048 && caps.sensor_height == 2048);
     CHECK(caps.width_increment == 1 && caps.height_increment == 1 && caps.offset_x_increment == 1 && caps.offset_y_increment == 1);
     CHECK(caps.minimum_frame_rate_hz == 1 && caps.maximum_frame_rate_hz == 1000); // native [0.1, 1000] Hz
-    CHECK(caps.minimum_exposure == 10'000ns && caps.mono8 && !caps.external_trigger);
+    CHECK(caps.minimum_exposure == 10'000ns && caps.representation == backend::mono8 && !caps.external_trigger);
     CHECK(device->configuration().value() == fake_initial);
     const auto before = unrelated(*device);
 

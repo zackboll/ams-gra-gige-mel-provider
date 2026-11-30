@@ -4,18 +4,25 @@
 namespace gige_mel {
 namespace [[gnu::visibility("hidden")]] provider_detail {
 
+std::optional<backend::ImageLayout> mel_image_layout(backend::PixelRepresentation p,
+                                                     const backend::CameraConfiguration& c) {
+    if (p != backend::mono8 && p != backend::mono12 && p != backend::mono16) return std::nullopt;
+    const auto layout = backend::image_layout(p, c.width, c.height);
+    if (!layout || layout->image_bytes > std::numeric_limits<std::uint32_t>::max()) return std::nullopt;
+    return layout;
+}
+
 bool valid_layout(const backend::CameraConfiguration& c, const backend::CameraCapabilities& caps) {
-    const auto layout = backend::image_layout(caps.pixel_format, c.width, c.height);
+    const auto layout = mel_image_layout(caps.representation, c);
     return layout && c.width <= caps.sensor_width && c.height <= caps.sensor_height &&
-        c.offset_x <= caps.sensor_width - c.width && c.offset_y <= caps.sensor_height - c.height &&
-        layout->image_bytes <= std::numeric_limits<std::uint32_t>::max();
+        c.offset_x <= caps.sensor_width - c.width && c.offset_y <= caps.sensor_height - c.height;
 }
 
 bool valid_product_layout(const backend::ImageProductDescriptor& product) {
     const auto& c = product.configuration;
-    const auto layout = backend::image_layout(product.pixel_format, c.width, c.height);
+    const auto layout = mel_image_layout(product.representation, c);
     constexpr auto max = std::numeric_limits<std::uint32_t>::max();
-    return layout && layout->image_bytes <= max && c.offset_x <= max - c.width &&
+    return layout && c.offset_x <= max - c.width &&
         c.offset_y <= max - c.height && c.frame_rate_hz > 0 && c.exposure.count() > 0;
 }
 
@@ -50,13 +57,13 @@ ir::ChannelCapability capability(const Runtime& runtime, ir::ChannelType type,
         cap.setFormat(ir::PixelFormat::Mono);
     } else if (product || (type == ir::ChannelType::CommandAndControl && runtime.legacy_image)) {
         const auto& c = runtime.legacy_image ? runtime.configuration : product->configuration;
-        const auto format = runtime.legacy_image ? runtime.camera_capabilities.pixel_format : product->pixel_format;
+        const auto format = runtime.legacy_image ? runtime.camera_capabilities.representation : product->representation;
         cap.setWidth(c.width);
         cap.setHeight(c.height);
-        const auto layout = backend::image_layout(format, c.width, c.height);
-        if (!layout || layout->image_bytes > std::numeric_limits<std::uint32_t>::max())
+        const auto layout = mel_image_layout(format, c);
+        if (!layout)
             throw std::overflow_error("MEL image layout is not representable");
-        cap.setBitDepth(layout->significant_bits);
+        cap.setBitDepth(*format.sample.significant_bits);
         cap.setRowPitch(static_cast<std::uint32_t>(layout->row_bytes));
         cap.setBufferSize(static_cast<std::uint32_t>(layout->image_bytes));
         cap.setImageSize(static_cast<std::uint32_t>(layout->image_bytes));

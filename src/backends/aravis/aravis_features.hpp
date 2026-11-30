@@ -18,6 +18,7 @@ public:
         device_features::ReadAccess access) override;
     Result<device_features::FloatFeature> read_float_feature(std::string_view name,
         device_features::ReadAccess access) override;
+    Result<std::int64_t> read_enum_value(std::string_view name) override;
     Result<std::string> read_string_or_enum(std::string_view name) override;
     Result<bool> read_boolean(std::string_view name) override;
     Result<bool> enum_entry_available(std::string_view name, std::string_view entry) override;

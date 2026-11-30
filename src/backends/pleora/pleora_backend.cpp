@@ -119,7 +119,7 @@ public:
         auto payload = features.read_integer("PayloadSize");
         if (!payload) return payload.error();
         auto plan = profile::plan_pool(payload.value(), frozen.value(), 8, 64 * 1024 * 1024,
-                                      256 * 1024 * 1024, state_->capabilities.pixel_format);
+                                      256 * 1024 * 1024, state_->capabilities.representation);
         if (!plan) return plan.error();
         // Cleanup is required even if stream setup or the start acknowledgement
         // fails. No packet-size negotiation, persistent feature write or retry.
@@ -147,7 +147,7 @@ public:
         if (auto s = features.command("AcquisitionStart"); !s) return s.error();
         if (auto s = state_->connected(); !s) return s.error();
         rollback.committed = true;
-        return RunConfiguration{frozen.value(), state_->capabilities.pixel_format, plan.value().buffer_bytes};
+        return RunConfiguration{frozen.value(), state_->capabilities.representation, plan.value().buffer_bytes};
     }
     Result<NativeBuffer> next(std::uint32_t timeout_ms) override {
         std::unique_lock lock(state_->mutex);

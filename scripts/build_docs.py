@@ -34,7 +34,7 @@ GUIDES = {
         "pleora-guide", "gentl-status", "mel-capabilities", "image-frame-metadata",
         "navigation-los", "cpp-api-reference", "source-type-indexes",
         "engineering-qualification", "backend-transport-experiments", "historical-validation",
-        "design-decisions",
+        "design-decisions", "pixel-representation",
     )),
 }
 

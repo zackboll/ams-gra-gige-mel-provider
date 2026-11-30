@@ -82,21 +82,19 @@ bool unqualified(const backend::FrameTimestamp& timestamp) {
 
 bool same_except_timestamp(const backend::FrameDescriptor& a, const backend::FrameDescriptor& b) {
     return a.width == b.width && a.height == b.height && a.row_stride_bytes == b.row_stride_bytes &&
-           a.storage_bits_per_pixel == b.storage_bits_per_pixel && a.significant_bits_per_pixel == b.significant_bits_per_pixel &&
-           a.bands == b.bands && a.pixel_format == b.pixel_format && a.byte_order == b.byte_order && a.status == b.status &&
+           a.representation == b.representation && a.status == b.status &&
            a.native_frame_id == b.native_frame_id && a.stream_generation == b.stream_generation &&
            a.configuration_generation == b.configuration_generation && a.configuration == b.configuration;
 }
 
 void source_descriptor(const backend::FrameDescriptor& descriptor, std::size_t bytes,
-                       const backend::CameraConfiguration& configuration, backend::PixelFormat format) {
+                       const backend::CameraConfiguration& configuration, backend::PixelRepresentation format) {
     CHECK(descriptor.configuration == configuration && descriptor.width == configuration.width &&
-          descriptor.height == configuration.height && descriptor.pixel_format == format);
+          descriptor.height == configuration.height && descriptor.representation == format);
     const auto layout = backend::image_layout(format, configuration.width, configuration.height);
     CHECK(layout && descriptor.row_stride_bytes >= layout->row_bytes);
-    CHECK(descriptor.storage_bits_per_pixel == layout->storage_bits &&
-          descriptor.significant_bits_per_pixel == layout->significant_bits && descriptor.byte_order == layout->byte_order);
-    CHECK(descriptor.bands == 1 && descriptor.status == backend::FrameStatus::complete);
+    CHECK(backend::valid_representation(descriptor.representation));
+    CHECK(descriptor.representation.components_per_pixel == 1 && descriptor.status == backend::FrameStatus::complete);
     CHECK(descriptor.stream_generation > 0 && descriptor.configuration_generation > 0);
     CHECK(bytes >= (static_cast<std::size_t>(configuration.height) - 1) * descriptor.row_stride_bytes + layout->row_bytes);
     CHECK(unqualified(descriptor.timestamp));
@@ -115,7 +113,7 @@ struct NativeSession {
 
 struct CameraFacts {
     backend::CameraConfiguration configuration;
-    backend::PixelFormat format;
+    backend::PixelRepresentation format;
 };
 
 [[maybe_unused]] CameraFacts native_pool_stop_close_and_reopen(const std::shared_ptr<backend::ICameraBackend>& camera,
@@ -128,11 +126,11 @@ struct CameraFacts {
     std::vector<std::vector<std::byte>> copies;
     NativeSession session;
     session.device = take(camera->open(device_id));
-    const CameraFacts facts{take(session.device->configuration()), session.device->capabilities().pixel_format};
+    const CameraFacts facts{take(session.device->configuration()), session.device->capabilities().representation};
     std::cout << "Current admitted configuration: " << facts.configuration.width << 'x' << facts.configuration.height
               << " offset " << facts.configuration.offset_x << ',' << facts.configuration.offset_y
               << ", " << facts.configuration.frame_rate_hz << " Hz, exposure " << facts.configuration.exposure.count()
-              << " ns, " << (facts.format == backend::PixelFormat::mono8 ? "Mono8" : "Mono12") << '\n';
+              << " ns, " << (facts.format == backend::mono8 ? "Mono8" : "Mono12") << '\n';
     auto invalid = facts.configuration;
     invalid.width = 0;
     const auto refused = session.device->apply(invalid);
@@ -221,7 +219,7 @@ public:
         if (!buffer || source == sources.rend()) throw std::runtime_error("MEL callback has no original SDK frame");
         delivery.source = *source;
         const auto& original = source->original;
-        const auto layout = backend::image_layout(original.pixel_format, original.width, original.height);
+        const auto layout = backend::image_layout(original.representation, original.width, original.height);
         if (!layout) throw std::runtime_error("invalid source layout in MEL callback");
         const auto* destination = static_cast<const std::byte*>(buffer->getImageAddress());
         delivery.pixels.assign(destination, destination + layout->image_bytes);
@@ -365,7 +363,7 @@ void mel_admission(const std::string& device_id, const CameraFacts& facts, bool 
             CHECK(header.getSystemTime() == declared->value && header.getIntegrationTime() == facts.configuration.exposure);
             CHECK(header.getWidth() == facts.configuration.width && header.getHeight() == facts.configuration.height);
             CHECK(header.getColumnOffset() == facts.configuration.offset_x && header.getRowOffset() == facts.configuration.offset_y);
-            CHECK(header.getBitsPerPixel() == layout->storage_bits && header.getNumBands() == 1 && header.getFormat() == ir::PixelFormat::Mono);
+            CHECK(header.getBitsPerPixel() == layout->storage_bits_per_pixel && header.getNumBands() == 1 && header.getFormat() == ir::PixelFormat::Mono);
             CHECK(header.getFrameID() == static_cast<std::uint32_t>(source.original.native_frame_id & 0xffffffffULL));
             CHECK(header.getSubframeID() == 0 && header.getSubframeTotal() == 1 && header.getImageType() == ir::ImageType::Staring);
             CHECK(item.pixels.size() == layout->image_bytes);
@@ -373,10 +371,11 @@ void mel_admission(const std::string& device_id, const CameraFacts& facts, bool 
             // Independent expected pattern detects a wrong copy even if the
             // source/destination comparison accidentally shared an address.
             for (std::size_t i = 0; i < 128; ++i) {
-                const auto expected = (i + source.original.native_frame_id) &
-                    (facts.format == backend::PixelFormat::mono8 ? 255u : 4095u);
-                CHECK(item.pixels[i * (layout->storage_bits / 8)] == static_cast<std::byte>(expected & 255u));
-                if (facts.format == backend::PixelFormat::mono12)
+                const auto bits = *facts.format.sample.significant_bits;
+                const auto ramp = bits == 16 ? i * 521u : i;
+                const auto expected = (ramp + source.original.native_frame_id) & ((1u << bits) - 1);
+                CHECK(item.pixels[i * (layout->storage_bits_per_pixel / 8)] == static_cast<std::byte>(expected & 255u));
+                if (facts.format.sample.storage_bits == 16)
                     CHECK(item.pixels[2*i+1] == static_cast<std::byte>(expected >> 8));
             }
 #endif
@@ -413,7 +412,7 @@ int main(int argc, char** argv) {
     try {
 #ifdef GIGE_MEL_PLEORA_CONTROLLED_MEL
         (void)argc; (void)argv;
-        for (auto format : {backend::PixelFormat::mono8, backend::PixelFormat::mono12}) {
+        for (auto format : {backend::mono8, backend::mono12, backend::mono16}) {
             const CameraFacts facts{pleora_controlled::configuration, format};
             for (bool test_clock : {false, true})
                 mel_admission("controlled-not-camera", facts, test_clock,

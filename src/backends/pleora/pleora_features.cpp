@@ -263,6 +263,16 @@ Result<device_features::FloatFeature> Features::read_float_feature(
     });
 }
 
+Result<std::int64_t> Features::read_enum_value(std::string_view name) {
+    return guarded("read", name, [&]() -> Result<std::int64_t> {
+        const auto feature = parameter(name, true, false);
+        if (!feature) return feature.error();
+        const auto value = typed<native::IEnumeration>(feature.value(), native::intfIEnumeration, name, "an enumeration");
+        if (!value) return value.error();
+        return value.value()->GetIntValue(false, true);
+    });
+}
+
 Result<std::string> Features::read_string_or_enum(std::string_view name) {
     return guarded("read", name, [&]() -> Result<std::string> {
         const auto feature = parameter(name, true, false);

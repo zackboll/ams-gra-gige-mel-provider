@@ -172,8 +172,8 @@ struct FrameLog {
         const auto& d = f.descriptor();
         const auto& c = d.configuration;
         const bool layout = d.width == c.width && d.height == c.height && d.configuration_generation == started_generation &&
-                            d.pixel_format == backend::PixelFormat::mono8 && d.storage_bits_per_pixel == 8 &&
-                            d.significant_bits_per_pixel == 8 && d.bands == 1 && d.row_stride_bytes >= d.width &&
+                            d.representation == backend::mono8 && d.representation.sample.storage_bits == 8 &&
+                            d.representation.sample.significant_bits == 8 && d.representation.components_per_pixel == 1 && d.row_stride_bytes >= d.width &&
                             d.height > 0 && d.status == backend::FrameStatus::complete &&
                             f.bytes().size() >= d.row_stride_bytes * d.height;
         const auto& t = d.timestamp;
