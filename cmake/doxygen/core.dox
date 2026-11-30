@@ -37,7 +37,7 @@ the separate profile/backend composition interfaces.
   @ref gige_mel::provider_detail::HostBuffer::cancel_fill() "HostBuffer::cancel_fill",
   @ref gige_mel::provider_detail::HostBuffer::release() "HostBuffer::release",
   @ref gige_mel::provider_detail::StreamState "StreamState",
-  @ref gige_mel::provider_detail::ChannelCore::run "ChannelCore::run",
+  @ref gige_mel::provider_detail::ChannelCore::run_images "ChannelCore::run_images",
   @ref gige_mel::provider_detail::ChannelCore::run_stacks "ChannelCore::run_stacks".
 - **Concrete channel behavior:** @ref gige_mel::provider_detail::ImageChannelImpl "ImageChannelImpl"
   (@ref gige_mel::provider_detail::ImageChannelImpl::send(mel::NavigationReport) "ImageChannelImpl::send(NavigationReport)"),

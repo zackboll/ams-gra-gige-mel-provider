@@ -48,4 +48,14 @@ using DiscoveryHook = void (*)(DiscoveryPoint, void* context);
 /// Set the per-thread discovery hook and borrowed context, or clear both with nulls.
 void set_discovery_hook(DiscoveryHook hook, void* context) noexcept;
 
+// Calling thread, after obtaining a receiver but before launching its worker.
+// May throw to exercise transactional rollback. Do not reenter the provider.
+using ImageStartupHook = void (*)();
+void set_image_startup_hook(ImageStartupHook hook) noexcept;
+
+// Pauses Image dispatch outside locks before callback admission. Install or
+// clear only when no receiver can call it (borrowed context, like Stack).
+using ImageAdmissionHook = void (*)(void*) noexcept;
+void set_image_admission_hook(ImageAdmissionHook hook, void* context) noexcept;
+
 } // namespace gige_mel::test_seams

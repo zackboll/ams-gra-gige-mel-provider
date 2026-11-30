@@ -56,6 +56,9 @@ public:
                                           std::to_string(f.sequence)};
             f.delivered.timestamp = *assigned; // ... except the timestamp (TEST MODEL value)
             f.substituted = true;
+            // Capture test evidence before releasing SDK storage; the wrapper
+            // still returns the original source span, not this test copy.
+            f.original_bytes = std::make_shared<const std::vector<std::byte>>(bytes.begin(), bytes.end());
         }
         f.original_data = f.delivered_data = bytes.data();
         f.original_size = f.delivered_size = bytes.size();

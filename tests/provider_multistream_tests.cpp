@@ -1,0 +1,488 @@
+#include <gige_mel/provider.hpp>
+#include "../src/provider_test_seams.hpp"
+#include "support/recording_multistream_backend.hpp"
+#include <irmel/library/c2/C2Channel.h>
+#include <irmel/library/health-status/HealthStatusChannel.h>
+#include <irmel/library/image/ImageChannel.h>
+#include <irmel/library/irmel-types/FrameHeader.h>
+#include <irmel/library/stacked-image/StackedImageListener.h>
+#include <iostream>
+#include <map>
+
+namespace ir = ams::iface::irmel;
+namespace mel = ams::iface::mel;
+namespace b = gige_mel::backend;
+namespace rm = recording_multistream;
+using namespace std::chrono_literals;
+#define CHECK(e) do { if (!(e)) throw std::runtime_error(std::to_string(__LINE__) + ": " #e); } while (false)
+
+namespace {
+template<class Predicate> void eventually(Predicate condition) {
+    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    while (!condition()) {
+        CHECK(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::sleep_for(1ms);
+    }
+}
+
+struct Gate {
+    std::promise<void> entered;
+    std::promise<void> resume;
+    std::future<void> waiting{entered.get_future()};
+    std::future<void> resumed{resume.get_future()};
+    void block() {
+        entered.set_value();
+        CHECK(resumed.wait_for(4s) == std::future_status::ready);
+    }
+    void wait() { CHECK(waiting.wait_for(3s) == std::future_status::ready); }
+    void open() { try { resume.set_value(); } catch (const std::future_error&) {} }
+};
+
+struct Frame {
+    ir::FrameHeader header;
+    std::vector<std::byte> bytes;
+    std::shared_ptr<ir::Buffer> held;
+    std::thread::id worker;
+};
+
+struct Listener final : ir::ImageListener {
+    std::mutex mutex;
+    std::vector<Frame> frames;
+    std::function<void()> hook; // set before enable, changed only while drained
+    bool retain{};
+    std::atomic<bool> release_ok{true};
+    void onImage(const ir::Channel&, const ir::FrameHeader& header, std::shared_ptr<ir::Buffer> buffer) override {
+        const auto* data = static_cast<const std::byte*>(buffer->getImageAddress());
+        const auto size = header.getWidth() * header.getHeight() * (header.getBitsPerPixel() / 8);
+        {
+            std::lock_guard lock(mutex);
+            // Bounded consumer recordings; keep the first few for verification.
+            if (frames.size() < 32) frames.push_back({header, {data, data + size}, retain ? buffer : nullptr,
+                std::this_thread::get_id()});
+        }
+        if (!retain && buffer->release() != ir::Return::Success) release_ok = false;
+        if (hook) hook();
+    }
+    std::size_t count() { std::lock_guard lock(mutex); return frames.size(); }
+    Frame at(std::size_t i) { std::lock_guard lock(mutex); return frames.at(i); }
+    void wait(std::size_t count) { eventually([&] { return this->count() >= count; }); CHECK(release_ok); }
+};
+
+struct StackListener final : ir::StackedImageListener {
+    void onImage(const ir::Channel&, const ir::FrameHeader&, std::shared_ptr<ir::Buffer>) override {}
+    ir::Return onImageStack(ir::Channel&, const ir::StackFrameHeader&, std::shared_ptr<ir::Buffer>) override {
+        return ir::Return::Fail;
+    }
+};
+
+template<class T> void error(mel::RequestFor<T> request, mel::ErrorCode code) {
+    auto result = request.get();
+    CHECK(!result && result.getError().getCode() == code);
+}
+
+ir::ModeCmd mode(bool tasking) {
+    ir::ModeCmd cmd;
+    cmd.setState(tasking ? mel::MFA_State::Operate : mel::MFA_State::Standby);
+    cmd.setMode(tasking ? ir::MFA_Mode::TaskSched : ir::MFA_Mode::Unused);
+    return cmd;
+}
+
+struct Session {
+    std::shared_ptr<rm::Recording> recording;
+    std::vector<std::vector<std::byte>> storage; // outlives Control on unwind
+    std::shared_ptr<API_Manager> manager;
+    std::shared_ptr<ir::Control> control;
+    explicit Session(std::shared_ptr<rm::Recording> r = std::make_shared<rm::Recording>())
+        : recording(std::move(r)), manager(gige_mel::make_api_manager(
+              {.instance = "routing", .device_id = recording ? "recording" : "synthetic-multi-0"},
+              recording ? std::shared_ptr<b::ICameraBackend>(std::make_shared<rm::Backend>(recording))
+                        : b::make_synthetic_multi_stream_backend())), control(ir::getControl("routing", manager)) {
+        CHECK(control);
+    }
+    const ir::ChannelCapability& cap(ir::ChannelType type, unsigned id = 0) {
+        for (const auto& entry : control->getCapabilities())
+            if (entry.getChannelTypes() == std::vector{type} && (!id ||
+                entry.getChanID().getDescriptiveLabel() == "routing/image/" + std::to_string(id))) return entry;
+        throw std::runtime_error("missing capability");
+    }
+    ir::Config config(ir::ChannelType type, unsigned id = 0, std::shared_ptr<ir::ImageListener> listener = {}) {
+        ir::Config cfg;
+        cfg.setChannelType(type); cfg.setChanID(cap(type, id).getChanID()); cfg.setImgLstnr(std::move(listener));
+        return cfg;
+    }
+    std::shared_ptr<ir::Buffer> buffer(void* ptr, std::size_t size) {
+        auto buffer = ir::getBuffer("routing", manager);
+        CHECK(buffer && buffer->init(ptr, size, 0) == ir::Return::Success);
+        return buffer;
+    }
+    std::shared_ptr<ir::Buffer> buffer(std::size_t size) {
+        return buffer(storage.emplace_back(size).data(), size);
+    }
+    std::shared_ptr<ir::ImageChannel> image(unsigned id, const std::shared_ptr<Listener>& listener, bool bind = true) {
+        auto ch = std::dynamic_pointer_cast<ir::ImageChannel>(control->attachChannel(config(ir::ChannelType::IRSTImage, id, listener)));
+        CHECK(ch);
+        if (bind) CHECK(ch->registerBuffer(buffer(ch->getCapabilities().getBufferSize())) == ir::Return::Success);
+        return ch;
+    }
+    auto c2() { return std::dynamic_pointer_cast<ir::C2Channel>(control->attachChannel(config(ir::ChannelType::CommandAndControl))); }
+    auto stats() { return gige_mel::provider_statistics(manager); }
+};
+
+struct Ownership { bool live; unsigned starts, retirements; std::thread::id worker; };
+Ownership ownership(const Session& s, unsigned source) {
+    auto& t = s.recording->sources[source];
+    std::lock_guard lock(t.mutex);
+    return {t.live, t.starts, t.retirements, t.receive_owner};
+}
+
+void check_cap(const ir::ChannelCapability& cap, unsigned width, unsigned height, unsigned depth, unsigned pitch) {
+    CHECK(cap.getWidth() == width && cap.getHeight() == height && cap.getBitDepth() == depth);
+    CHECK(cap.getRowPitch() == pitch && cap.getImageSize() == pitch * height && cap.getBufferSize() == pitch * height);
+    CHECK(cap.getFormat() == ir::PixelFormat::Mono && cap.getNumberOfBands() == 1);
+    CHECK(cap.getChannelMetadataCapabilities() == std::set{ir::ChannelMetadataCapabilityType::ChannelCommsTestRep});
+}
+
+template<class Sample> void check_pixels(const Frame& frame, unsigned width, unsigned height, unsigned word, Sample sample) {
+    CHECK(frame.header.getWidth() == width && frame.header.getHeight() == height);
+    CHECK(frame.header.getFormat() == ir::PixelFormat::Mono && frame.header.getNumBands() == 1);
+    CHECK(frame.header.getBitsPerPixel() == word * 8 && frame.bytes.size() == width * height * word);
+    for (unsigned y = 0; y < height; ++y) for (unsigned x = 0; x < width; ++x) {
+        const auto offset = (y * width + x) * word;
+        const auto v = sample(x, y, frame.header.getFrameID());
+        CHECK(frame.bytes[offset] == static_cast<std::byte>(v & 0xff));
+        if (word == 2) CHECK(frame.bytes[offset + 1] == static_cast<std::byte>(v >> 8));
+    }
+}
+
+void synthetic_delivery() {
+    Session s(nullptr);
+    CHECK(s.control->init("") == ir::Return::Success && s.control->getCapabilities().size() == 4);
+    check_cap(s.cap(ir::ChannelType::IRSTImage, 100), 64, 48, 8, 64);
+    check_cap(s.cap(ir::ChannelType::IRSTImage, 200), 80, 60, 12, 160);
+    auto a = std::make_shared<Listener>(); auto b = std::make_shared<Listener>();
+    auto ca = s.image(100, a); auto cb = s.image(200, b);
+    CHECK(ca->enable() == ir::Return::Success && cb->enable() == ir::Return::Success);
+    a->wait(4); b->wait(3);
+    const auto fa = a->at(0), fb = b->at(0);
+    check_pixels(fa, 64, 48, 1, [](auto x, auto y, auto id) { return (x + y + id) & 0xffu; });
+    check_pixels(fb, 80, 60, 2, [](auto x, auto y, auto id) { return (17 * x + 31 * y + id) & 0xfffu; });
+    CHECK(fa.worker != fb.worker);
+    const auto period = [](const Frame& x, const Frame& y) {
+        return (y.header.getSystemTime() - x.header.getSystemTime()) /
+            (y.header.getFrameID() - x.header.getFrameID());
+    };
+    CHECK(period(fa, a->at(3)) >= 90ms && period(fa, a->at(3)) < 180ms);
+    CHECK(period(fb, b->at(2)) >= 180ms && period(fb, b->at(2)) < 360ms);
+    CHECK(ca->disable() == ir::Return::Success);
+    auto count = a->count(); b->wait(b->count() + 1);
+    CHECK(a->count() == count && cb->disable() == ir::Return::Success);
+}
+
+void discovery() {
+    using namespace gige_mel::test_seams;
+    Session s;
+    set_discovery_hook([](DiscoveryPoint point, void*) {
+        if (point == DiscoveryPoint::after_first_entry) throw std::bad_alloc{};
+    }, nullptr);
+    const auto failed = s.control->init("");
+    set_discovery_hook(nullptr, nullptr);
+    CHECK(failed == ir::Return::Fail && s.control->getCapabilities().empty());
+    CHECK(s.control->init("") == ir::Return::Success && s.recording->opens == 1 && s.recording->reads == 0);
+    check_cap(s.cap(ir::ChannelType::IRSTImage, 100), 8, 5, 8, 8);
+    check_cap(s.cap(ir::ChannelType::IRSTImage, 300), 9, 4, 12, 18);
+    check_cap(s.cap(ir::ChannelType::IRSTImage, 200), 10, 3, 12, 20);
+    using Uuid = std::array<std::uint8_t, mel::UUID_SIZE>;
+    auto ids = [](Session& x) {
+        std::map<std::string, Uuid> map;
+        std::set<Uuid> unique;
+        for (const auto& cap : x.control->getCapabilities()) {
+            const auto id = cap.getChanID();
+            CHECK(map.emplace(id.getDescriptiveLabel(), id.getUUID()).second);
+            CHECK(unique.insert(id.getUUID()).second);
+        }
+        CHECK(unique.size() == 7);
+        return map;
+    };
+    Session reversed;
+    std::ranges::reverse(reversed.recording->declaration.products);
+    std::ranges::reverse(reversed.recording->declaration.streams);
+    CHECK(reversed.control->init("") == ir::Return::Success && ids(reversed) == ids(s));
+    using CT = ir::ChannelType;
+    auto listener = std::make_shared<Listener>();
+    CHECK(!s.control->attachChannel(s.config(CT::IRSTImage, 100)));
+    auto cfg = s.config(CT::IRSTImage, 100, listener);
+    auto channel = s.control->attachChannel(cfg);
+    CHECK(channel && !s.control->attachChannel(cfg));
+    cfg.setChannelType(CT::CommandAndControl); CHECK(!s.control->attachChannel(cfg));
+    cfg.setChannelType(CT::IRSTImage); cfg.setChanID({}); CHECK(!s.control->attachChannel(cfg));
+    for (unsigned fault = 0; fault < 8; ++fault) {
+        Session malformed;
+        auto& t = malformed.recording->declaration;
+        auto& p = t.products[0];
+        switch (fault) {
+        case 0: t.streams[1].id = t.streams[0].id; break;
+        case 1: p.id = t.products[1].id; break;
+        case 2: p.source = {42}; break;
+        case 3: p.pixel_format = static_cast<b::PixelFormat>(42); break;
+        case 4: p.row_stride_bytes = 7; break;
+        case 5: p.span_bytes = 39; break;
+        case 6: p.configuration.width = UINT32_MAX; p.row_stride_bytes.reset(); p.span_bytes.reset(); break;
+        case 7: p.configuration.exposure = 0ns; break;
+        }
+        CHECK(malformed.control->init("") == ir::Return::Fail && malformed.control->getCapabilities().empty());
+        CHECK(malformed.recording->closes == 1);
+        t = rm::topology();
+        CHECK(malformed.control->init("") == ir::Return::Success && malformed.recording->opens == 2);
+    }
+}
+
+void routing_and_buffers() {
+    Session s;
+    CHECK(s.control->init("") == ir::Return::Success);
+    auto a = std::make_shared<Listener>(), b = std::make_shared<Listener>(), c = std::make_shared<Listener>();
+    a->retain = true;
+    auto ca = s.image(100, a, false); auto cb = s.image(300, b); auto cc = s.image(200, c);
+    auto held = s.buffer(80);
+    CHECK(ca->registerBuffer(held) == ir::Return::Success);
+    auto alias = s.buffer(held->getImageAddress(), 80);
+    CHECK(cb->registerBuffer(alias) == ir::Return::Fail && cb->registerBuffer(held) == ir::Return::Fail);
+    CHECK(cb->registerBuffer(s.buffer(71)) == ir::Return::BadPointer);
+    CHECK(ca->enable() == ir::Return::Success && ca->enable() == ir::Return::Success);
+    rm::deliver(s.recording, {300}, 9); // before subscribing; must be retired without a callback
+    rm::deliver(s.recording, {100}, 1);
+    a->wait(1);
+    CHECK(b->count() == 0 && s.stats().rejected_frames == 0 && s.stats().dropped_no_buffer == 0);
+    CHECK(cb->enable() == ir::Return::Success && cc->enable() == ir::Return::Success);
+    CHECK(ownership(s, 0).starts == 1 && ownership(s, 1).starts == 1 && s.recording->opens == 1);
+    const auto bad = [&](auto change) { rm::deliver(s.recording, {100}, 2, change); };
+    bad([](auto& d, auto&) { d.source = {1}; });
+    bad([](auto& d, auto&) { d.product = {456}; });
+    bad([](auto& d, auto&) { d.product = {200}; });
+    bad([](auto& d, auto&) { ++d.stream_generation; });
+    bad([](auto& d, auto&) { --d.configuration_generation; });
+    bad([](auto& d, auto&) { d.row_stride_bytes = 3; });
+    bad([](auto&, auto& size) { --size; });
+    bad([](auto& d, auto&) { d.timestamp.valid = false; });
+    bad([](auto& d, auto&) { d.status = b::FrameStatus::incomplete; });
+    rm::deliver(s.recording, {100}, 2); // no available registered destination
+    rm::deliver(s.recording, {300}, 10);
+    rm::deliver(s.recording, {200}, 1);
+    b->wait(1); c->wait(1);
+    CHECK(s.stats().rejected_frames == 9 && s.stats().dropped_no_buffer == 1 && a->count() == 1);
+    const auto verify = [&](unsigned product, const Frame& frame) {
+        const auto t = rm::topology();
+        const auto& p = *std::ranges::find(t.products, b::ImageProductId{product}, &b::ImageProductDescriptor::id);
+        check_pixels(frame, p.configuration.width, p.configuration.height, p.pixel_format == b::PixelFormat::mono8 ? 1 : 2,
+            [=](auto x, auto y, auto id) { return rm::sample({product}, id, x, y); });
+        CHECK(frame.header.getIntegrationTime() == p.configuration.exposure);
+        CHECK(frame.header.getColumnOffset() == p.configuration.offset_x && frame.header.getRowOffset() == p.configuration.offset_y);
+        CHECK(frame.header.getHorizontalFieldOfView() == p.configuration.offset_x / 100.);
+        CHECK(frame.header.getVerticalFieldOfView() == p.configuration.offset_y / 100.);
+        CHECK(frame.header.getSystemTime() == std::chrono::nanoseconds{product * 1000 + frame.header.getFrameID()});
+    };
+    verify(100, a->at(0)); verify(300, b->at(0)); verify(200, c->at(0));
+    CHECK(a->at(0).worker == b->at(0).worker && b->at(0).worker != c->at(0).worker);
+    CHECK(held == a->at(0).held && held->release() == ir::Return::Success);
+    rm::deliver(s.recording, {100}, 3); a->wait(2); verify(100, a->at(1));
+    CHECK(ca->disable() == ir::Return::Success && s.control->detachChannel(ca) == ir::Return::Success);
+    CHECK(cb->disable() == ir::Return::Success && cb->registerBuffer(alias) == ir::Return::Fail);
+    CHECK(!ownership(s, 0).live && ownership(s, 0).retirements == 1 && ownership(s, 1).live);
+    CHECK(cb->enable() == ir::Return::Success);
+    rm::deliver(s.recording, {300}, 11, [](auto& d, auto&) { --d.configuration_generation; });
+    rm::deliver(s.recording, {300}, 12); b->wait(2);
+    CHECK(b->at(1).header.getFrameID() == 12 && s.stats().rejected_frames == 10);
+    s.control.reset();
+    CHECK(!ownership(s, 0).live && !ownership(s, 1).live && ca->enable() == ir::Return::Fail);
+    const auto last = a->at(1);
+    CHECK(std::equal(last.bytes.begin(), last.bytes.end(), static_cast<const std::byte*>(held->getImageAddress())));
+    CHECK(held->release() == ir::Return::Success && held->release() == ir::Return::Fail);
+}
+
+void fault_and_standby() {
+    const auto retained = std::make_shared<Listener>(); retained->retain = true;
+    const auto b = std::make_shared<Listener>(), c = std::make_shared<Listener>();
+    Session s;
+    CHECK(s.control->init("") == ir::Return::Success);
+    auto ca = s.image(100, retained), cb = s.image(300, b), cc = s.image(200, c);
+    auto c2 = s.c2(); CHECK(c2);
+    using CT = ir::ChannelType;
+    auto stack = s.control->attachChannel(s.config(CT::StackedImage, 0, std::make_shared<StackListener>()));
+    CHECK(stack && stack->registerBuffer(s.buffer(24)) == ir::Return::Success);
+    auto health = std::dynamic_pointer_cast<ir::HealthStatusChannel>(s.control->attachChannel(s.config(CT::HealthAndStatus)));
+    auto state = std::make_shared<std::atomic<mel::MFA_State>>(mel::MFA_State::Standby);
+    CHECK(health && health->registerMetadataCallback(std::function<void(ir::Channel&, const mel::MFA_Status*)>{
+        [state](auto&, auto* msg) { *state = msg->getMFAState(); }}) == ir::Return::Success);
+    CHECK(health->enable() == ir::Return::Success);
+    CHECK(ca->enable() == ir::Return::Success);
+    s.recording->refuse_join = true;
+    CHECK(cc->enable() == ir::Return::Fail && ownership(s, 1).starts == 0);
+    s.recording->refuse_join = false;
+    s.recording->sources[1].fail_starts = 1;
+    CHECK(cc->enable() == ir::Return::Fail && ownership(s, 0).starts == 1);
+    s.recording->sources[1].invalid_return = true;
+    CHECK(cc->enable() == ir::Return::Fail && !ownership(s, 1).live && ownership(s, 1).retirements == 1);
+    s.recording->sources[1].invalid_return = false;
+    gige_mel::test_seams::set_image_startup_hook([] { throw std::bad_alloc{}; });
+    const auto failed_worker = cc->enable();
+    gige_mel::test_seams::set_image_startup_hook(nullptr);
+    CHECK(failed_worker == ir::Return::Fail && !ownership(s, 1).live && ownership(s, 1).retirements == 2);
+    CHECK(cb->enable() == ir::Return::Success && cc->enable() == ir::Return::Success);
+    rm::deliver(s.recording, {100}, 1); retained->wait(1);
+    eventually([&] { return *state == mel::MFA_State::Operate; });
+    CHECK(stack->enable() == ir::Return::Fail && s.recording->stack_opens == 0);
+    error(c2->send(mode(true)), mel::ErrorCode::InvalidState);
+    CHECK(s.recording->task_opens == 0);
+    error(ca->send(ir::CameraCommand{}), mel::ErrorCode::Unsupported);
+    error(c2->send(ir::CameraCommand{}), mel::ErrorCode::Unsupported);
+    error(c2->send(ir::ConfigSetCommand{}), mel::ErrorCode::Unsupported);
+    error(ca->send(mel::NavigationReport{}), mel::ErrorCode::Unsupported);
+    CHECK(s.recording->applies == 0 && s.recording->reads == 0);
+
+    auto& transport = s.recording->sources[1];
+    { std::lock_guard lock(transport.mutex); transport.fault = true; transport.changed.notify_all(); }
+    eventually([&] { return *state == mel::MFA_State::Degraded; });
+    CHECK(s.stats().stream_failures == 1 && cc->enable() == ir::Return::Fail);
+    rm::deliver(s.recording, {300}, 1); b->wait(1);
+    CHECK(cc->disable() == ir::Return::Success && ownership(s, 0).live);
+    eventually([&] { return *state == mel::MFA_State::Operate; });
+    CHECK(cc->enable() == ir::Return::Success);
+    rm::deliver(s.recording, {200}, 1); c->wait(1);
+
+    // Independent clocks on a shared transport. Regression faults only 300.
+    rm::deliver(s.recording, {300}, 0);
+    eventually([&] { return s.stats().stream_failures == 2 && *state == mel::MFA_State::Degraded; });
+    CHECK(cb->enable() == ir::Return::Fail && ca->enable() == ir::Return::Success);
+    CHECK(cb->disable() == ir::Return::Success && cb->enable() == ir::Return::Fail);
+    const auto f = retained->at(0);
+    CHECK(c2->send(mode(false)).get() && c2->send(mode(false)).get());
+    CHECK(!ownership(s, 0).live && !ownership(s, 1).live);
+    eventually([&] { return *state == mel::MFA_State::Standby; });
+    CHECK(ca->enable() == ir::Return::Fail); // Cannot overwrite the held buffer.
+    CHECK(std::equal(f.bytes.begin(), f.bytes.end(), static_cast<const std::byte*>(f.held->getImageAddress())));
+    CHECK(f.held->release() == ir::Return::Success);
+    CHECK(cb->enable() == ir::Return::Success && ca->enable() == ir::Return::Success);
+    rm::deliver(s.recording, {300}, 1); b->wait(2);
+    CHECK(health->disable() == ir::Return::Success);
+}
+
+void concurrent_drain() {
+    for (bool detach : {false, true}) {
+        Session s;
+        CHECK(s.control->init("") == ir::Return::Success);
+        const auto a = std::make_shared<Listener>(), b = std::make_shared<Listener>(), c = std::make_shared<Listener>();
+        auto ca = s.image(100, a), cb = s.image(300, b), cc = s.image(200, c);
+        auto gate = std::make_shared<Gate>();
+        std::future<ir::Return> retire;
+        struct OpenOnExit { Gate& gate; ~OpenOnExit() { gate.open(); } } cleanup{*gate};
+        const auto reentry_ok = std::make_shared<std::atomic<bool>>(false);
+        std::weak_ptr<ir::Channel> peer = cb;
+        std::weak_ptr<ir::Control> control = s.control;
+        a->hook = [peer, control, gate, reentry_ok, r = s.recording] {
+            const auto other = peer.lock(); const auto owner = control.lock();
+            *reentry_ok = other && owner && other->disable() == ir::Return::Fail && owner->detachChannel(other) == ir::Return::Fail &&
+                r->sources[0].held_leases == 0;
+            gate->block();
+        };
+        CHECK(ca->enable() == ir::Return::Success && cb->enable() == ir::Return::Success && cc->enable() == ir::Return::Success);
+        rm::deliver(s.recording, {100}, 1); gate->wait(); CHECK(*reentry_ok);
+        rm::deliver(s.recording, {200}, 1); c->wait(1); // different worker despite the blocked listener
+        retire = std::async(std::launch::async, [&, ca] {
+            return detach ? s.control->detachChannel(ca) : ca->disable();
+        });
+        CHECK(retire.wait_for(50ms) == std::future_status::timeout);
+        if (detach) eventually([&] { return !ca->sendKeepAliveRep().get(); });
+        CHECK(ownership(s, 0).live && ownership(s, 0).starts == 1);
+        gate->open(); CHECK(retire.get() == ir::Return::Success);
+        rm::deliver(s.recording, {100}, 2); rm::deliver(s.recording, {300}, 1); b->wait(1);
+        CHECK(a->count() == 1 && ownership(s, 0).starts == 1);
+        auto x = std::async(std::launch::async, [&] { return cb->disable(); });
+        auto y = std::async(std::launch::async, [&] { return cb->disable(); });
+        CHECK(x.get() == ir::Return::Success && y.get() == ir::Return::Success && ownership(s, 0).retirements == 1);
+    }
+}
+
+void detach_before_admission() {
+    Gate gate;
+    bool first = true; // Only this transport's worker touches the seam context.
+    auto pause = [&] { if (std::exchange(first, false)) gate.block(); };
+    using Pause = decltype(pause);
+    gige_mel::test_seams::set_image_admission_hook([](void* context) noexcept {
+        try { (*static_cast<const Pause*>(context))(); } catch (...) {}
+    }, &pause);
+    struct ClearHook { ~ClearHook() { gige_mel::test_seams::set_image_admission_hook(nullptr, nullptr); } } clear;
+    Session s;
+    struct OpenOnExit { Gate& gate; ~OpenOnExit() { gate.open(); } } cleanup{gate};
+    CHECK(s.control->init("") == ir::Return::Success);
+    auto a = std::make_shared<Listener>(), b = std::make_shared<Listener>();
+    auto ca = s.image(100, a), cb = s.image(300, b);
+    CHECK(ca->enable() == ir::Return::Success && cb->enable() == ir::Return::Success);
+    rm::deliver(s.recording, {100}, 1); gate.wait();
+    CHECK(s.control->detachChannel(ca) == ir::Return::Success); // not admitted; need not wait
+    auto replacement = s.image(100, a);
+    CHECK(replacement->enable() == ir::Return::Success);
+    gate.open();
+    rm::deliver(s.recording, {300}, 1); b->wait(1);
+    CHECK(a->count() == 0);
+    rm::deliver(s.recording, {100}, 2); a->wait(1);
+    CHECK(a->at(0).header.getFrameID() == 2 && ownership(s, 0).starts == 1);
+}
+
+void callback_fault_and_final_owner() {
+    {
+        Session s;
+        CHECK(s.control->init("") == ir::Return::Success);
+        auto a = std::make_shared<Listener>(), b = std::make_shared<Listener>();
+        a->retain = true;
+        a->hook = [] { throw std::runtime_error("fixture callback fault"); };
+        auto ca = s.image(100, a), cb = s.image(300, b);
+        CHECK(ca->enable() == ir::Return::Success && cb->enable() == ir::Return::Success);
+        rm::deliver(s.recording, {100}, 1); rm::deliver(s.recording, {300}, 1);
+        b->wait(1);
+        CHECK(s.stats().callback_failures == 1 && ca->enable() == ir::Return::Fail && ownership(s, 0).live);
+        const auto f = a->at(0);
+        CHECK(ca->disable() == ir::Return::Success && ca->enable() == ir::Return::Fail);
+        CHECK(std::equal(f.bytes.begin(), f.bytes.end(), static_cast<const std::byte*>(f.held->getImageAddress())));
+        CHECK(f.held->release() == ir::Return::Success);
+        CHECK(ca->enable() == ir::Return::Success && ownership(s, 0).starts == 1);
+    }
+    for (unsigned i = 0; i != 12; ++i) {
+        Session s;
+        CHECK(s.control->init("") == ir::Return::Success);
+        auto a = std::make_shared<Listener>(), b = std::make_shared<Listener>();
+        auto ca = s.image(100, a), cb = s.image(200, b);
+        const auto first = std::make_shared<Gate>(), last = std::make_shared<Gate>();
+        struct OpenOnExit { Gate& a; Gate& b; ~OpenOnExit() { a.open(); b.open(); } } cleanup{*first, *last};
+        auto owner = std::make_shared<std::shared_ptr<ir::Control>>();
+        a->hook = [first] { first->block(); };
+        b->hook = [last, owner] { last->block(); owner->reset(); };
+        CHECK(ca->enable() == ir::Return::Success && cb->enable() == ir::Return::Success);
+        *owner = std::move(s.control);
+        rm::deliver(s.recording, {100}, 1); first->wait();
+        rm::deliver(s.recording, {200}, 1); last->wait();
+        if (i % 2 == 0) { first->open(); last->open(); }
+        else { last->open(); first->open(); }
+        eventually([&] { return !ownership(s, 0).live && !ownership(s, 1).live; });
+        eventually([&] { s.control = ir::getControl("routing", s.manager); return static_cast<bool>(s.control); });
+        CHECK(!ca->sendKeepAliveRep().get() && !cb->sendKeepAliveRep().get());
+        CHECK(s.control->init("") == ir::Return::Success && s.recording->opens == 1);
+        auto again = s.image(100, std::make_shared<Listener>());
+        CHECK(again->enable() == ir::Return::Success && again->disable() == ir::Return::Success);
+    }
+}
+} // namespace
+
+int main() {
+    const std::pair<const char*, void (*)()> tests[]{
+        {"synthetic MEL delivery, Mono8/Mono12 bytes and cadence", synthetic_delivery},
+        {"atomic product discovery, UUIDs and attachment admission", discovery},
+        {"shared receiver, frame admission, buffer isolation and retained bytes", routing_and_buffers},
+        {"partial startup, transport and clock faults, Health and Standby", fault_and_standby},
+        {"concurrent transport workers and independent callback drain", concurrent_drain},
+        {"detach before callback admission rejects old enable generation", detach_before_admission},
+        {"callback exceptions and final Control pin retirement", callback_fault_and_final_owner},
+    };
+    for (const auto& [name, test] : tests) {
+        try { test(); std::cout << "PASS " << name << '\n'; }
+        catch (const std::exception& e) { std::cerr << "FAIL " << name << ": " << e.what() << '\n'; return 1; }
+    }
+}

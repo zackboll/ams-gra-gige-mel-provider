@@ -1,6 +1,7 @@
 #include "health_snapshot.hpp"
 #include "stream_state.hpp"
 #include "software_identity.hpp"
+#include <algorithm>
 #include <limits>
 #include <time.h>
 
@@ -97,9 +98,11 @@ ir::SubsystemStatusResp subsystem_report(const HealthSnapshot& s) {
 HealthSnapshot health_snapshot(Runtime& r, bool execute, bool prepare_bit,
                                bool prepare_subsystem) {
     std::lock_guard lock(r.state_mutex);
-    const auto acquisition = r.acquisition.lock();
-    HealthSnapshot s{r.initialized, r.configuration_valid, r.image_active,
-        acquisition && acquisition->failed.load(), r.configuration_generation,
+    const auto stack = r.stack_acquisition.lock();
+    const bool failed = (stack && stack->failed) || std::any_of(r.image_receivers.begin(), r.image_receivers.end(),
+        [](const auto& receiver) { return receiver && (receiver->failed || receiver->faulted_subscriptions != 0); });
+    HealthSnapshot s{r.initialized, r.configuration_valid, r.acquisition_active_locked(),
+        failed, r.configuration_generation,
         {r.delivered.load(), r.dropped.load(), r.rejected.load(),
          r.callback_failures.load(), r.stream_failures.load(), r.last_error}, {}, {},
         r.bit_revision, {}, {}, r.tasking_active};

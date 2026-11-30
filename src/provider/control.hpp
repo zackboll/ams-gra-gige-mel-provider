@@ -21,7 +21,7 @@ public:
      * @param aperture_config_id Empty or `mono8-bootstrap`; any other ID is unsupported.
      * @return Success, NotSupported for another ID, or Fail for callback
      * reentry, failed bootstrap or a caught standard exception.
-     * @note Acquires operations. Initial readback must fit the supported layout;
+     * @note Acquires operations. Effective topology must fit supported layouts;
      * optional metadata and channel declarations are qualified before discovery.
      * Discovery is published only after successful construction of the entire
      * snapshot. Failure during discovery leaves the previous vector unchanged;
@@ -37,7 +37,7 @@ public:
     const std::vector<ir::ChannelCapability>& getCapabilities() const override;
     /// Return the fixed API/library fields and experimental provider software identity.
     mel::VersionInfo getVersionInfo() const override;
-    /** @brief Create and retain at most one attachment of each advertised type.
+    /** @brief Retain one attachment per Image product and one per other advertised type.
      * @param config Copied into the channel, retaining its listener. Match the
      * discovered type and UUID (full identity for Stack and Scheduling). Image
      * needs an Image listener; Stack needs a StackedImageListener.
@@ -57,6 +57,8 @@ public:
     ir::Return detachChannel(std::shared_ptr<ir::Channel> channel) override;
 
 private:
+    friend class C2ChannelImpl;
+    void standby_locked(); // operations held; leave attachments and registered memory intact
     std::shared_ptr<Runtime> runtime_;
     std::vector<ir::ChannelCapability> capabilities_;
     std::vector<std::shared_ptr<ChannelCore>> channels_;

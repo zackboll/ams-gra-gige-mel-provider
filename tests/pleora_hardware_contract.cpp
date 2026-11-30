@@ -225,12 +225,19 @@ public:
         if (!layout) throw std::runtime_error("invalid source layout in MEL callback");
         const auto* destination = static_cast<const std::byte*>(buffer->getImageAddress());
         delivery.pixels.assign(destination, destination + layout->image_bytes);
-        delivery.matches_source = ledger->outstanding() > 0 && source->original_data == source->delivered_data &&
+        delivery.matches_source = ledger->outstanding() == 0 && source->original_bytes &&
+                                  source->original_data == source->delivered_data &&
                                   source->original_size == source->delivered_size;
-        for (std::uint32_t row = 0; row < original.height; ++row) {
-            const auto* start = source->original_data + static_cast<std::size_t>(row) * original.row_stride_bytes;
-            delivery.matches_source = delivery.matches_source &&
-                std::equal(start, start + layout->row_bytes, destination + static_cast<std::size_t>(row) * layout->row_bytes);
+        for (std::uint32_t row = 0; delivery.matches_source && row < original.height; ++row) {
+            const auto offset = static_cast<std::size_t>(row) * original.row_stride_bytes;
+            const auto& source_bytes = *source->original_bytes;
+            if (offset > source_bytes.size() || layout->row_bytes > source_bytes.size() - offset) {
+                delivery.matches_source = false;
+                break;
+            }
+            const auto* start = source_bytes.data() + offset;
+            delivery.matches_source = std::equal(start, start + layout->row_bytes,
+                destination + static_cast<std::size_t>(row) * layout->row_bytes);
         }
         {
             std::lock_guard lock(mutex);

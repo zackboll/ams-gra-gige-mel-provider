@@ -51,7 +51,9 @@ std::shared_ptr<ir::Control> control_for(std::string_view instance, const std::s
     if (in_provider_callback()) return {};
     std::lock_guard operation(runtime->operations);
     if (auto control = runtime->control.load().lock()) return control;
+    if (runtime->control_owned) return {}; // Previous Control has not retired its attachments.
     auto control = std::make_shared<ControlImpl>(runtime);
+    runtime->control_owned = true;
     runtime->control.store(control);
     return control;
 }

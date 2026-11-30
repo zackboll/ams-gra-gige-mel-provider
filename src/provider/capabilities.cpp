@@ -11,10 +11,31 @@ bool valid_layout(const backend::CameraConfiguration& c, const backend::CameraCa
         layout->image_bytes <= std::numeric_limits<std::uint32_t>::max();
 }
 
+bool valid_product_layout(const backend::ImageProductDescriptor& product) {
+    const auto& c = product.configuration;
+    const auto layout = backend::image_layout(product.pixel_format, c.width, c.height);
+    constexpr auto max = std::numeric_limits<std::uint32_t>::max();
+    return layout && layout->image_bytes <= max && c.offset_x <= max - c.width &&
+        c.offset_y <= max - c.height && c.frame_rate_hz > 0 && c.exposure.count() > 0;
+}
+
+mel::UCI_ID image_identity(const Runtime& runtime, backend::ImageProductId product) {
+    std::array<std::uint8_t, mel::UUID_SIZE> uuid{};
+    if (runtime.legacy_image) {
+        uuid.back() = 1;
+        return {uuid, runtime.settings.instance + "/image"};
+    }
+    // Separate UUID namespace from all reserved singleton channel identities.
+    uuid.front() = 0x49;
+    for (std::size_t i = 0; i < 4; ++i)
+        uuid[uuid.size() - 1 - i] = static_cast<std::uint8_t>(product.value >> (8 * i));
+    return {uuid, runtime.settings.instance + "/image/" + std::to_string(product.value)};
+}
+
 ir::ChannelCapability capability(const Runtime& runtime, ir::ChannelType type,
-                                 const mel::UCI_ID& id, const ir::Config* config) {
+                                 const mel::UCI_ID& id, const ir::Config* config,
+                                 const backend::ImageProductDescriptor* product) {
     std::lock_guard lock(runtime.state_mutex);
-    const auto& c = runtime.configuration;
     ir::ChannelCapability cap;
     cap.setChanID(id);
     if (type == ir::ChannelType::StackedImage) {
@@ -27,10 +48,12 @@ ir::ChannelCapability capability(const Runtime& runtime, ir::ChannelType type,
         cap.setImageSize(static_cast<std::uint32_t>(s.packed_bytes));
         cap.setNumberOfBands(1);
         cap.setFormat(ir::PixelFormat::Mono);
-    } else if (type != ir::ChannelType::HealthAndStatus && type != ir::ChannelType::Scheduling) {
+    } else if (product || (type == ir::ChannelType::CommandAndControl && runtime.legacy_image)) {
+        const auto& c = runtime.legacy_image ? runtime.configuration : product->configuration;
+        const auto format = runtime.legacy_image ? runtime.camera_capabilities.pixel_format : product->pixel_format;
         cap.setWidth(c.width);
         cap.setHeight(c.height);
-        const auto layout = backend::image_layout(runtime.camera_capabilities.pixel_format, c.width, c.height);
+        const auto layout = backend::image_layout(format, c.width, c.height);
         if (!layout || layout->image_bytes > std::numeric_limits<std::uint32_t>::max())
             throw std::overflow_error("MEL image layout is not representable");
         cap.setBitDepth(layout->significant_bits);
@@ -42,7 +65,7 @@ ir::ChannelCapability capability(const Runtime& runtime, ir::ChannelType type,
     }
     cap.setChannelTypes({type});
     std::set<ir::ChannelMetadataCapabilityType> metadata{ir::ChannelMetadataCapabilityType::ChannelCommsTestRep};
-    if (type == ir::ChannelType::IRSTImage) {
+    if (type == ir::ChannelType::IRSTImage && runtime.legacy_image) {
         metadata.insert(ir::ChannelMetadataCapabilityType::CameraCommandResp);
         metadata.insert(ir::ChannelMetadataCapabilityType::NavigationReportResp);
         if (runtime.los_support.euler) metadata.insert(ir::ChannelMetadataCapabilityType::LineOfSightEuler);

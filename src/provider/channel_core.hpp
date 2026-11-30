@@ -10,6 +10,9 @@
 namespace gige_mel {
 namespace [[gnu::visibility("hidden")]] provider_detail {
 
+struct ImageSubscription;
+struct ImageRoute;
+
 /** @brief Private common attachment machinery for the concrete MEL channels.
  * Owns registration, acquisition and callback bookkeeping, not camera policy.
  * This class and its hooks are implementation details, not a supported subclass API.
@@ -28,12 +31,14 @@ namespace [[gnu::visibility("hidden")]] provider_detail {
 class ChannelCore : public virtual ir::Channel, public std::enable_shared_from_this<ChannelCore> {
 public:
     /// Retain the Runtime and attachment configuration (including its listener).
-    ChannelCore(std::shared_ptr<Runtime> runtime, ir::Config config);
+    ChannelCore(std::shared_ptr<Runtime> runtime, ir::Config config,
+                const backend::ImageProductDescriptor* product = nullptr);
     /// Defensive acquisition stop/unbind; derived cleanup is not dispatched here.
     ~ChannelCore() override;
 
     /// Type fixed by the attachment configuration.
     ir::ChannelType type() const;
+    auto channel_uuid() const { return config_.getChanID().getUUID(); }
     /// Read the atomic, irreversible detach marker.
     bool is_detached() const;
 
@@ -64,7 +69,8 @@ public:
     /// BadPointer for a nonmember, NotSupported for Health. Does not release data.
     ir::Return unregisterBuffer(std::shared_ptr<ir::Buffer> buffer) override;
     /** @brief Start the attachment, aligning worker state with the current configuration.
-     * Image/Stack require an exclusive idle acquisition slot, no task session,
+     * Image and Stack are mutually exclusive; different Images can share a
+     * transport. Image/Stack require no task session,
      * valid configuration, a listener and a nonempty pool of available buffers
      * sized for the current payload. Starts the matching source and auxiliary
      * work; worker callbacks may start before return, not inline on this thread.
@@ -208,10 +214,9 @@ protected:
     std::mutex callback_mutex_;
 
 private:
-    // C2 Standby is the only command allowed to stop the attached acquisition.
-    // The caller pins Control, C2 and Image/Stack, rejects callback reentry, validates
-    // the request, and holds Runtime::operations (never state/callback mutexes).
-    friend class C2ChannelImpl;
+    // Control coordinates device-wide Standby, with operations held.
+    friend class ControlImpl;
+    void close_image_admission_locked();
     /// Stop/wake/join an owned acquisition and clear its publication, not its
     /// buffer pool. Called under operations, or defensively at final destruction;
     /// detach the thread handle instead of joining self on a worker teardown path.
@@ -224,14 +229,17 @@ private:
     static void run_stacks(const std::shared_ptr<StreamState>& state,
                            const std::weak_ptr<ChannelCore>& weak) noexcept;
 
-    /// Validate complete Image layout, span, generations and integration-start
-    /// timestamp in the selected domain, then strip stride padding and publish
-    /// before onImage. Bad frames are rejected; consumer exceptions, clock
-    /// generation changes, timestamp regressions and terminal receive failures
-    /// fault the worker. A callback throw never releases the delivered buffer.
-    /// Both delivery loops drop when no destination is available, cancel only
-    /// unpublished fills, and retain state independently of the weak channel.
-    static void run(const std::shared_ptr<StreamState>& state, const std::weak_ptr<ChannelCore>& weak) noexcept;
+    /// Prepare/retire one subscription under operations; one receiver may be
+    /// shared by multiple channels. Route and admit on the receiver worker.
+    ir::Return start_image_locked();
+    void stop_image_locked();
+    /// Receive once per transport; validate identity, layout, generation and
+    /// clock provenance before routing to the current product subscription.
+    static void run_images(const std::shared_ptr<Runtime>& runtime,
+                           const std::shared_ptr<ImageTransport>& receiver) noexcept;
+    static void deliver_image(const std::shared_ptr<Runtime>& runtime, ImageTransport& receiver,
+                              ImageRoute& route, const std::shared_ptr<ImageSubscription>& subscription,
+                              backend::FrameLease frame);
 
     std::atomic<bool> detached_{false};
     bool enabled_{false}; // guarded by Runtime::operations
@@ -239,6 +247,9 @@ private:
     std::condition_variable callback_cv_;
     std::size_t active_metadata_callbacks_{0};
     std::vector<std::shared_ptr<HostBuffer>> buffers_;
+    const backend::ImageProductDescriptor* const product_; // immutable Runtime topology, or null
+    std::size_t receiver_index_{0}; // operations, meaningful when subscribed
+    std::shared_ptr<ImageSubscription> image_subscription_; // operations
     std::shared_ptr<StreamState> stream_state_;
     std::thread worker_;
 };

@@ -73,6 +73,25 @@ source-level C++ contracts, not a stable cross-toolchain SDK/plugin ABI. The
 [runtime selection guide](runtime-selection.md) describes **internal**, uninstalled
 selection and profile interfaces.
 
+### Capture multiple Image channels under one Control
+
+Run `./build/installed-example/capture_multi` from the same standalone build.
+The [example](../examples/installed_consumer/multi_image.cpp) selects
+`synthetic-multi-0` at manager composition and then uses only standard MEL for
+discovery, attachment, registration, enable, callback, release and detach. It
+prints a 64×48 Mono8 frame and an 80×60 unpacked Mono12 frame (16 storage bits).
+It never calls the backend acquisition API. Factory selection is unchanged.
+
+Discover all `IRSTImage` entries and use each entry's UUID with its own listener
+and host buffer pool. Use `getBufferSize()` and the destination row pitch rather
+than calculating storage from logical bit depth. Disable affects only that
+channel; the last subscriber on a transport stops its receiver. Standby stops
+all subscriptions but preserves registrations and held bytes. Fixed product
+geometry is descriptive; neither CameraCommand nor ConfigSet changes it.
+Treat timestamps as product observations, not synchronized exposures. A slow
+listener can delay other products sharing its transport; defer slow work or
+retain only as many destinations as your pool can afford.
+
 ### Load the shared provider at runtime
 
 The complete [dynamic capture example](../examples/capture.cpp) uses only the

@@ -35,6 +35,12 @@ extern std::atomic<void*> stack_hook_context;
 /// Pause the test Stack worker on either side of admission; production no-op.
 #define GIGE_MEL_STACK_SEAM(point) \
     do { if (auto hook = stack_hook.load()) hook(test_seams::StackPoint::point, stack_hook_context.load()); } while (false)
+extern constinit thread_local test_seams::ImageStartupHook image_startup_hook;
+extern std::atomic<test_seams::ImageAdmissionHook> image_admission_hook;
+extern std::atomic<void*> image_admission_context;
+#define GIGE_MEL_IMAGE_STARTUP_SEAM() do { if (image_startup_hook) image_startup_hook(); } while (false)
+#define GIGE_MEL_IMAGE_ADMISSION_SEAM() \
+    do { if (auto hook = image_admission_hook.load()) hook(image_admission_context.load()); } while (false)
 /// Pause a test unsupported submission on either side of admission; production no-op.
 #define GIGE_MEL_UNSUPPORTED_STATUS_SEAM(point) \
     do { \
@@ -46,6 +52,8 @@ extern std::atomic<void*> stack_hook_context;
 #define GIGE_MEL_DISCOVERY_SEAM(point) do {} while (false)
 #define GIGE_MEL_UNSUPPORTED_STATUS_SEAM(point) do {} while (false)
 #define GIGE_MEL_STACK_SEAM(point) do {} while (false)
+#define GIGE_MEL_IMAGE_STARTUP_SEAM() do {} while (false)
+#define GIGE_MEL_IMAGE_ADMISSION_SEAM() do {} while (false)
 #endif
 
 } // namespace provider_detail

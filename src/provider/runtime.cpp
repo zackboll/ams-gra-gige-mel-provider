@@ -1,7 +1,13 @@
 #include "runtime.hpp"
+#include <algorithm>
 
 namespace gige_mel {
 namespace [[gnu::visibility("hidden")]] provider_detail {
+
+bool Runtime::acquisition_active_locked() const {
+    return !stack_acquisition.expired() || std::any_of(image_receivers.begin(), image_receivers.end(),
+        [](const auto& receiver) { return static_cast<bool>(receiver); });
+}
 
 Runtime::~Runtime() {
     if (task_session) task_session->retire();

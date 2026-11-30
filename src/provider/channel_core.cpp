@@ -2,6 +2,7 @@
 #include "capabilities.hpp"
 #include "host_buffer.hpp"
 #include "stream_state.hpp"
+#include "test_hooks.hpp"
 #include "../config_parser.hpp"
 #include <algorithm>
 #include <cmath>
@@ -42,8 +43,9 @@ backend::Result<backend::ImageFieldOfView> resolve_image_field_of_view(
 
 } // namespace
 
-ChannelCore::ChannelCore(std::shared_ptr<Runtime> runtime, ir::Config config)
-    : runtime_(std::move(runtime)), config_(std::move(config)) {}
+ChannelCore::ChannelCore(std::shared_ptr<Runtime> runtime, ir::Config config,
+                         const backend::ImageProductDescriptor* product)
+    : runtime_(std::move(runtime)), config_(std::move(config)), product_(product) {}
 
 ChannelCore::~ChannelCore() {
     // Public detach/disable normally joins first. If a consumer destroys its
@@ -132,86 +134,199 @@ ir::Return ChannelCore::enable() {
     if (!control_pin) return ir::Return::Fail;
     std::lock_guard operation(runtime_->operations);
     if (is_detached()) return ir::Return::Fail;
-    if (enabled_) return stream_state_ && stream_state_->failed ? ir::Return::Fail : ir::Return::Success;
+    if (enabled_) {
+        const bool failed = (stream_state_ && stream_state_->failed) ||
+            (image_subscription_ && (image_subscription_->failed || runtime_->image_receivers[receiver_index_]->failed));
+        return failed ? ir::Return::Fail : ir::Return::Success;
+    }
     if (type() != ir::ChannelType::IRSTImage && type() != ir::ChannelType::StackedImage) { enabled_ = true; return ir::Return::Success; }
     if (runtime_->task_session) return ir::Return::Fail;
     if (buffers_.empty() || !config_.getImgLstnr()) return ir::Return::Fail;
+    if (product_) {
+        try { return start_image_locked(); }
+        catch (const std::exception& error) { runtime_->report(error.what()); }
+        catch (...) { runtime_->report("Image acquisition startup threw an unknown exception"); }
+        return ir::Return::Fail;
+    }
 
     auto state = std::make_shared<StreamState>();
     state->runtime = runtime_;
     state->buffers = buffers_;
     state->listener = config_.getImgLstnr();
-    state->location = config_.getSensorLocation();
     {
         std::lock_guard lock(runtime_->state_mutex);
-        if (!runtime_->configuration_valid || runtime_->image_active) return ir::Return::Fail;
-        state->configuration = runtime_->configuration;
+        if (!runtime_->configuration_valid || runtime_->acquisition_active_locked()) return ir::Return::Fail;
         state->generation = runtime_->configuration_generation;
     }
-    const auto layout = backend::image_layout(runtime_->camera_capabilities.pixel_format,
-                                              state->configuration.width, state->configuration.height);
-    if (!layout || layout->image_bytes > std::numeric_limits<std::uint32_t>::max()) return ir::Return::Fail;
-    const auto bytes = type() == ir::ChannelType::StackedImage ?
-        static_cast<std::size_t>(runtime_->stack_support.packed_bytes) : layout->image_bytes;
+    const auto bytes = static_cast<std::size_t>(runtime_->stack_support.packed_bytes);
     for (const auto& buffer : buffers_) {
         if (buffer->outstanding() || static_cast<std::size_t>(buffer->getSize()) < bytes) return ir::Return::Fail;
     }
-    if (type() == ir::ChannelType::IRSTImage) {
-        auto fov = resolve_image_field_of_view(*runtime_, state->configuration);
-        if (!fov) { runtime_->report(fov.error().message); return ir::Return::Fail; }
-        state->image_field_of_view = fov.value();
-    }
     try {
-        if (type() == ir::ChannelType::StackedImage) {
-            auto* source = dynamic_cast<backend::IStackedImageSource*>(runtime_->device.get());
-            if (!source || source->stacked_image_support() != runtime_->stack_support) return ir::Return::Fail;
-            auto opened = source->open_stacked_images(state->generation);
-            if (!opened) { runtime_->report(opened.error().message); return ir::Return::Fail; }
-            state->stack_stream = std::move(opened).value();
-            if (!state->stack_stream) return ir::Return::Fail;
-        } else {
-            constexpr std::array legacy_image{backend::StreamId{}};
-            auto started = runtime_->device->start_acquisition(legacy_image, state->generation);
-            if (!started) { runtime_->report(started.error().message); return ir::Return::Fail; }
-            auto receivers = std::move(started).value();
-            if (receivers.size() != 1 || !receivers.front()) {
-                for (const auto& receiver : receivers) if (receiver) receiver->stop();
-                runtime_->report("backend returned an invalid singleton receiver set");
-                return ir::Return::Fail;
-            }
-            state->stream = std::move(receivers.front());
-        }
+        auto* source = dynamic_cast<backend::IStackedImageSource*>(runtime_->device.get());
+        if (!source || source->stacked_image_support() != runtime_->stack_support) return ir::Return::Fail;
+        auto opened = source->open_stacked_images(state->generation);
+        if (!opened) { runtime_->report(opened.error().message); return ir::Return::Fail; }
+        state->stack_stream = std::move(opened).value();
+        if (!state->stack_stream) return ir::Return::Fail;
         {
             std::lock_guard lock(runtime_->state_mutex);
-            runtime_->image_active = true;
-            runtime_->acquisition = state;
+            runtime_->stack_acquisition = state;
         }
         stream_state_ = state;
-        runtime_->acquisition_channel = shared_from_this();
         enabled_ = true;
-        if (!start_auxiliary_locked()) throw std::runtime_error("auxiliary source subscription failed");
-        worker_ = std::thread([state, weak = weak_from_this()] {
-            if (state->stack_stream) run_stacks(state, weak); else run(state, weak);
-        });
+        worker_ = std::thread([state, weak = weak_from_this()] { run_stacks(state, weak); });
         return ir::Return::Success;
     } catch (const std::exception& error) {
-        stop_auxiliary_locked();
         state->stopping = true;
-        if (state->stream) state->stream->stop();
         if (state->stack_stream) state->stack_stream->request_stop();
         {
             // Unpublish while the local state still owns the acquisition,
             // including thread-construction failure after publication.
             std::lock_guard lock(runtime_->state_mutex);
-            runtime_->image_active = false;
-            runtime_->acquisition.reset();
+            runtime_->stack_acquisition.reset();
         }
         stream_state_.reset();
-        runtime_->acquisition_channel.reset();
         enabled_ = false;
         runtime_->report(error.what());
         return ir::Return::Fail;
     }
+}
+
+ir::Return ChannelCore::start_image_locked() {
+    if (!runtime_->configuration_valid || !runtime_->stack_acquisition.expired()) return ir::Return::Fail;
+    auto product = *product_;
+    if (runtime_->legacy_image) {
+        const auto changed = product.configuration != runtime_->configuration;
+        product.configuration = runtime_->configuration;
+        if (changed) { product.row_stride_bytes.reset(); product.span_bytes.reset(); }
+    }
+    const auto& c = product.configuration;
+    const auto layout = backend::image_layout(product.pixel_format, c.width, c.height);
+    if (!layout || layout->image_bytes > std::numeric_limits<std::uint32_t>::max()) return ir::Return::Fail;
+    for (const auto& buffer : buffers_)
+        if (buffer->outstanding() || static_cast<std::size_t>(buffer->getSize()) < layout->image_bytes)
+            return ir::Return::Fail;
+    auto fov = resolve_image_field_of_view(*runtime_, c);
+    if (!fov) { runtime_->report(fov.error().message); return ir::Return::Fail; }
+    auto sub = std::make_shared<ImageSubscription>();
+    sub->channel = weak_from_this();
+    sub->listener = config_.getImgLstnr();
+    sub->buffers = buffers_;
+    sub->field_of_view = fov.value();
+    sub->location = config_.getSensorLocation();
+
+    const auto& sources = runtime_->topology.streams;
+    const auto source = std::find_if(sources.begin(), sources.end(), [&](const auto& s) { return s.id == product.source; });
+    const auto index = static_cast<std::size_t>(source - sources.begin());
+    auto& slot = runtime_->image_receivers[index];
+    const auto route_for = [&](ImageTransport& receiver) -> ImageRoute& {
+        return *std::find_if(receiver.routes.begin(), receiver.routes.end(),
+            [&](const auto& route) { return route.product.id == product.id; });
+    };
+    if (slot) {
+        std::lock_guard routing(slot->routing);
+        auto& route = route_for(*slot);
+        if (slot->stopping || slot->failed || route.clock_fault || route.subscription) return ir::Return::Fail;
+        route.subscription = sub;
+        image_subscription_ = std::move(sub);
+        receiver_index_ = index;
+        enabled_ = true;
+        return ir::Return::Success;
+    }
+
+    auto receiver = std::make_shared<ImageTransport>();
+    receiver->source = product.source;
+    if (!runtime_->legacy_image && runtime_->image_run_token == std::numeric_limits<std::uint64_t>::max())
+        return ir::Return::Fail;
+    // Fixed products have no mutable configuration transaction. Use a fresh
+    // echoed token for each attempted start, including retries, so even the
+    // first returned lease cannot replay an earlier run's token.
+    receiver->generation = runtime_->legacy_image ? runtime_->configuration_generation : ++runtime_->image_run_token;
+    for (const auto& p : runtime_->topology.products) if (p.source == receiver->source) {
+        const auto& admitted = p.id == product.id ? product : p;
+        const auto& geometry = admitted.configuration;
+        receiver->routes.push_back({admitted,
+            *backend::image_layout(admitted.pixel_format, geometry.width, geometry.height),
+            {}, false, {}, {}});
+    }
+    route_for(*receiver).subscription = sub;
+    const std::array selected{receiver->source};
+    auto started = runtime_->device->start_acquisition(selected, receiver->generation);
+    if (!started) { runtime_->report(started.error().message); return ir::Return::Fail; }
+    auto streams = std::move(started).value();
+    if (streams.size() != 1 || !streams.front()) {
+        for (const auto& stream : streams) if (stream) stream->stop();
+        runtime_->report("backend returned an invalid selected receiver set");
+        return ir::Return::Fail;
+    }
+    receiver->stream = std::move(streams.front());
+    try {
+        if (!start_auxiliary_locked()) throw std::runtime_error("auxiliary source subscription failed");
+        GIGE_MEL_IMAGE_STARTUP_SEAM();
+        receiver->worker = std::thread([runtime = runtime_, receiver] {
+            receiver->ready.wait();
+            run_images(runtime, receiver);
+        });
+    } catch (...) {
+        stop_auxiliary_locked();
+        receiver->stream->stop();
+        throw;
+    }
+    image_subscription_ = std::move(sub);
+    receiver_index_ = index;
+    enabled_ = true;
+    {
+        std::lock_guard lock(runtime_->state_mutex);
+        slot = receiver;
+    }
+    receiver->ready.count_down();
+    return ir::Return::Success;
+}
+
+void ChannelCore::close_image_admission_locked() {
+    if (image_subscription_) {
+        std::lock_guard lock(callback_mutex_);
+        image_subscription_->accepting = false;
+    }
+}
+
+void ChannelCore::stop_image_locked() {
+    close_image_admission_locked();
+    const auto sub = std::move(image_subscription_);
+    const auto receiver = runtime_->image_receivers[receiver_index_];
+    bool last;
+    {
+        std::lock_guard routing(receiver->routing);
+        last = std::none_of(receiver->routes.begin(), receiver->routes.end(), [&](const auto& route) {
+            return route.subscription && route.subscription != sub;
+        });
+        for (auto& route : receiver->routes) if (route.subscription == sub) {
+            if (!last && sub->failed) --receiver->faulted_subscriptions;
+            route.subscription.reset();
+        }
+        if (last) receiver->stopping = true;
+    }
+    if (last) {
+        receiver->stream->request_stop();
+        if (receiver->worker.get_id() == std::this_thread::get_id()) receiver->worker.detach();
+        else receiver->worker.join(); // Also drains the last subscription.
+    }
+    // A delivery pin outlives this reservation. If destruction occurs on that
+    // worker, its reservation is already gone and no other callback owns Control.
+    {
+        std::unique_lock lock(callback_mutex_);
+        callback_cv_.wait(lock, [&] { return !sub->in_flight; });
+    }
+    if (!last) return;
+    receiver->stream->stop();
+    {
+        std::lock_guard lock(runtime_->state_mutex);
+        runtime_->image_receivers[receiver_index_].reset();
+    }
+    // The local owner keeps destruction outside state_mutex. On a self-detach
+    // the worker observes stopping before attempting another receive.
+    receiver->stream.reset();
 }
 
 ir::Return ChannelCore::disable() {
@@ -228,7 +343,7 @@ ir::Return ChannelCore::disable() {
 }
 
 ir::ChannelCapability ChannelCore::getCapabilities() const {
-    return capability(*runtime_, type(), config_.getChanID(), &config_);
+    return capability(*runtime_, type(), config_.getChanID(), &config_, product_);
 }
 
 ir::Return ChannelCore::registerMetadataCallback(std::function<void(ir::Channel&, const ir::ChannelCommsTestRep* const)> callback) {
@@ -250,11 +365,13 @@ void ChannelCore::detach_locked() {
 }
 
 ConfigurationOutcome ChannelCore::configure_locked(const backend::CameraConfiguration& requested, bool profile_valid) {
+    if (!runtime_->legacy_image)
+        return ConfigurationOutcome::failure({backend::ErrorCode::unsupported, "fixed Image products do not provide device-wide camera configuration"});
     if (runtime_->task_session)
         return ConfigurationOutcome::failure({backend::ErrorCode::invalid_state, "retire tasking before configuring"});
     {
         std::lock_guard lock(runtime_->state_mutex);
-        if (runtime_->image_active)
+        if (runtime_->acquisition_active_locked())
             return ConfigurationOutcome::failure({backend::ErrorCode::invalid_state, "disable image acquisition before configuring"});
     }
     if (!profile_valid || !valid_layout(requested, runtime_->camera_capabilities)) {
@@ -298,8 +415,11 @@ mel::RequestFor<ir::Return> ChannelCore::config_set(const ir::ConfigSetCommand& 
     {
         std::lock_guard operation(runtime_->operations);
         if (is_detached()) return failed<ir::Return>(mel::ErrorCode::InvalidState, "channel is detached");
-        const auto parsed = parse_camera_config(command.getConfig());
-        outcome = parsed ? configure_locked(parsed.value()) : ConfigurationOutcome::failure(parsed.error());
+        if (!runtime_->legacy_image) outcome = configure_locked({}); // do not parse an unsupported operation
+        else {
+            const auto parsed = parse_camera_config(command.getConfig());
+            outcome = parsed ? configure_locked(parsed.value()) : ConfigurationOutcome::failure(parsed.error());
+        }
     }
     auto result = outcome.error ? failed<ir::Return>(map_error(outcome.error->code), outcome.description)
                                 : ready(outcome.success ? ir::Return::Success : ir::Return::Fail);
@@ -322,7 +442,8 @@ mel::RequestFor<ir::CameraCommandResp> ChannelCore::camera_command(const ir::Cam
     {
         std::lock_guard operation(runtime_->operations);
         if (is_detached()) return failed<ir::CameraCommandResp>(mel::ErrorCode::InvalidState, "channel is detached");
-        image_recipient = runtime_->image_channel.lock();
+        if (runtime_->legacy_image)
+            image_recipient = product_ ? self : runtime_->legacy_image_channel.lock();
         backend::CameraConfiguration requested;
         requested.width = command.getWidth();
         requested.height = command.getHeight();
@@ -357,25 +478,22 @@ bool ChannelCore::start_auxiliary_locked() { return true; }
 void ChannelCore::stop_auxiliary_locked() {}
 
 void ChannelCore::stop_locked() {
+    if (image_subscription_) stop_image_locked();
     const bool owned_stream = static_cast<bool>(stream_state_);
     if (stream_state_) {
         stream_state_->stopping = true;
-        if (stream_state_->stream) stream_state_->stream->request_stop();
         if (stream_state_->stack_stream) stream_state_->stack_stream->request_stop();
     }
     if (worker_.joinable()) {
         if (worker_.get_id() == std::this_thread::get_id()) worker_.detach();
         else worker_.join();
     }
-    if (stream_state_ && stream_state_->stream) stream_state_->stream->stop();
     if (owned_stream) {
         // Retain the strong stream owner until no snapshot can promote the
         // weak publication. Earlier snapshots release their temporary owner
         // before this lock is acquired. No backend destruction under lock.
         std::lock_guard lock(runtime_->state_mutex);
-        runtime_->image_active = false;
-        runtime_->acquisition.reset();
-        runtime_->acquisition_channel.reset();
+        runtime_->stack_acquisition.reset();
     }
     stream_state_.reset();
     enabled_ = false;

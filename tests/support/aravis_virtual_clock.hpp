@@ -90,6 +90,9 @@ struct SourceFrame {
     const std::byte* delivered_data{nullptr};
     std::size_t delivered_size{0};
     bool substituted{false}; // false for pass-through (no clock)
+    // Positive-publication test oracle captured while the source lease is
+    // valid. Never dereference original_data/delivered_data from a listener.
+    std::shared_ptr<const std::vector<std::byte>> original_bytes;
 };
 
 // Observations of the decorator (test thread and provider worker; locked).

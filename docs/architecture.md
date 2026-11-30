@@ -98,8 +98,8 @@ listener under a documented test-only exception, not network isolation.
 Physical capture does not qualify production integration-start time, optics,
 UTC/PTP, reliability or full MEL conformance.
 
-The MEL image profile is deliberately narrow: one staring camera, one Image channel,
-one band, Mono8 or explicitly admitted unpacked little-endian Mono12, and
+The MEL image profile is deliberately narrow: one staring camera per Control,
+one Image channel per admitted product, one band, Mono8 or explicitly admitted unpacked little-endian Mono12, and
 consumer-provided host memory. Padded source rows are validated and repacked into
 the destination layout. Source-backed stacks and LOS are conditional foundations
 with recording-fixture sources only, not default production camera capabilities.
@@ -272,12 +272,32 @@ Selected start stages the whole receiver set before committing it. Each source
 has its own pool, frame IDs, delivery timing and stream generation. Stop retires
 one receiver; last retirement ends camera acquisition. Close wakes all receives
 without invalidating held leases. No extra frame copies are needed for routing.
-This fixture has fixed per-product configurations and no mutable singleton
-configuration view. The existing MEL Image still selects only the legacy
-singleton, through a compatibility adapter on native backends. The fixture is
-not selected through an exported MEL factory. See the [task design](tasks/GIGE-MEL-MSTREAM-001-design.md)
-for SDK sequencing limits, matched-C++ rebuild requirements and the future
-product-to-channel mapping.
+The fixture has fixed per-product configurations and no mutable singleton
+configuration view. The common provider creates one standard MEL Image channel
+per product; a second SDK-free recording also routes products 100 and 300
+through transport 0's single receiver and worker. Native adapters keep the
+legacy Image identity and acquisition path through the MSTREAM-001 adapter.
+The exported factory still selects only the default singleton synthetic backend.
+
+Opening a channel subscribes nothing: enable adds its publication to an existing
+transport or opens the transport, and final disable cancels and retires it.
+Routing checks both IDs, the frozen product descriptor and the receiver generation;
+callback admission is per attachment/enable. A transport worker calls listeners
+synchronously, so a slow listener delays siblings on that transport but not on
+other transports. No provider lock is held in consumer code. Leases are retired
+after the row copy, before callback entry. Held destination bytes survive disable,
+detach and Control teardown; the address-range reservation is still session-wide.
+
+A terminal source fault disables publication on that transport. Clock and
+listener faults retire the affected product; a healthy peer continues. Health
+and BIT observe any owned fault. Standby closes all Image gates and drains all
+receivers without unregistering buffers. Fixed products reject device-wide image
+configuration and do not duplicate device-wide navigation, bad pixels or LOS.
+See the [provider design](tasks/GIGE-MEL-MSTREAM-002-design.md) for identity,
+lock ordering and recovery, and the [backend design](tasks/GIGE-MEL-MSTREAM-001-design.md)
+for native sequencing limits. Future auxiliary payloads must first be interpreted
+and admitted by the profile/backend, then delivered as identified leases; no
+multipart decoding, deinterleaving or new representations are implemented here.
 
 ### SDK adapter and camera profile
 
