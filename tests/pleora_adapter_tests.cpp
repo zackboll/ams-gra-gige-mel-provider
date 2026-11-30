@@ -4,6 +4,7 @@
 #include "backends/pleora/pleora_features.hpp"
 #include "backends/pleora/pleora_license.hpp"
 #include "backends/pleora/pleora_stream.hpp"
+#include "support/float32_bits.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -170,6 +171,42 @@ void mono16_words() {
     stream->stop();
 }
 
+void float32_words() {
+    auto source = std::make_shared<Source>();
+    source->format = b::float32;
+    source->config.width = 7;
+    source->config.height = 3;
+    source->padding_x = 3;
+    source->native_type = static_cast<PvPixelType>(b::profiles::pfnc_mono32f);
+    auto stream = p::make_stream(source);
+    CHECK(stream->start(10));
+    auto* image = source->buffer.GetImage();
+    CHECK(image->GetPixelType() == *source->native_type && image->GetBitsPerPixel() == 32);
+    CHECK(image->GetPaddingX() == 3 && image->GetImageSize() == 93 && source->buffer.GetSize() == 93);
+    auto* data = image->GetDataPointer();
+    for (unsigned y = 0; y < 3; ++y) for (unsigned x = 0; x < 7; ++x)
+        for (unsigned byte = 0; byte < 4; ++byte)
+            data[y * 31 + x * 4 + byte] = static_cast<unsigned char>(
+                float32_fixture::bits[(y * 7 + x) % float32_fixture::bits.size()] >> (byte * 8));
+    auto frame = stream->receive(10ms);
+    if (!frame) throw std::runtime_error(frame.error().message);
+    CHECK(frame.value().descriptor().representation == b::float32 && !frame.value().descriptor().timestamp.valid);
+    CHECK(frame.value().descriptor().row_stride_bytes == 31 && frame.value().bytes().size() == 90 && source->releases == 1);
+    CHECK(std::memcmp(frame.value().bytes().data(), data, 90) == 0);
+    std::memset(data, 0, 93);
+    CHECK(float32_fixture::load(frame.value().bytes().data() + 4) == 0x80000000u);
+    stream->stop();
+    frame.value() = b::FrameLease({}, {}, {});
+    for (const auto wrong : {PvPixelMono32, static_cast<PvPixelType>(0x0120011c)}) {
+        source->native_type = wrong;
+        CHECK(stream->start(11));
+        auto f = stream->receive(10ms);
+        CHECK(!f && f.error().code == b::ErrorCode::unsupported);
+        stream->stop();
+    }
+    CHECK(source->releases == 3);
+}
+
 void cancellation() {
     auto source = std::make_shared<Source>();
     source->timeout = true; source->notify = true;
@@ -271,7 +308,7 @@ int main() {
         CHECK(!features.write_float("missing", 1));
         CHECK(p::native_error(PvResult(PvResult::Code::NO_LICENSE), "test").code == b::ErrorCode::unsupported);
         CHECK(p::native_error(PvResult(PvResult::Code::NOT_CONNECTED), "test").code == b::ErrorCode::disconnected);
-        licensing(); leases(); failures(); mono16_words(); cancellation(); budgets_and_native_errors();
+        licensing(); leases(); failures(); mono16_words(); float32_words(); cancellation(); budgets_and_native_errors();
         std::cout << "Pleora controlled-source contracts passed (not camera qualification)\n";
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

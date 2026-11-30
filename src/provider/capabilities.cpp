@@ -6,7 +6,7 @@ namespace [[gnu::visibility("hidden")]] provider_detail {
 
 std::optional<backend::ImageLayout> mel_image_layout(backend::PixelRepresentation p,
                                                      const backend::CameraConfiguration& c) {
-    if (p != backend::mono8 && p != backend::mono12 && p != backend::mono16) return std::nullopt;
+    if (p != backend::mono8 && p != backend::mono12 && p != backend::mono16 && p != backend::float32) return std::nullopt;
     const auto layout = backend::image_layout(p, c.width, c.height);
     if (!layout || layout->image_bytes > std::numeric_limits<std::uint32_t>::max()) return std::nullopt;
     return layout;
@@ -63,7 +63,10 @@ ir::ChannelCapability capability(const Runtime& runtime, ir::ChannelType type,
         const auto layout = mel_image_layout(format, c);
         if (!layout)
             throw std::overflow_error("MEL image layout is not representable");
-        cap.setBitDepth(*format.sample.significant_bits);
+        // Float32 has no integer significant bits. Under the admitted image
+        // representation agreement this is the full encoded image-value width,
+        // not detector dynamic range or significand precision.
+        cap.setBitDepth(format == backend::float32 ? 32u : *format.sample.significant_bits);
         cap.setRowPitch(static_cast<std::uint32_t>(layout->row_bytes));
         cap.setBufferSize(static_cast<std::uint32_t>(layout->image_bytes));
         cap.setImageSize(static_cast<std::uint32_t>(layout->image_bytes));

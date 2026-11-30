@@ -643,4 +643,8 @@ std::shared_ptr<ICameraBackend> make_synthetic_backend(SyntheticOptions options 
 /// standard factory instance or a MEL profile. Use selected device acquisition.
 std::shared_ptr<ICameraBackend> make_synthetic_multi_stream_backend(std::size_t frame_pool_size = 4);
 
+/// Explicit two-transport SDK-free fixture with Float32 product 100 and
+/// Mono16 product 300 (open key synthetic-mixed-0).
+std::shared_ptr<ICameraBackend> make_synthetic_mixed_image_backend(std::size_t frame_pool_size = 4);
+
 } // namespace gige_mel::backend

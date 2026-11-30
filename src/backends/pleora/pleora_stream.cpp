@@ -159,7 +159,9 @@ private:
                 static_assert(PvPixelMono8 == profile::pfnc_mono8 && PvPixelMono12 == profile::pfnc_mono12 &&
                               PvPixelMono16 == profile::pfnc_mono16);
                 facts.native_format = {static_cast<std::uint32_t>(image->GetPixelType())};
-                // SDK exposes native bytes; the run's word order was checked at preflight.
+                // eBUS can retain the numeric Mono32f type without naming it.
+                // Match the exact PFNC code, not just occupied bits. The SDK
+                // exposes bytes; the run's word order was checked at preflight.
                 facts.representation = profile::unpacked_pfnc(facts.native_format, run_.format.sample.byte_order);
                 if (image->GetBitsPerPixel() != facts.representation.sample.storage_bits)
                     facts.representation = {};

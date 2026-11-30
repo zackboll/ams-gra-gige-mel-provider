@@ -60,7 +60,8 @@ struct Model {
 };
 
 inline std::map<std::string, std::int64_t> pixel_values() {
-    return {{"Mono8", 0x01080001}, {"Mono12", 0x01100005}, {"Mono16", 0x01100007}, {"RGB8", 0x02180014}};
+    return {{"Mono8", 0x01080001}, {"Mono12", 0x01100005}, {"Mono16", 0x01100007}, {"RGB8", 0x02180014},
+            {"Mono32f", 0x0120012f}, {"Mono32", 0x01200111}, {"Data32f", 0x0120011c}};
 }
 
 inline std::string endian(const Model& m) { return m.big_endian ? "BigEndian" : "LittleEndian"; }
@@ -150,7 +151,8 @@ inline std::string xml(const Model& m) {
     x += integer_feature(m, "Height", height, "<Min>64</Min><pMax>HeightMax</pMax><Inc>2</Inc>");
     x += integer_feature(m, "OffsetX", offset_x, "<Min>0</Min><pMax>OffsetXMax</pMax><Inc>8</Inc>");
     x += integer_feature(m, "OffsetY", offset_y, "<Min>0</Min><pMax>OffsetYMax</pMax><Inc>2</Inc>");
-    x += enumeration(m, "PixelFormat", pixel_format, {{"Mono8", 0x01080001}, {"Mono16", 0x01100007}});
+    x += enumeration(m, "PixelFormat", pixel_format, {{"Mono8", 0x01080001}, {"Mono16", 0x01100007},
+        {"Mono32f", 0x0120012f}, {"Mono32", 0x01200111}, {"Data32f", 0x0120011c}});
     if (m.stream_endianness)
         x += "<String Name=\"DeviceStreamChannelEndianness\"><Value>" + *m.stream_endianness + "</Value></String>";
     x += enumeration(m, "TriggerSelector", trigger_selector, {{"FrameStart", 0}});

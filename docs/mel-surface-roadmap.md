@@ -191,9 +191,10 @@ or sensor-side processing completion. No production navigation transport exists.
 [Pixel representation](pixel-representation.md) separates native identity,
 sample encoding and source layout from the normalized Image contract. Scalar
 little-endian Mono16 joins Mono8 and Mono12 on the existing MEL Image surface.
-Float32 layout calculation does not enable Float32 delivery. Auxiliary payload
-admission, multi-component publication and production-time qualification remain
-open. The project C++ backend and profile modules need a matched rebuild.
+PIXEL-002 admits scalar Float32 only under an exact per-product deployment
+agreement; no MEL field changes and no integer interpretation is implied.
+Auxiliary payload admission, multicomponent publication and production-time
+qualification remain open. Matched-C++ profile modules require a rebuild.
 
 ## Unpacked Mono12 (GIGE-MEL-022)
 

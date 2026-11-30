@@ -109,7 +109,8 @@ profile::NativeFrameFacts decode(ArvBuffer* buffer, std::size_t capacity, ByteOr
     if (!f.part_is_2d_image) return f;
     f.native_format = {static_cast<std::uint32_t>(arv_buffer_get_image_pixel_format(buffer))};
     // The profile checked the native stream order at open and start. Aravis
-    // supplies the image bytes unchanged; PFNC itself does not give word order.
+    // supplies the image bytes unchanged, including numeric Mono32f (not named
+    // in 0.8.36). PFNC itself does not give word order.
     f.representation = profile::unpacked_pfnc(f.native_format, word_order);
     gint x = 0, y = 0, w = 0, h = 0, px = 0, py = 0;
     arv_buffer_get_image_region(buffer, &x, &y, &w, &h);

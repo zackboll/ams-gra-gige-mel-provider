@@ -10,6 +10,32 @@
 
 namespace gige_mel {
 namespace [[gnu::visibility("hidden")]] provider_detail {
+namespace {
+
+backend::Status validate_image_agreements(const backend::StreamTopology& topology,
+    const std::vector<ImageRepresentationAgreement>& agreements) {
+    const auto fail = [](std::string message, backend::ImageProductId id) {
+        return backend::Error{backend::ErrorCode::unsupported,
+                              std::move(message) + " for image product " + std::to_string(id.value)};
+    };
+    for (const auto& agreement : agreements) {
+        const auto product = std::find_if(topology.products.begin(), topology.products.end(),
+            [&](const auto& p) { return p.id == agreement.product; });
+        if (product == topology.products.end() || product->representation != backend::float32 ||
+            agreement.expected != product->representation)
+            return fail("unknown or mismatched Float32 publication agreement", agreement.product);
+    }
+    for (const auto& product : topology.products) {
+        if (product.representation != backend::float32) continue;
+        const auto count = std::count_if(agreements.begin(), agreements.end(),
+            [&](const auto& a) { return a.product == product.id; });
+        if (count != 1) return fail(count == 0 ? "missing Float32 publication agreement" :
+                                   "ambiguous Float32 publication agreement", product.id);
+    }
+    return {};
+}
+
+} // namespace
 
 ControlImpl::ControlImpl(std::shared_ptr<Runtime> runtime) : runtime_(std::move(runtime)) {}
 
@@ -60,6 +86,10 @@ ir::Return ControlImpl::init(const std::string& aperture_config_id) {
                 (legacy && (caps.representation != topology.products.front().representation ||
                     !valid_layout(topology.products.front().configuration, caps)))) {
                 runtime_->report("backend topology does not satisfy the MEL Image representation or layout");
+                return ir::Return::Fail;
+            }
+            if (const auto agreement = validate_image_agreements(topology, runtime_->image_agreements); !agreement) {
+                runtime_->report(agreement.error().message);
                 return ir::Return::Fail;
             }
             std::vector<std::shared_ptr<ImageTransport>> receivers(topology.streams.size());
@@ -146,7 +176,7 @@ mel::VersionInfo ControlImpl::getVersionInfo() const {
     // API version 4 / numeric library version 1 are unchanged local fields;
     // the text carries the provider software version.
     return mel::VersionInfo(4, 1, ProviderSoftware::name, std::string(ProviderSoftware::version_text) +
-        " experimental Mono8 image-stream profile against pinned MEL 4.0; not full MEL conformance");
+        " experimental scalar image-stream profile against pinned MEL 4.0; not full MEL conformance");
 }
 
 std::shared_ptr<ir::Channel> ControlImpl::attachChannel(const ir::Config& config) {

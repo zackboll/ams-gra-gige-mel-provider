@@ -3,6 +3,7 @@
 // TEST ONLY. Exercises the canonical copy stream with real SDK-allocated memory,
 // not a camera, Ethernet transport, licensing substitute or production factory.
 #include "backends/pleora/pleora_stream.hpp"
+#include "float32_bits.hpp"
 #include <cstring>
 #include <thread>
 
@@ -17,6 +18,7 @@ public:
         : format_(format), config_(config) {}
     b::Result<p::RunConfiguration> start() override {
         const auto result = buffer_.GetImage()->Alloc(config_.width, config_.height,
+            format_ == b::float32 ? static_cast<PvPixelType>(b::profiles::pfnc_mono32f) :
             format_ == b::mono8 ? PvPixelMono8 : format_ == b::mono12 ? PvPixelMono12 : PvPixelMono16);
         if (!result.IsOK()) return p::native_error(result, "test allocation");
         std::memset(buffer_.GetImage()->GetDataPointer(), 0, buffer_.GetImage()->GetImageSize());
@@ -29,6 +31,12 @@ public:
         (void)buffer_.SetTimestamp(987654321 + sequence_); // observed raw clock, NOT MEL time
         auto* data = buffer_.GetImage()->GetDataPointer();
         for (unsigned i = 0; i < config_.width * config_.height; ++i) {
+            if (format_ == b::float32) {
+                const auto value = float32_fixture::bits[(i + sequence_) % float32_fixture::bits.size()];
+                for (unsigned byte = 0; byte < 4; ++byte)
+                    data[4 * i + byte] = static_cast<std::uint8_t>(value >> (8 * byte));
+                continue;
+            }
             const auto mask = format_ == b::mono8 ? 0xffu : format_ == b::mono12 ? 0xfffu : 0xffffu;
             const auto value = ((format_ == b::mono16 ? i * 521u : i) + sequence_) & mask;
             if (format_ == b::mono8) data[i] = static_cast<std::uint8_t>(value);

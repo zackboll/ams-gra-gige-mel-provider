@@ -219,6 +219,27 @@ and does **not** release the slot. Arrange release before unwinding or keep a
 recoverable owner that releases it later. This also applies to callbacks already
 entered when shutdown begins.
 
+### Capture Float32 and Mono16 under one Control
+
+Build the standalone example as above and run `./build/installed-example/capture_mixed`.
+[Its deployment manifest](../examples/installed_consumer/mixed_image.cpp) uses
+the explicit SDK-free `synthetic-mixed-0` device and declares product 100 as
+little-endian binary32 and product 300 as little-endian UInt16. The provider
+composition passes `{{{100}, gige_mel::backend::float32}}` to the
+three-argument `make_api_manager`. The consumer separately checks the expected
+MEL channel IDs and layouts against the manifest before attachment. Without
+this external agreement, a 32-bit `Mono` capability must not be interpreted as
+Float32. The convention does not negotiate a consumer's encoding at runtime.
+
+After composition, use standard MEL discovery, attachment, per-channel buffer
+registration, callbacks and release. Load each binary32 word by assembling
+four bytes in little-endian order into a `std::uint32_t`, then use
+`std::bit_cast<float>` on a host with binary32 `float`. Do not cast the MEL
+buffer pointer to `float*`; alignment and object lifetime are not guaranteed.
+Check exact bit patterns for special values (not floating-point equality for
+NaNs or signed zero). The example verifies every delivered word and explicitly
+releases each buffer, including on validation failure.
+
 ## Commands, metadata and reported state
 
 Attach the advertised channel and register the supported overloads before

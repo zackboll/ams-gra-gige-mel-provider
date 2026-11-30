@@ -251,6 +251,12 @@ void string_enum_boolean_facts_and_entry_errors() {
     CHECK(state->capabilities().representation == backend::mono16 && state->preflight(view));
     camera.port.integer(fixture::pixel_format, profile::pfnc_mono12);
     CHECK(!state->preflight(view) && camera.port.write_attempts() == 0);
+    camera.port.integer(fixture::pixel_format, backend::profiles::pfnc_mono32f);
+    CHECK(take(view.read_enum_value("PixelFormat")) == backend::profiles::pfnc_mono32f);
+    const auto floats = take(backend::profiles::make_mono_free_running_profile()->open(view));
+    CHECK(floats->capabilities().representation == backend::float32 && floats->preflight(view));
+    camera.port.integer(fixture::pixel_format, backend::profiles::pfnc_mono16);
+    CHECK(!floats->preflight(view) && camera.port.write_attempts() == 0);
 }
 
 void cache_freshness_and_dynamic_constraint_order() {

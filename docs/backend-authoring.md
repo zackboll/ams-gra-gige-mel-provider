@@ -164,7 +164,10 @@ The current `CameraConfiguration` is a complete typed snapshot:
 | `exposure` | Integration duration as `std::chrono::nanoseconds` |
 
 The current monochrome profile is staring, one band, free-running, with Mono8
-or explicitly admitted unpacked little-endian Mono12 or Mono16. Do not silently add Bayer
+or explicitly admitted unpacked little-endian Mono12, Mono16, or Float32. Float32
+requires exact little-endian binary32 facts plus a separate MEL publication
+agreement for the logical product. Do not infer Float32 from four bytes per
+sample or inspect samples for numerical validity in the common path. Do not silently add Bayer
 conversion, free-running/trigger switching, fractional-rate rounding,
 auto-exposure, or arbitrary gain controls under the same semantics.
 
@@ -191,7 +194,7 @@ registration and lifetime contract in [camera-profile authoring](camera-profile-
 | Width/height/offset | Feature names, limits/increments, order of updates, acquisition-stop requirement | Read/write typed native features and report actual values |
 | Integration time | Which exposure feature exists; nanoseconds versus its native unit; allowed rounding | Convert with overflow checks, set, read back, and report the actual duration |
 | Frame rate | Whether rate control is enabled; allowable rate; coupling to exposure and trigger mode | Perform native operations without hidden unrelated changes |
-| Monochrome payload | Admit the observed Mono8, Mono12 or Mono16 representation, geometry and spans | Decode native facts and describe actual returned bytes; do not silently change pixel format |
+| Monochrome payload | Admit the observed Mono8, Mono12, Mono16 or qualified Mono32f representation, geometry and spans | Decode native facts and describe actual returned bytes; do not silently change pixel format |
 | Camera status | Which events or polling values describe connection/acquisition faults | Translate vendor events into project errors/state |
 
 SFNC is useful naming guidance, but SDK convenience methods can have broader effects than a single feature write. For example, Aravis documents its exposure API in microseconds and states that its frame-rate setter disables triggers. The adapter/profile must account for those behaviors; it cannot assume an exposure number is already nanoseconds or that a frame-rate update preserves trigger configuration. See the official [Aravis camera API][aravis-camera].

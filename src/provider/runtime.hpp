@@ -61,6 +61,7 @@ struct Runtime {
     bool tasking_active{false}; // state_mutex; genuine session, not physical activity
     std::vector<std::weak_ptr<HostBuffer>> registered_memory; // operations
     std::uint64_t los_subscription{0}; // operations; never reused across attachments
+    std::vector<ImageRepresentationAgreement> image_agreements; // fixed at manager composition
     bool initialized{false};
     bool configuration_valid{false};
     backend::StreamTopology topology; // immutable after admission

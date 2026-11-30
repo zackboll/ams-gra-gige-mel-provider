@@ -2,6 +2,7 @@
 
 #include "recording_stack_backend.hpp"
 #include "recording_task_backend.hpp"
+#include "float32_bits.hpp"
 #include <array>
 #include <deque>
 #include <functional>
@@ -16,6 +17,14 @@ inline b::StreamTopology topology() {
         {{100}, {0}, b::mono8, {8, 5, 2, 3, 10, 1ms}, 8, 40},
         {{300}, {0}, b::mono16, {9, 4, 5, 6, 7, 2ms}, 22, 84},
         {{200}, {1}, b::mono12, {10, 3, 8, 9, 5, 3ms}, 26, 72},
+    }};
+}
+
+inline b::StreamTopology mixed_topology() {
+    return {{{{0}}, {{1}}}, {
+        {{100}, {0}, b::float32, {13, 3, 2, 3, 10, 1ms}, 57, 166},
+        {{300}, {0}, b::mono16, {9, 4, 5, 6, 7, 2ms}, 22, 84},
+        {{200}, {1}, b::float32, {13, 3, 2, 3, 10, 1ms}, 57, 166},
     }};
 }
 
@@ -185,9 +194,11 @@ inline void deliver(const std::shared_ptr<Recording>& recording, b::ImageProduct
     auto pixels = std::make_shared<Pixels>(recording, source, *p.span_bytes);
     const auto word = p.representation.sample.storage_bits / 8;
     for (std::size_t y = 0; y < c.height; ++y) for (std::size_t x = 0; x < c.width; ++x) {
-        const auto value = sample(p.id, native_id, x, y);
-        pixels->data[y * stride + word * x] = static_cast<std::byte>(value & 0xff);
-        if (word == 2) pixels->data[y * stride + word * x + 1] = static_cast<std::byte>(value >> 8);
+        const auto value = p.representation == b::float32
+            ? float32_fixture::bits[(x + 3 * y + native_id + (p.id.value == 200 ? 5 : 0)) % float32_fixture::bits.size()]
+            : sample(p.id, native_id, x, y);
+        for (unsigned byte = 0; byte < word; ++byte)
+            pixels->data[y * stride + word * x + byte] = static_cast<std::byte>((value >> (8 * byte)) & 0xff);
     }
     auto size = pixels->data.size();
     if (alter) alter(d, size);

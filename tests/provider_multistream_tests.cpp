@@ -92,11 +92,13 @@ struct Session {
     std::vector<std::vector<std::byte>> storage; // outlives Control on unwind
     std::shared_ptr<API_Manager> manager;
     std::shared_ptr<ir::Control> control;
-    explicit Session(std::shared_ptr<rm::Recording> r = std::make_shared<rm::Recording>())
+    explicit Session(std::shared_ptr<rm::Recording> r = std::make_shared<rm::Recording>(),
+                     std::vector<gige_mel::ImageRepresentationAgreement> agreements = {})
         : recording(std::move(r)), manager(gige_mel::make_api_manager(
               {.instance = "routing", .device_id = recording ? "recording" : "synthetic-multi-0"},
               recording ? std::shared_ptr<b::ICameraBackend>(std::make_shared<rm::Backend>(recording))
-                        : b::make_synthetic_multi_stream_backend())), control(ir::getControl("routing", manager)) {
+                        : b::make_synthetic_multi_stream_backend(), std::move(agreements))),
+              control(ir::getControl("routing", manager)) {
         CHECK(control);
     }
     const ir::ChannelCapability& cap(ir::ChannelType type, unsigned id = 0) {
@@ -149,8 +151,8 @@ template<class Sample> void check_pixels(const Frame& frame, unsigned width, uns
     for (unsigned y = 0; y < height; ++y) for (unsigned x = 0; x < width; ++x) {
         const auto offset = (y * width + x) * word;
         const auto v = sample(x, y, frame.header.getFrameID());
-        CHECK(frame.bytes[offset] == static_cast<std::byte>(v & 0xff));
-        if (word == 2) CHECK(frame.bytes[offset + 1] == static_cast<std::byte>(v >> 8));
+        for (unsigned byte = 0; byte < word; ++byte)
+            CHECK(frame.bytes[offset + byte] == static_cast<std::byte>((v >> (8 * byte)) & 0xff));
     }
 }
 
@@ -363,6 +365,124 @@ void shared_word_representations() {
     CHECK(full->at(1).held->release() == ir::Return::Success);
 }
 
+void float32_agreement() {
+    using Agreement = gige_mel::ImageRepresentationAgreement;
+    auto wrong = b::float32;
+    wrong.sample.byte_order = b::ByteOrder::big_endian;
+    auto integer = b::float32;
+    integer.sample.encoding = b::SampleEncoding::unsigned_integer;
+    integer.sample.significant_bits = 32;
+    const Agreement a{{100}, b::float32}, c{{200}, b::float32};
+    for (const auto& declarations : std::vector<std::vector<Agreement>>{
+             {}, {a}, {c}, {a, {{300}, b::float32}}, {a, c, {{400}, b::float32}},
+             {a, {{200}, wrong}}, {a, {{200}, integer}}, {a, c, c}}) {
+        Session s(std::make_shared<rm::Recording>(), declarations);
+        s.recording->declaration = rm::mixed_topology();
+        for (unsigned attempt = 1; attempt <= 2; ++attempt) {
+            CHECK(s.control->init("") == ir::Return::Fail && s.control->getCapabilities().empty());
+            CHECK(s.recording->opens == attempt && s.recording->closes == attempt);
+            CHECK(s.stats().last_error.find("Float32 publication agreement") != std::string::npos);
+        }
+    }
+    Session integer_only;
+    CHECK(integer_only.control->init("") == ir::Return::Success);
+    Session overflow(std::make_shared<rm::Recording>(), {a, c});
+    overflow.recording->declaration = rm::mixed_topology();
+    auto& p = overflow.recording->declaration.products.front();
+    p.configuration.width = UINT32_MAX / 4 + 1;
+    p.configuration.height = 1;
+    p.row_stride_bytes.reset(); p.span_bytes.reset();
+    CHECK(b::validate_stream_topology(overflow.recording->declaration));
+    CHECK(overflow.control->init("") == ir::Return::Fail && overflow.control->getCapabilities().empty());
+}
+
+void mixed_float32_routing() {
+    Session s(std::make_shared<rm::Recording>(), {{{100}, b::float32}, {{200}, b::float32}});
+    s.recording->declaration = rm::mixed_topology();
+    CHECK(s.control->init("") == ir::Return::Success && s.recording->opens == 1);
+    const auto type = ir::ChannelType::IRSTImage;
+    CHECK(std::ranges::count_if(s.control->getCapabilities(), [=](const auto& c) {
+        return c.getChannelTypes() == std::vector{type}; }) == 3);
+    check_cap(s.cap(type, 100), 13, 3, 32, 52);
+    check_cap(s.cap(type, 200), 13, 3, 32, 52);
+    check_cap(s.cap(type, 300), 9, 4, 16, 18);
+    auto red = std::make_shared<Listener>(), blue = std::make_shared<Listener>(), raw = std::make_shared<Listener>();
+    red->retain = true;
+    std::atomic<bool> retired{false};
+    red->hook = [&] { retired = s.recording->sources[0].held_leases == 0; };
+    auto a = s.image(100, red), b2 = s.image(200, blue), aux = s.image(300, raw);
+    CHECK(a->enable() == ir::Return::Success && aux->enable() == ir::Return::Success && b2->enable() == ir::Return::Success);
+    CHECK(ownership(s, 0).starts == 1 && ownership(s, 1).starts == 1);
+
+    for (unsigned i = 0; i < 15; ++i) rm::deliver(s.recording, {100}, i + 1, [=](auto& d, auto& size) {
+        switch (i) {
+        case 0: d.representation.sample.encoding = b::SampleEncoding::unsigned_integer; break;
+        case 1: d.representation.sample.encoding = b::SampleEncoding::signed_integer; break;
+        case 2: d.representation.sample.byte_order = b::ByteOrder::big_endian; break;
+        case 3: d.representation.sample.byte_order = b::ByteOrder::unspecified; break;
+        case 4: d.representation.sample.significant_bits = 24; break;
+        case 5: d.representation.sample.storage_bits = 64; break;
+        case 6: d.representation = b::mono16; break;
+        case 7: --size; break;
+        case 8: d.row_stride_bytes = 51; break;
+        case 9: --d.width; break;
+        case 10: d.status = b::FrameStatus::incomplete; break;
+        case 11: d.source = {1}; break;
+        case 12: d.product = {200}; break;
+        case 13: ++d.configuration_generation; break;
+        case 14: d.timestamp.valid = false; break;
+        }
+    });
+    rm::deliver(s.recording, {100}, 20);
+    red->wait(1);
+    eventually([&] { return retired.load(); });
+    CHECK(s.stats().rejected_frames == 15 && red->at(0).header.getFrameID() == 20);
+    rm::deliver(s.recording, {100}, 21, [](auto& d, auto&) { ++d.stream_generation; });
+    rm::deliver(s.recording, {100}, 22); // retained destination: only this product drops
+    rm::deliver(s.recording, {300}, 20);
+    rm::deliver(s.recording, {200}, 20);
+    raw->wait(1); blue->wait(1);
+    CHECK(s.stats().rejected_frames == 16 && s.stats().dropped_no_buffer == 1);
+    const auto red_frame = red->at(0), blue_frame = blue->at(0), raw_frame = raw->at(0);
+    CHECK(red_frame.worker == raw_frame.worker && red_frame.worker != blue_frame.worker);
+    CHECK(red_frame.bytes != blue_frame.bytes);
+    check_pixels(red_frame, 13, 3, 4, [](auto x, auto y, auto id) {
+        return float32_fixture::bits[(x + 3 * y + id) % float32_fixture::bits.size()]; });
+    check_pixels(blue_frame, 13, 3, 4, [](auto x, auto y, auto id) {
+        return float32_fixture::bits[(x + 3 * y + id + 5) % float32_fixture::bits.size()]; });
+    check_pixels(raw_frame, 9, 4, 2, [](auto x, auto y, auto id) { return rm::sample({300}, id, x, y); });
+
+    CHECK(a->disable() == ir::Return::Success && s.control->detachChannel(a) == ir::Return::Success);
+    CHECK(ownership(s, 0).live && ownership(s, 0).retirements == 0);
+    const auto& held = red_frame.held;
+    CHECK(std::equal(red_frame.bytes.begin(), red_frame.bytes.end(), static_cast<const std::byte*>(held->getImageAddress())));
+    CHECK(held->release() == ir::Return::Success);
+    red->hook = [] { throw std::runtime_error("fixture Float32 callback fault"); };
+    a = s.image(100, red, false);
+    CHECK(a->registerBuffer(held) == ir::Return::Success && a->enable() == ir::Return::Success);
+    rm::deliver(s.recording, {100}, 23);
+    eventually([&] { return s.stats().callback_failures == 1; });
+    CHECK(red->at(1).held == held && held->release() == ir::Return::Success);
+    rm::deliver(s.recording, {300}, 24);
+    raw->wait(2); // callback fault is local to product 100
+    {
+        auto& source = s.recording->sources[1];
+        std::lock_guard lock(source.mutex);
+        source.fault = true;
+        source.changed.notify_all();
+    }
+    eventually([&] { return s.stats().stream_failures == 1; });
+    rm::deliver(s.recording, {300}, 25);
+    raw->wait(3); // transport 1 fault cannot retire transport 0
+    CHECK(b2->disable() == ir::Return::Success && b2->enable() == ir::Return::Success);
+    CHECK(ownership(s, 1).starts == 2 && ownership(s, 0).starts == 1);
+    rm::deliver(s.recording, {200}, 26);
+    blue->wait(2);
+    CHECK(s.control->detachChannel(a) == ir::Return::Success);
+    CHECK(s.control->detachChannel(aux) == ir::Return::Success);
+    CHECK(s.control->detachChannel(b2) == ir::Return::Success);
+}
+
 void fault_and_standby() {
     const auto retained = std::make_shared<Listener>(); retained->retain = true;
     const auto b = std::make_shared<Listener>(), c = std::make_shared<Listener>();
@@ -542,6 +662,8 @@ int main() {
         {"atomic product discovery, UUIDs and attachment admission", discovery},
         {"shared receiver, frame admission, buffer isolation and retained bytes", routing_and_buffers},
         {"shared transport Mono12/Mono16 descriptor integrity and buffer reuse", shared_word_representations},
+        {"Float32 publication requires a complete, exact per-product agreement", float32_agreement},
+        {"Float32/Mono16 byte-exact shared receiver routing, independent pools and faults", mixed_float32_routing},
         {"partial startup, transport and clock faults, Health and Standby", fault_and_standby},
         {"concurrent transport workers and independent callback drain", concurrent_drain},
         {"detach before callback admission rejects old enable generation", detach_before_admission},

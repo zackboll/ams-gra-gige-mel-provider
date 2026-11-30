@@ -77,6 +77,13 @@ span validation. Native identifiers and byte-order evidence remain in the
 backend/profile layer. The representation does not imply detector precision,
 physical optics or timestamp qualification.
 
+**GIGE-MEL-PIXEL-002:** Float32 extends the scalar product contract without
+changing transport ownership. Exact per-product deployment agreements gate
+publication before discovery. A Float32 Image route uses the same row copy,
+source lease retirement and explicit consumer release as the integer routes;
+neither format nor geometry is a routing key. MEL is not self-describing for
+the binary32 encoding. See [representation and agreement](pixel-representation.md).
+
 This repository implements a **native C++ provider of the AMS-GRA IR MEL API**. The default image source is deterministic synthetic. Optional Aravis and Pleora adapters supply real SDK control and source acquisition; production MEL image delivery remains gated by timestamp and camera-profile qualification.
 
 **Current SDK status.** Aravis 0.8.36 and Pleora eBUS Pv 6.5.3.7155 are
@@ -98,7 +105,7 @@ Physical capture does not qualify production integration-start time, optics,
 UTC/PTP, reliability or full MEL conformance.
 
 The MEL image profile is deliberately narrow: one staring camera per Control,
-one Image channel per admitted product, one band, Mono8 or explicitly admitted little-endian Mono12/Mono16, and
+one Image channel per admitted product, one band, Mono8, little-endian Mono12/Mono16 or explicitly agreed Float32, and
 consumer-provided host memory. Padded source rows are validated and repacked into
 the destination layout. Source-backed stacks and LOS are conditional foundations
 with recording-fixture sources only, not default production camera capabilities.
@@ -395,7 +402,7 @@ precise schema/status contract are documented in [configuration](configuration.m
 
 `CameraCommand` is a complete camera request, not a patch object: it has no partial-update mask. Its width, height, offsets, integration time, frame rate, image type, and stage/direction fields must receive an explicit profile interpretation. An unsupported scanning request must not be accepted as if it were a staring request. See [CameraCommand][camera-command].
 
-Controls cover ROI, nanosecond integration time and integer-hertz frame rate for a one-band staring stream. Mono8, Mono12 and Mono16 share the controls; configuration does not switch pixel format. Configuration is validated before mutation. Reconfiguration while enabled is rejected; the caller disables, submits a complete request, checks the result and current Image channel capabilities, makes its registered buffers large enough, and enables again.
+Controls cover ROI, nanosecond integration time and integer-hertz frame rate for a one-band staring stream. Mono8, Mono12, Mono16 and Float32 share the legacy singleton controls; configuration does not switch pixel format. Configuration is validated before mutation. Reconfiguration while enabled is rejected; the caller disables, submits a complete request, checks the result and current Image channel capabilities, makes its registered buffers large enough, and enables again.
 
 `CameraCommandResp::commandSuccess` describes whether all requested parameters are satisfiable. It contains neither a per-field readback nor a detailed failure reason. Detailed backend diagnostics therefore remain in internal errors/logs; do not invent fields in the upstream response. A failed backend request maps to an upstream error result where appropriate. See [CameraCommandResp][camera-response].
 
