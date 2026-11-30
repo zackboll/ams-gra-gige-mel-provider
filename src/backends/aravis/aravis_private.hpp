@@ -60,6 +60,8 @@ struct TestHooks {
     // After the SDK constructed a run's native stream (its receiver thread is
     // already running), device lock held. E.g. attach a GObject weak reference.
     std::function<void(ArvStream*)> after_stream_created;
+    // Fixed native receivers only: deterministic pixel allocation refusal.
+    std::function<bool(std::uint32_t channel, std::size_t buffer)> before_pool_allocation;
     // After each pool buffer is allocated, before it is queued; device lock held.
     std::function<void(ArvBuffer*)> after_buffer_allocated;
     // On the receiving thread with NO adapter lock held, immediately before

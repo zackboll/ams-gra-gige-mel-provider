@@ -23,6 +23,23 @@ using ConnectionCheck = std::function<Status()>;
 /// rules also apply here.
 using BeforeWrite = std::function<Status(std::string_view)>;
 
+/// A fixed product of one native transport. No SDK nodes, addresses or types.
+/// Adapters must independently verify their native mapping and extent evidence.
+struct NativeImageTransport {
+    std::uint32_t channel;
+    ImageProductDescriptor image;
+    std::int64_t payload_bytes;
+};
+
+struct NativeImagePlan {
+    std::vector<NativeImageTransport> transports;
+    // A declaration authorizes checked selection at rest. During acquisition,
+    // opt in separately to selection, joining and retiring a native receiver.
+    bool select_while_acquiring{false};
+    bool join_while_acquiring{false};
+    bool retire_while_acquiring{false};
+};
+
 /// @brief Per-device policy owning the immutable facts established at admission.
 /// Own all method and destructor dependencies independently of the parent
 /// profile. Streams can retain state independently. Do not retain the borrowed
@@ -83,6 +100,17 @@ public:
     /// synchronized instrumentation; no native I/O, borrowing of SDK state, or
     /// assumption that the device operation lock is held.
     virtual FrameDecision validate_frame(const NativeFrameFacts&, const CameraConfiguration&, PixelRepresentation) const = 0;
+
+    /// No I/O. Empty keeps the legacy singleton contract. A profile opting in
+    /// must validate the exact model and authorize serialized native selection.
+    virtual std::optional<NativeImagePlan> native_image_plan() const { return {}; }
+
+    /// Read-only verification for the selected channel under adapter serialization.
+    /// Verify native scope, effective configuration, exact format (including PFNC),
+    /// independent byte order and PayloadSize against the fixed declaration.
+    virtual Status verify_native_image(device_features::IDeviceFeatures&, const NativeImageTransport&) const {
+        return Error{ErrorCode::unsupported, "Profile has no native image transport verification"};
+    }
 };
 
 /// @brief Internal camera-model policy, constructed without opening a device.

@@ -251,6 +251,7 @@ public:
         std::lock_guard lock(core_->mutex);
         if (core_->lost()) return control_loss_error();
         if (!core_->device) return fail(ErrorCode::disconnected, "Aravis device is logically closed");
+        if (core_->image_plan) return fail(ErrorCode::unsupported, "Raw register transactions cannot share native image selector ownership");
         AravisRegisters registers(*core_);
         return operation(registers);
     }
@@ -259,7 +260,28 @@ public:
         std::lock_guard lock(core_->mutex);
         if (core_->lost()) return control_loss_error();
         if (!core_->device) return fail(ErrorCode::disconnected, "Aravis device is logically closed");
+        if (core_->image_plan) return fail(ErrorCode::unsupported, "Use the fixed native image topology for configuration");
         return read_configuration_locked(*core_);
+    }
+
+    Result<StreamTopology> stream_topology() const override {
+        {
+            std::lock_guard lock(core_->mutex);
+            if (core_->lost()) return control_loss_error();
+            if (!core_->device) return fail(ErrorCode::disconnected, "Aravis device is logically closed");
+            if (core_->setup_fenced) return detail::setup_refusal(*core_);
+            if (core_->image_plan) return core_->topology;
+        }
+        return ICameraDevice::stream_topology();
+    }
+
+    Result<std::vector<std::unique_ptr<IFrameStream>>> start_acquisition(
+        std::span<const StreamId> selected, std::uint64_t generation) override {
+        {
+            std::lock_guard lock(core_->mutex);
+            if (core_->image_plan) return detail::start_native_images_locked(core_, selected, generation);
+        }
+        return ICameraDevice::start_acquisition(selected, generation);
     }
 
     Result<CameraConfiguration> apply(const CameraConfiguration& request) override {
@@ -269,13 +291,14 @@ public:
         if (!core.device) return fail(ErrorCode::disconnected, "Aravis device is logically closed");
         // Start, active acquisition and stop/retirement all hold this lock, so
         // a set `active` is the only acquisition state visible here.
-        if (core.active)
+        if (!core.active.empty())
             return fail(ErrorCode::invalid_state, "an acquisition is active on this Aravis device (stream generation " +
                                                       std::to_string(active_generation_locked(core)) +
                                                       "); stop it before applying configuration; nothing was written");
         // No active receiver is NOT proof that reuse is safe: an unresolved
         // AcquisitionStart/Stop outcome refuses configuration before writes.
         if (core.acquisition == Acquisition::uncertain) return uncertain_refusal(core, "nothing was written");
+        if (core.image_plan) return fail(ErrorCode::unsupported, "The native image topology is fixed; nothing was written");
         AravisDeviceFeatures features(core.device.get());
         const profile::ConnectionCheck check_connection = [&core]() -> Status {
             if (core.lost()) return control_loss_error();
@@ -295,7 +318,13 @@ public:
         std::lock_guard lock(core_->mutex);
         if (core_->lost()) return control_loss_error();
         if (!core_->device) return fail(ErrorCode::disconnected, "Aravis device is logically closed");
+        if (core_->image_plan) return fail(ErrorCode::unsupported, "Use selected acquisition for fixed native transports");
         return detail::make_stream(core_);
+    }
+
+    Status discover_native_images() {
+        std::lock_guard lock(core_->mutex);
+        return detail::discover_native_images_locked(*core_);
     }
 
     // Idempotent logical close; it has authority over the device's outstanding
@@ -315,6 +344,7 @@ public:
         std::unique_ptr<Reservation> released;
         std::optional<DeviceCore::Fault> history;
         std::optional<Error> now;
+        std::optional<Error> setup;
         bool unresolved = false;
         bool had_device = false;
         {
@@ -322,7 +352,7 @@ public:
             DeviceCore& core = *core_;
             if (core.device) {
                 had_device = true;
-                if (core.active) {
+                if (!core.active.empty()) {
                     retire_locked(core, true, &now);
                 } else if (!core.lost() && core.acquisition != Acquisition::none) {
                     try {
@@ -338,6 +368,7 @@ public:
             retired = std::move(core.device);
             released = std::move(core.reservation);
             history = std::exchange(core.fault, std::nullopt);
+            setup = std::exchange(core.setup_fault, std::nullopt);
             core.acquisition = Acquisition::none; // logically closed: no further device I/O
             core.owner = 0;
         }
@@ -358,10 +389,12 @@ public:
         if (had_device && core_->lost()) {
             auto error = control_loss_error();
             if (history) error.message += "; prior command failure: " + history->error.message;
+            if (now) error.message += "; close(): " + now->message;
+            if (setup) error.message += "; native setup: " + setup->message;
             return error;
         }
-        if (!history && !now && !unresolved) return {};
-        const ErrorCode code = history ? history->error.code : now ? now->code : ErrorCode::io_error;
+        if (!history && !now && !unresolved && !setup) return {};
+        const ErrorCode code = history ? history->error.code : now ? now->code : setup ? setup->code : ErrorCode::io_error;
         try {
             std::string message;
             if (history) {
@@ -369,6 +402,7 @@ public:
                 if (history->recovered_by) message += "; recovered: " + std::string(history->recovered_by) + " succeeded";
             }
             if (now) message += (message.empty() ? "" : "; ") + std::string("close(): ") + now->message;
+            if (setup) message += (message.empty() ? "" : "; ") + std::string("native setup: ") + setup->message;
             if (unresolved)
                 message += (message.empty() ? "" : "; ") +
                            std::string("the camera acquisition outcome remains uncertain (the camera may still be "
@@ -478,9 +512,9 @@ public:
         // A current configuration that is not representable (e.g. a fractional
         // rate) does not prevent open: configuration() reports it explicitly
         // and apply() can recover with an exactly representable request.
-        std::shared_ptr<ICameraDevice> device =
-            std::make_shared<AravisDevice>(std::move(native).value(), caps, std::move(policy).value(), profile_, hooks_);
-        return device;
+        auto device = std::make_shared<AravisDevice>(std::move(native).value(), caps, std::move(policy).value(), profile_, hooks_);
+        if (auto status = device->discover_native_images(); !status) return status.error();
+        return std::shared_ptr<ICameraDevice>(std::move(device));
     }
 
     Result<std::shared_ptr<const profiles::ICameraProfileState>> open_profile(device_features::IDeviceFeatures& features) const {

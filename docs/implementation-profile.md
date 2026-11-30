@@ -1,5 +1,14 @@
 # Experimental image-stream profile, version 0.1
 
+## Native Aravis receivers under one Control (GIGE-MEL-MSTREAM-003)
+
+The controlled two-channel model qualifies native batch start and sequential
+standard MEL enables using live join. One Aravis device starts and stops once;
+each receiver has independent native storage, generation and product identity.
+No new factory or provider path. Both paths are fixture-only, and positive MEL
+delivery still requires the test clock. Batch-only profiles explicitly refuse
+sequential enables. See [design and scope](tasks/GIGE-MEL-MSTREAM-003-design.md).
+
 ## Fixed Image products under one Control (GIGE-MEL-MSTREAM-002)
 
 Each admitted Mono8, unpacked Mono12 or Mono16 product supplies one standard Image

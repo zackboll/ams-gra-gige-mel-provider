@@ -7,6 +7,31 @@ This guide retains the GIGE-MEL-008 through GIGE-MEL-022 milestone records.
 The optional adapter now acquires native source frames; production timestamps
 remain invalid. Positive MEL delivery in the recorded tests used virtual time.
 
+## Fixed native GVSP transports (GIGE-MEL-MSTREAM-003)
+
+An explicit fixed profile can use independent `ArvStream` receivers on one
+`ArvDevice`. Bootstrap channel count alone does not opt in. Discovery verifies
+native channel evidence and restores the selector without creating receivers,
+queuing buffers or starting acquisition. Startup checks all selected pool sizes,
+verifies SDK-programmed destinations, restores the selector and sends one Start.
+The controlled profile permits live join, retire and rejoin; a batch-only
+profile rejects individual enables. Singleton and Cognex policy are unchanged.
+
+Pure pixel storage is limited to four buffers, 64 MiB per native frame and
+256 MiB per pool, with a 384 MiB per-open-device cap on the fixed native path,
+including retained retired buffers. Socket buffers, SDK metadata and MEL
+consumer buffers are separate. Leases own their original native storage, not
+the opened device. Final Stop is distinct from local retirement and explicit
+command recovery. Control loss affects all receivers. Unverifiable selector
+or destination cleanup independently fences further start. Resend is disabled
+in the fixed path; packet-loss recovery and production time are not qualified.
+
+Run `ctest --test-dir BUILD -R '^aravis_multistream_contract$' -V` with the
+pinned SDK. The test uses loopback traffic and a broadcast discovery listener
+filtered to loopback peers; it is not a network-isolation test. See the
+[design audit](tasks/GIGE-MEL-MSTREAM-003-design.md) for SDK-private selector
+semantics and ownership.
+
 ## Unpacked Mono12 (GIGE-MEL-022)
 
 The current device format may be Mono8 or PFNC **0x01100005 Mono12**, never
