@@ -88,3 +88,34 @@ eBUS native multipart reception, physical throughput, or the target detector's
 raw sample geometry and time association. A detector ICD/capture and matching
 SDK evidence are required before physical integration; no deinterleaving or
 production timestamp mapping is implemented.
+
+## Local qualification
+
+Linux x86-64, kernel 6.12.121, GCC 14.2 and Clang 19.1.7. Hardware test
+options stayed off. SDK libraries were not rebuilt with instrumentation.
+
+| Lane | Result |
+| --- | --- |
+| SDK-free GCC Debug / Release, Clang Debug | 66/66 each, with control-authority tests enabled |
+| SDK-free GCC ASan/UBSan and TSan | 66/66 each |
+| Combined GCC Debug (Aravis, eBUS, GenTL) | 145/146 in the serial suite. Every native adapter and GenTL regression passed, including the existing Aravis loopback and multi-stream suites. `gvcp_single_owner` failed at its `/proc/self/task` count assertion in unchanged code. Standalone reruns both passed and reproduced the failure; ten base runs passed. The combined run is not recorded as clean. |
+| Focused bounds, Aravis and eBUS auxiliary and PR #73 retirement | All four tests passed ten consecutive times in combined Debug and five times each under native ASan/UBSan and TSan. Initial parallel native campaigns collided on UDP 3956 across build trees; serial execution removed the socket-bind failures. |
+| Installed consumers and isolation | SDK-free Release and combined Debug installs: single, multi and mixed capture examples, MEL-only consumer, Stack and Task consumers. Aravis isolation passed; common provider had no optional SDK dependency. |
+| Profile modules | Exact-base matched-C++ module refused with `unsupported profile interface revision`; independently rebuilt module accepted. Profile identity closure, Cognex and module tests passed in the SDK-free suites. |
+| Dependency and source checks | Verified 120 pinned upstream entries, two JSON files, pinned Aravis/GenApi archives, GenTL header, 1,464 external eBUS files, proprietary-content guard and whitespace. |
+| Documentation and traceability | Doxygen 1.14.0 site validated with the existing [GenTL warning](../documentation-warnings.md); 125 declaration dispositions and 66 evidence entries validated with 13 and 5 negative controls, respectively. |
+
+Paced Debug loopback (`aravis_multistream_contract_tests auxiliary-measure`):
+60 plain blocks yielded 60 logical leases in 1,235 ms; 60 multipart blocks
+yielded 120 leases in 1,238 ms. The 60 nonblocking sibling receives totaled
+144,541 ns (about 2.4 µs each). This is a small fixture at 20 ms nominal pacing,
+not saturation or physical throughput evidence. Native image allocation stays
+at four payload-capacity slots per Aravis receiver (64 MiB/frame, 256 MiB/pool,
+384 MiB aggregate including retained allocations). The controlled eBUS copy
+uses four capacity-sized host slots. Up to four component descriptors and
+three pending leases add bounded metadata, not additional payload copies.
+
+[PR #74](https://github.com/zackboll/ams-gra-gige-mel-provider/pull/74) is
+non-draft and requests independent technical review in its description. The
+combined-suite intermittent failure remains visible; no readiness marker or
+approval is recorded. Hosted C++ checks are separate from these local results.
