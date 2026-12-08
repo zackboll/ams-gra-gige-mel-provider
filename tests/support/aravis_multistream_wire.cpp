@@ -94,12 +94,16 @@ void Camera::Socket::bind(std::uint32_t ip, std::uint16_t port) {
         throw std::runtime_error("Cannot bind controlled multi-stream GVCP/GVSP socket");
 }
 
-Camera::Camera(std::array<Image, 2> images) : images_(images), memory_(32768) {
+Camera::Camera(std::array<Image, 2> images, bool multipart) : images_(images), multipart_(multipart), memory_(32768) {
     const auto text = [&](std::size_t address, std::string_view value) {
         std::transform(value.begin(), value.end(), memory_.begin() + static_cast<std::ptrdiff_t>(address),
                        [](char c) { return static_cast<std::byte>(c); });
     };
     auto description = xml();
+    if (multipart_) {
+        for (auto pos = description.find("TwoGvsp"); pos != std::string::npos;
+             pos = description.find("TwoGvsp", pos + 7)) description.replace(pos, 7, "AuxGvsp");
+    }
     text(xml_address, description);
     char url[128];
     std::snprintf(url, sizeof url, "Local:TwoGvsp.xml;%x;%zx", xml_address, description.size());
@@ -109,7 +113,7 @@ Camera::Camera(std::array<Image, 2> images) : images_(images), memory_(32768) {
     set(0x24, loopback);
     set(0x34, 0xff000000);
     text(0x48, "ProjectFixture");
-    text(0x68, "TwoGvsp");
+    text(0x68, multipart_ ? "AuxGvsp" : "TwoGvsp");
     text(0xd8, "MSTREAM003");
     set(0x600, 1);
     set(0x904, 2);
@@ -198,6 +202,10 @@ void Camera::emit(unsigned ch, std::uint16_t frame) {
     const auto mode = traffic_[ch].load();
     const auto mapped_port = static_cast<std::uint16_t>(reg(port(ch)));
     if (!mapped_port || mode == Traffic::paused) return;
+    if (multipart_ && ch == 0) {
+        emit_multipart(frame, mode, reg(destination(ch)), mapped_port);
+        return;
+    }
     const auto ep = endpoint(reg(destination(ch)), mapped_port);
     const auto& g = images_[ch];
     if (g.width > 256 || g.height > 64) return; // oversized plans are negative tests, not traffic
@@ -233,6 +241,61 @@ void Camera::emit(unsigned ch, std::uint16_t frame) {
     put(std::span(trailer), 12, g.height);
     dispatch(2, block, trailer);
     ++emitted_[ch];
+}
+
+void Camera::emit_multipart(std::uint16_t frame, Traffic mode, std::uint32_t address, std::uint16_t port_number) {
+    // Independent encoder: 20-byte extended-ID GVSP header; multipart leader
+    // (12 byte prefix + 48 per part), two type-7 packets, then trailer.
+    const auto ep = endpoint(address, port_number);
+    const auto dispatch = [&](std::span<std::byte> packet, std::uint32_t info, std::uint32_t sequence) {
+        put(packet, 4, 0x80000000u | info);
+        put(packet, 12, static_cast<std::uint32_t>(frame));
+        put(packet, 16, sequence);
+        send(data_[0].fd, ep, packet);
+    };
+    std::array<std::byte, 128> leader{};
+    put(std::span(leader), 22, std::uint16_t{10});
+    put(std::span(leader), 28, static_cast<std::uint32_t>(frame) * 10000);
+    const auto describe = [&](std::size_t i, std::uint32_t bytes, std::uint32_t format, std::uint16_t purpose,
+                              std::uint32_t width, std::uint32_t height, std::uint16_t pad) {
+        auto part = std::span(leader).subspan(32 + i * 48, 48);
+        put(part, 0, std::uint16_t{1});
+        put(part, 4, bytes);
+        put(part, 8, format);
+        part[14] = std::byte{9}; // same Source ID, unrelated to Data Purpose ID
+        put(part, 20, purpose);
+        put(part, 24, width);
+        put(part, 28, height);
+        put(part, 40, pad);
+    };
+    describe(0, 168, float32, primary_purpose, 13, 3, 4);
+    describe(1, 28, mode == Traffic::wrong_format ? 0x01100005u : mono16,
+             mode == Traffic::duplicate_purpose ? primary_purpose : mode == Traffic::wrong_purpose ? 77 : auxiliary_purpose,
+             5, 2, 4);
+    dispatch(leader, 0x01000002, 0);
+    std::array<std::byte, 196> primary{};
+    std::array<std::byte, 56> auxiliary{};
+    const auto fill = [&](std::span<std::byte> packet, unsigned index, std::uint32_t offset, unsigned width,
+                          unsigned height, unsigned word, unsigned stride) {
+        packet[20] = static_cast<std::byte>(index);
+        put(packet, 24, offset);
+        std::fill(packet.begin() + 28, packet.end(), std::byte{0xee});
+        for (unsigned y = 0; y < height; ++y) for (unsigned x = 0; x < width; ++x) {
+            constexpr std::array<std::uint32_t, 10> raw{0, 1, 0xff, 0x100, 0xfff, 0x1000, 0x7fff, 0x8000, 0xfffe, 0xffff};
+            const auto v = index ? raw[y * width + x] : sample(0, frame, y * width + x, float32);
+            for (unsigned i = 0; i < word; ++i)
+                packet[28 + stride * y + word * x + i] = static_cast<std::byte>((v >> (8 * i)) & 0xff);
+        }
+    };
+    fill(primary, 0, 0, 13, 3, 4, 56);
+    fill(auxiliary, 1, 168, 5, 2, 2, 14);
+    dispatch(primary, 0x07000000, 1);
+    if (mode != Traffic::incomplete)
+        dispatch(std::span(auxiliary).first(mode == Traffic::short_payload ? 51 : 56), 0x07000000, 2);
+    std::array<std::byte, 28> trailer{};
+    put(std::span(trailer), 20, std::uint32_t{10});
+    dispatch(trailer, 0x02000000, 3);
+    ++emitted_[0];
 }
 
 void Camera::serve(std::stop_token stop) {

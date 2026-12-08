@@ -1,5 +1,17 @@
 # Experimental image-stream profile, version 0.1
 
+## Bounded auxiliary Image payloads (GIGE-MEL-PAYLOAD-001)
+
+One fixed native transport can deliver multiple admitted scalar images. The
+controlled Aravis multipart sender delivers Float32 products 100 and 200 and
+Mono16 product 300 under one standard Control with two receivers. Products
+100 and 300 share a transport and a native backing payload; positive MEL
+delivery requires the test clock. The controlled eBUS memory path shares one
+bounded host copy slot and does not enable production fixed plans. No detector
+contract or new MEL interface is established. See the
+[design](tasks/GIGE-MEL-PAYLOAD-001-design.md) and
+[validation](tasks/GIGE-MEL-PAYLOAD-001-validation.md).
+
 ## Pleora receiver ownership (GIGE-MEL-MSTREAM-004)
 
 The Pleora selected-acquisition coordinator consumes the same `NativeImagePlan`
@@ -40,8 +52,8 @@ qualification. Uniform multicomponent layouts can be sized but not published.
 products, byte-exact through the same MEL buffers and callbacks. Float32 is not
 self-describing in MEL and is disabled without a per-product agreement. Native
 evidence is limited to Aravis simulated GVSP, Pleora controlled SDK memory, and
-GenTL read-only profile admission. No production timestamps or auxiliary
-payload decoding are established.
+GenTL read-only profile admission. No production timestamps or physical detector
+auxiliary format are established.
 
 ## Virtual stare tasking foundation (GIGE-MEL-045)
 

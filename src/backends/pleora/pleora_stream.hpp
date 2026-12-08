@@ -3,6 +3,7 @@
 // Private native boundary, also used by tests with real, locally allocated
 // PvBuffers. Test sources are not a GigE transport or a camera simulator.
 #include "pleora_backend.hpp"
+#include "profiles/frame_policy.hpp"
 #include <PvBuffer.h>
 #include <PvResult.h>
 #include <array>
@@ -41,6 +42,10 @@ public:
 struct NativeBuffer {
     PvBuffer* buffer{nullptr};
     PvResult operation;
+    // Only an explicitly composed controlled memory source supplies this.
+    // Neither the SDK writer's GetSize nor GetAcquiredSize is wire evidence.
+    std::span<const std::byte> controlled_storage{};
+    std::size_t controlled_received{};
 };
 class NativeSource {
 public:
@@ -60,6 +65,9 @@ public:
 // copied host bytes, not the pipeline or requeued native buffers. The one-argument
 // overload uses default monochrome frame admission for controlled test sources.
 std::unique_ptr<IFrameStream> make_stream(std::shared_ptr<NativeSource> source);
+// Standalone controlled SDK-memory exercise, not a device admission path.
+std::unique_ptr<IFrameStream> make_controlled_multipart_stream(std::shared_ptr<NativeSource>,
+    profiles::NativeImageTransport, std::uint64_t stream_generation, std::uint64_t configuration_generation);
 std::unique_ptr<IFrameStream> make_stream(std::shared_ptr<NativeSource>,
     std::shared_ptr<const profiles::ICameraProfileState>, std::shared_ptr<HostPool> = {},
     std::optional<RunConfiguration> prepared = {}, std::uint64_t configuration_generation = 0);

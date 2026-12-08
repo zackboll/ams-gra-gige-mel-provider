@@ -5,6 +5,10 @@ operation-by-operation status and evidence. This roadmap keeps milestone history
 and sequencing; see [current status](status.md) for audited backend boundaries
 and [Qualification Evidence](qualification-evidence.md) for original runs.
 
+GIGE-MEL-PAYLOAD-001 qualifies [bounded component delivery](tasks/GIGE-MEL-PAYLOAD-001-validation.md)
+from controlled multipart input, without adding MEL declarations, receivers for
+auxiliary channels, or a physical detector profile.
+
 GIGE-MEL-MSTREAM-003 adds an opt-in native Aravis path with one camera-wide
 acquisition owner and independent transport receivers. A controlled network
 fixture covers native batch reception and live join through the existing MEL

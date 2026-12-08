@@ -452,6 +452,232 @@ void mel_delivery(bool virtual_time) {
     CHECK((commands(camera) == std::vector<unsigned>{1, 0})); idle(camera);
     history(virtual_time ? "standard sequential MEL enable and Standby" : "production invalid-time rejection", camera);
 }
+
+constexpr std::string_view auxiliary_device_id = "ProjectFixture-AuxGvsp-MSTREAM003";
+auto auxiliary_backend(ar::TestHooks hooks = {}) {
+    return ar::make_backend_for_interface({"GigEVision", []() -> ArvInterface* { return arv_gv_interface_get_instance(); }},
+        std::move(hooks), std::make_shared<native_image_test_profile::Profile>(native_image_test_profile::auxiliary_plan(), "AuxGvsp"));
+}
+
+void auxiliary_bytes(std::span<const std::byte> bytes, bool aux, std::uint32_t id, std::size_t stride) {
+    constexpr std::array<std::uint32_t, 10> raw{0, 1, 0xff, 0x100, 0xfff, 0x1000, 0x7fff, 0x8000, 0xfffe, 0xffff};
+    const unsigned width = aux ? 5 : 13, height = aux ? 2 : 3, word = aux ? 2 : 4;
+    CHECK(bytes.size() == (height - 1) * stride + width * word);
+    for (unsigned y = 0; y < height; ++y) for (unsigned x = 0; x < width; ++x) {
+        const auto sample = aux ? raw[y * width + x] : wire::sample(0, id, y * width + x, wire::float32);
+        for (unsigned i = 0; i < word; ++i)
+            CHECK(bytes[y * stride + x * word + i] == static_cast<std::byte>((sample >> (8 * i)) & 0xff));
+    }
+}
+
+void auxiliary_ownership() {
+    wire::Camera camera(wire::auxiliary_images, true);
+    std::atomic<unsigned> allocated{}, destroyed{};
+    ar::TestHooks hooks;
+    hooks.after_buffer_allocated = [&](ArvBuffer* buffer) {
+        ++allocated;
+        g_object_weak_ref(G_OBJECT(buffer), [](gpointer p, GObject*) { ++*static_cast<std::atomic<unsigned>*>(p); }, &destroyed);
+    };
+    const auto source = auxiliary_backend(hooks);
+    auto dev = take(source->open(auxiliary_device_id));
+    const auto topology = take(dev->stream_topology());
+    CHECK(topology.products.size() == 3 && topology.streams.size() == 2);
+    auto streams = take(dev->start_acquisition(both, 19));
+    auto& a = *streams[0]; auto& z = *streams[1];
+    for (unsigned i = 0; i < 6; ++i) {
+        auto primary = take(a.receive(1s));
+        auto aux = take(a.receive(0ms));
+        const auto& d = primary.descriptor(); const auto& e = aux.descriptor();
+        CHECK(d.product.value == 100 && e.product.value == 300 && d.source == e.source && d.source == both[0]);
+        CHECK(d.stream_generation == e.stream_generation && d.native_frame_id == e.native_frame_id);
+        CHECK(d.configuration_generation == 19 && e.configuration_generation == 19);
+        CHECK(!d.timestamp.valid && !e.timestamp.valid);
+        CHECK(d.row_stride_bytes == 56 && e.row_stride_bytes == 14);
+        CHECK(aux.bytes().data() == primary.bytes().data() + 168);
+        if (i % 2 == 0) primary = b::FrameLease({}, {}, {});
+        else aux = b::FrameLease({}, {}, {});
+        const auto& survivor = i % 2 == 0 ? aux : primary;
+        auxiliary_bytes(survivor.bytes(), i % 2 == 0, static_cast<std::uint32_t>(survivor.descriptor().native_frame_id),
+                        survivor.descriptor().row_stride_bytes);
+    }
+    auto pending = take(a.receive(1s));
+    a.request_stop();
+    expect(a.receive(0ms), b::ErrorCode::stopped, "stopped");
+    a.stop();
+    CHECK(destroyed == 3 && allocated == 8);
+    frame(take(z.receive(1s)), 1, wire::auxiliary_images[1], 19);
+    auto restart = take(dev->start_acquisition(first, 20));
+    auto primary = take(restart[0]->receive(1s));
+    auto aux = take(restart[0]->receive(0ms));
+    CHECK(primary.descriptor().stream_generation != pending.descriptor().stream_generation);
+    CHECK(primary.descriptor().configuration_generation == 20 && primary.bytes().data() != pending.bytes().data());
+    // Leave a sibling undispatched on this generation and race close with the
+    // single receive owner. An already committed receive may win the race.
+    { auto unused = take(restart[0]->receive(1s)); }
+    auto receiving = std::async(std::launch::async, [&] { return restart[0]->receive(1s); });
+    check(dev->close());
+    { auto result = receiving.get(); if (!result) CHECK(result.error().code == b::ErrorCode::disconnected); }
+    expect(restart[0]->receive(0ms), b::ErrorCode::disconnected, "closed");
+    streams.clear(); restart.clear(); dev.reset();
+    CHECK(allocated == 12 && destroyed == 10);
+    auxiliary_bytes(primary.bytes(), false, static_cast<std::uint32_t>(primary.descriptor().native_frame_id), 56);
+    auxiliary_bytes(aux.bytes(), true, static_cast<std::uint32_t>(aux.descriptor().native_frame_id), 14);
+    primary = b::FrameLease({}, {}, {});
+    CHECK(destroyed == 10);
+    aux = b::FrameLease({}, {}, {});
+    CHECK(destroyed == 11);
+    pending = b::FrameLease({}, {}, {});
+    CHECK(destroyed == 12);
+    idle(camera);
+}
+
+void auxiliary_negatives() {
+    wire::Camera camera(wire::auxiliary_images, true);
+    auto dev = take(auxiliary_backend()->open(auxiliary_device_id));
+    for (const auto mode : {wire::Camera::Traffic::wrong_format, wire::Camera::Traffic::wrong_purpose,
+                            wire::Camera::Traffic::duplicate_purpose, wire::Camera::Traffic::short_payload,
+                            wire::Camera::Traffic::incomplete}) {
+        camera.traffic(0, mode);
+        auto streams = take(dev->start_acquisition(first, 3));
+        expect(streams[0]->receive(120ms), b::ErrorCode::timeout, "deadline");
+        CHECK(!streams[0]->statistics().delivered_frames);
+    }
+    check(dev->close());
+}
+
+struct AuxiliaryListener final : ir::ImageListener {
+    AuxiliaryListener(unsigned p, std::shared_ptr<vc::Ledger> ledger) : product(p), evidence(std::move(ledger)) {}
+    void onImage(const ir::Channel&, const ir::FrameHeader& h, std::shared_ptr<ir::Buffer> buffer) override {
+        try {
+            const bool aux = product == 300;
+            CHECK(buffer->getImageAddress() == destination && h.getNumBands() == 1 && h.getFormat() == ir::PixelFormat::Mono);
+            CHECK(h.getWidth() == (aux ? 5 : 13) && h.getHeight() == (aux ? 2 : 3));
+            CHECK(h.getBitsPerPixel() == (aux ? 16u : 32u) && h.getIntegrationTime() == 1ms && h.getSystemTime() > 0ns);
+            const auto source = evidence->by_frame_id(h.getFrameID());
+            CHECK(source && source->retired && source->substituted && !source->original.timestamp.valid);
+            CHECK(source->original.product.value == product && source->original.source == both[product == 200 ? 1 : 0]);
+            CHECK(h.getSystemTime() == source->delivered.timestamp.value);
+            const auto bytes = std::span(static_cast<const std::byte*>(buffer->getImageAddress()), aux ? 20u : 156u);
+            if (product == 200) check_bytes(bytes, 1, h.getFrameID(), wire::auxiliary_images[1]);
+            else auxiliary_bytes(bytes, aux, h.getFrameID(), aux ? 10u : 52u);
+        } catch (...) { correct = false; }
+        // Bounded gate so test failures cannot strand the worker in teardown.
+        if (slow.exchange(false)) {
+            blocked = true;
+            const auto deadline = std::chrono::steady_clock::now() + 2s;
+            while (!resume && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(1ms);
+        }
+        if (!hold.exchange(false) && buffer->release() != ir::Return::Success) correct = false;
+        ++seen;
+    }
+    const unsigned product;
+    const std::shared_ptr<vc::Ledger> evidence;
+    const void* destination{};
+    std::atomic<unsigned> seen{};
+    std::atomic<bool> correct{true}, hold{}, slow{}, blocked{}, resume{};
+};
+
+void auxiliary_mel() {
+    wire::Camera camera(wire::auxiliary_images, true);
+    auto ledger = std::make_shared<vc::Ledger>();
+    auto decorated = std::make_shared<vc::Backend>(auxiliary_backend(), std::make_shared<vc::Clock>(), ledger);
+    const gige_mel::ProviderSettings settings{.instance = "auxiliary", .device_id = std::string(auxiliary_device_id),
+        .timestamp_domain = b::ClockDomain::device};
+    std::array<std::array<std::byte, 156>, 3> memory{};
+    auto manager = gige_mel::make_api_manager(settings, decorated, {{{100}, b::float32}, {{200}, b::float32}});
+    auto control = ir::getControl(settings.instance, manager);
+    CHECK(control && control->init("") == ir::Return::Success);
+    std::array<std::shared_ptr<ir::ImageChannel>, 3> channels;
+    std::array<std::shared_ptr<ir::Buffer>, 3> buffers;
+    std::array listeners{std::make_shared<AuxiliaryListener>(100, ledger), std::make_shared<AuxiliaryListener>(200, ledger),
+                         std::make_shared<AuxiliaryListener>(300, ledger)};
+    std::set<std::array<std::uint8_t, 16>> ids;
+    for (const auto& cap : control->getCapabilities()) {
+        if (cap.getChannelTypes() != std::vector{ir::ChannelType::IRSTImage}) continue;
+        const auto label = cap.getChanID().getDescriptiveLabel();
+        CHECK(label == "auxiliary/image/100" || label == "auxiliary/image/200" || label == "auxiliary/image/300");
+        CHECK(ids.insert(cap.getChanID().getUUID()).second);
+        const auto i = label.ends_with("100") ? 0u : label.ends_with("200") ? 1u : 2u;
+        std::array<std::uint8_t, 16> expected{0x49};
+        expected[14] = static_cast<std::uint8_t>(listeners[i]->product >> 8);
+        expected[15] = static_cast<std::uint8_t>(listeners[i]->product & 0xff);
+        CHECK(cap.getChanID().getUUID() == expected);
+        CHECK(!channels[i] && cap.getBitDepth() == (i == 2 ? 16 : 32) && cap.getRowPitch() == (i == 2 ? 10 : 52));
+        CHECK(cap.getBufferSize() == (i == 2 ? 20 : 156) && cap.getFormat() == ir::PixelFormat::Mono);
+        ir::Config cfg;
+        cfg.setChanID(cap.getChanID()); cfg.setChannelType(ir::ChannelType::IRSTImage); cfg.setImgLstnr(listeners[i]);
+        listeners[i]->destination = memory[i].data();
+        channels[i] = std::dynamic_pointer_cast<ir::ImageChannel>(control->attachChannel(cfg));
+        buffers[i] = ir::getBuffer(settings.instance, manager);
+        CHECK(buffers[i] && buffers[i]->init(memory[i].data(), cap.getBufferSize(), 0) == ir::Return::Success);
+        CHECK(channels[i] && channels[i]->registerBuffer(buffers[i]) == ir::Return::Success);
+    }
+    CHECK(ids.size() == 3);
+    for (const auto& c : channels) CHECK(c->enable() == ir::Return::Success);
+    auto& a = *listeners[0]; auto& z = *listeners[1]; auto& aux = *listeners[2];
+    eventually([&] { return a.seen >= 2 && z.seen >= 2 && aux.seen >= 2; });
+    CHECK(camera.reg(wire::port(0)) && camera.reg(wire::port(1)) && commands(camera) == std::vector<unsigned>{1});
+    a.slow = true;
+    eventually([&] { return a.blocked.load(); });
+    const auto sibling = aux.seen.load(), peer = z.seen.load();
+    eventually([&] { return z.seen >= peer + 2; });
+    CHECK(aux.seen == sibling);
+    a.resume = true;
+    eventually([&] { return aux.seen > sibling; });
+    for (const auto i : {0u, 2u}) {
+        auto& held = *listeners[i]; auto& other = *listeners[2 - i];
+        const auto original = held.seen.load();
+        held.hold = true;
+        eventually([&] { return !held.hold && held.seen > original; });
+        const auto bytes = memory[i];
+        const auto other_before = other.seen.load();
+        const auto drops = gige_mel::provider_statistics(manager).dropped_no_buffer;
+        eventually([&] { return other.seen > other_before && gige_mel::provider_statistics(manager).dropped_no_buffer > drops; });
+        CHECK(memory[i] == bytes && buffers[i]->release() == ir::Return::Success);
+    }
+    CHECK(channels[2]->disable() == ir::Return::Success);
+    const auto ac = a.seen.load(), uc = aux.seen.load();
+    eventually([&] { return a.seen > ac; });
+    CHECK(aux.seen == uc && camera.reg(wire::port(0)));
+    CHECK(channels[2]->enable() == ir::Return::Success && channels[0]->disable() == ir::Return::Success);
+    const auto next = aux.seen.load();
+    eventually([&] { return aux.seen > next; });
+    CHECK(camera.reg(wire::port(0)) && channels[2]->disable() == ir::Return::Success);
+    CHECK(!camera.reg(wire::port(0)) && camera.reg(wire::port(1)));
+    const auto zc = z.seen.load();
+    eventually([&] { return z.seen > zc; });
+    CHECK(channels[1]->disable() == ir::Return::Success && a.correct && z.correct && aux.correct);
+    CHECK((commands(camera) == std::vector<unsigned>{1, 0})); idle(camera);
+    CHECK(ledger->outstanding() == 0);
+}
+
+void auxiliary_paced_measurement() {
+    using Clock = std::chrono::steady_clock;
+    for (const bool multipart : {false, true}) {
+        wire::Camera camera(multipart ? wire::auxiliary_images : mixed, multipart);
+        auto source = multipart ? auxiliary_backend() : backend();
+        auto dev = take(source->open(multipart ? auxiliary_device_id : device_id));
+        auto streams = take(dev->start_acquisition(first, 11));
+        auto& input = *streams.front();
+        constexpr unsigned frames = 60;
+        std::chrono::nanoseconds pending_time{};
+        const auto begin = Clock::now();
+        for (unsigned i = 0; i < frames; ++i) {
+            auto primary = take(input.receive(1s));
+            if (multipart) {
+                const auto start = Clock::now();
+                auto aux = take(input.receive(0ms));
+                pending_time += Clock::now() - start;
+                CHECK(primary.descriptor().native_frame_id == aux.descriptor().native_frame_id);
+            }
+        }
+        std::cout << (multipart ? "multipart" : "plain") << ": " << frames << " paced blocks, "
+                  << input.statistics().delivered_frames << " logical leases in "
+                  << std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - begin).count()
+                  << " ms; sibling receive total " << pending_time.count() << " ns\n";
+        check(dev->close());
+    }
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -459,6 +685,9 @@ int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "concurrency") concurrency(true);
         else if (argc == 2 && std::string_view(argv[1]) == "mel") mel_delivery(true);
+        else if (argc == 2 && std::string_view(argv[1]) == "auxiliary") {
+            auxiliary_ownership(); auxiliary_negatives(); auxiliary_mel();
+        } else if (argc == 2 && std::string_view(argv[1]) == "auxiliary-measure") auxiliary_paced_measurement();
         else {
             batch(); rollback(); fenced(); admission_and_budget(); uncertainty_and_batch_only();
             concurrency(false); mel_delivery(true); mel_delivery(false);

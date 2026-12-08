@@ -118,6 +118,8 @@ if(BUILD_TESTING)
   target_link_libraries(aravis_multistream_contract_tests PRIVATE gige_mel_provider gige_mel_aravis_test_support
     gige_mel_build_options Threads::Threads)
   add_test(NAME aravis_multistream_contract COMMAND aravis_multistream_contract_tests)
+  add_test(NAME aravis_auxiliary_payload COMMAND aravis_multistream_contract_tests auxiliary)
+  set_tests_properties(aravis_auxiliary_payload PROPERTIES TIMEOUT 45 RESOURCE_LOCK gige_gvcp_loopback_3956)
   set_tests_properties(aravis_multistream_contract PROPERTIES TIMEOUT 90 RESOURCE_LOCK gige_gvcp_loopback_3956)
 
   # GIGE-MEL-018: OPT-IN physical-camera MEL test. Default OFF; hosted CI

@@ -87,6 +87,11 @@ inline constexpr std::uint32_t pfnc_mono16 = 0x01100007u;
 /// EMVA Pixel Format Names and Values (2026-05-13); PFNC 2.5 binary floating point.
 inline constexpr std::uint32_t pfnc_mono32f = 0x0120012fu;
 
+inline constexpr std::uint32_t native_pfnc(PixelRepresentation p) noexcept {
+    return p == mono8 ? pfnc_mono8 : p == mono12 ? pfnc_mono12 :
+           p == mono16 ? pfnc_mono16 : p == float32 ? pfnc_mono32f : 0u;
+}
+
 /// Only these unpacked PFNC formats are implemented. Word order is independent evidence.
 inline constexpr PixelRepresentation unpacked_pfnc(NativeFormatIdentity id, ByteOrder word_order) noexcept {
     if (!id.vendor_namespace.empty()) return {};
@@ -96,6 +101,78 @@ inline constexpr PixelRepresentation unpacked_pfnc(NativeFormatIdentity id, Byte
     if (p.sample.encoding != SampleEncoding::unknown) p.sample.byte_order = word_order;
     return p;
 }
+
+inline constexpr std::size_t max_native_image_components = 4;
+
+/// The plain image field is singleton by contract. For the qualified GVSP
+/// multipart layout, it is the Data Purpose ID scoped to the receiver, not
+/// the packet part index or Source ID. Zero is reserved for the plain field.
+enum class ComponentIdentityKind { plain_image, data_purpose };
+struct NativeComponentIdentity {
+    ComponentIdentityKind kind{ComponentIdentityKind::plain_image};
+    std::uint32_t value{};
+    bool operator==(const NativeComponentIdentity&) const = default;
+};
+
+struct NativeImageComponent {
+    ImageProductDescriptor image;
+    NativeComponentIdentity identity{};
+    /// Exact native part extent at this offset (can include final X padding).
+    /// Required for this fixed multipart policy. All bytes outside these
+    /// regions are reserved and never exposed through any image lease.
+    std::size_t offset{}, length{};
+};
+
+/// One fixed receiver declaration. Every declared component is required.
+struct NativeImageTransport {
+    std::uint32_t channel;
+    StreamId source;
+    std::vector<NativeImageComponent> components;
+    std::int64_t payload_bytes; ///< Allocated capacity, not received extent.
+    NativePayload category{NativePayload::image};
+    std::size_t received_bytes{}; ///< Exact received extent for multipart.
+};
+
+/// Validate a declaration before native selection; also run topology validation
+/// on all projected products to catch cross-transport duplicate product IDs.
+Status validate_native_transport(const NativeImageTransport&);
+
+/// Borrowed candidate facts, not leases. The adapter must prove pointer
+/// provenance and obtain lengths/offsets from native or recorded evidence.
+struct NativeComponentFacts {
+    NativeComponentIdentity identity;
+    bool image_2d{};
+    std::size_t offset{}, length{}, stride{};
+    NativeFormatIdentity format;
+    ByteOrder word_order{ByteOrder::unspecified};
+    std::int64_t width{}, height{}, x{}, y{};
+    FrameTimestamp integration_start; ///< Qualified per component, otherwise invalid.
+};
+
+struct NativePayloadFacts {
+    NativePayload category{NativePayload::other};
+    NativeStatus status{NativeStatus::other};
+    bool has_chunks{};
+    std::size_t capacity{}, received{};
+    StreamId source;
+    std::uint64_t frame_id{}, stream_generation{}, configuration_generation{};
+    std::optional<std::uint64_t> sdk_timestamp, sdk_system_timestamp; ///< Observations, not integration start.
+    std::span<const NativeComponentFacts> components;
+};
+
+struct ImageSlice {
+    FrameDescriptor descriptor;
+    std::size_t offset{}, length{};
+};
+struct ValidatedImages {
+    std::array<ImageSlice, max_native_image_components> slices{};
+    std::size_t count{};
+};
+
+/// All-or-nothing validation against a frozen, validated multipart transport.
+/// Output order is declaration order. Does not access pixels or create leases.
+Result<ValidatedImages> validate_native_payload(const NativeImageTransport&, const NativePayloadFacts&,
+                                                std::uint64_t stream_generation, std::uint64_t configuration_generation);
 
 /// Validate the unused high nibble only for qualified unpacked Mono12 words.
 /// Call only after validating the source stride and readable span.

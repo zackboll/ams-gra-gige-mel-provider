@@ -324,9 +324,13 @@ receivers without unregistering buffers. Fixed products reject device-wide image
 configuration and do not duplicate device-wide navigation, bad pixels or LOS.
 See the [provider design](tasks/GIGE-MEL-MSTREAM-002-design.md) for identity,
 lock ordering and recovery, and the [backend design](tasks/GIGE-MEL-MSTREAM-001-design.md)
-for native sequencing limits. Future auxiliary payloads must first be interpreted
-and admitted by the profile/backend, then delivered as identified leases; no
-multipart decoding, deinterleaving or new representations are implemented here.
+for native sequencing limits. The [bounded multipart path](tasks/GIGE-MEL-PAYLOAD-001-design.md)
+validates all required components before delivery. Siblings are identified by
+native purpose, not representation or array position, and can share a single
+retained SDK allocation. At most three pending components of one payload are
+drained by the same receive owner. Logical lease retirement before callback
+does not guarantee full SDK buffer retirement; the registered MEL destination
+is separate. There is no provider payload decoder, deinterleaving or conversion.
 
 ### SDK adapter and camera profile
 

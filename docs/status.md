@@ -23,6 +23,12 @@ unsupported stubs are not equivalent to functional, advertised capabilities.
 
 ## Backend and camera-profile matrix
 
+The [bounded auxiliary fixture](tasks/GIGE-MEL-PAYLOAD-001-validation.md) adds
+controlled Aravis multipart wire evidence and eBUS attached-memory evidence.
+Three logical images can share two Aravis receivers under one MEL Control with
+the test clock. Physical payload interpretation, integration time and eBUS
+multipart wire admission remain unqualified.
+
 | Backend / profile | Implemented path and availability | Evidence and important limits |
 | --- | --- | --- |
 | Synthetic / default | SDK-free default; exported `getAPI_Manager("synthetic")`; deterministic Mono8. Explicit SDK-free fixtures also support Mono12, Mono16 and agreed Float32 with registered-host-buffer MEL delivery. | [SDK-free provider evidence](qualification-evidence.md#sdk-free-provider-and-profiles). Virtual integration-start clock and virtual optics only; no hardware/UTC claim. |

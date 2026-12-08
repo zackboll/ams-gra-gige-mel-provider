@@ -12,7 +12,7 @@ namespace gige_mel::backend::profiles::module {
 /// Version of the discovery descriptor contract.
 inline constexpr std::uint32_t api_version = 1;
 /// Revision of the C++ profile and feature-service interface.
-inline constexpr std::uint32_t interface_version = 2;
+inline constexpr std::uint32_t interface_version = 3;
 inline constexpr std::uint32_t aravis = 1;
 inline constexpr std::uint32_t pleora = 2;
 inline constexpr char entry_point[] = "gige_mel_camera_profile_module_v1";
