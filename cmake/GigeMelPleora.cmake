@@ -97,7 +97,9 @@ if(BUILD_TESTING)
     target_link_libraries(pleora_multistream_contract PRIVATE gige_mel_aravis PkgConfig::GIGE_MEL_ARAVIS)
   endif()
   add_test(NAME pleora_multistream_contract COMMAND pleora_multistream_contract)
-  set_tests_properties(pleora_multistream_contract PROPERTIES TIMEOUT 60 RESOURCE_LOCK gige_gvcp_loopback_3956
+  add_test(NAME pleora_retirement_contract COMMAND pleora_multistream_contract exceptions)
+  set_tests_properties(pleora_multistream_contract PROPERTIES RESOURCE_LOCK gige_gvcp_loopback_3956)
+  set_tests_properties(pleora_multistream_contract pleora_retirement_contract PROPERTIES TIMEOUT 60
     ENVIRONMENT "LD_LIBRARY_PATH=${pleora_runtime};GENICAM_ROOT_V3_4=${pleora_root}/lib/genicam;GENICAM_CACHE_V3_4=${CMAKE_CURRENT_BINARY_DIR}/genicam-cache")
   add_executable(pleora_register_tests tests/pleora_register_tests.cpp)
   target_include_directories(pleora_register_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")

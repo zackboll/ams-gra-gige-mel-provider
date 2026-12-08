@@ -1,4 +1,5 @@
 #include "pleora_device.hpp"
+#include "pleora_cleanup.hpp"
 
 #include <algorithm>
 #include <new>
@@ -8,12 +9,6 @@ namespace {
 constexpr std::size_t max_transports = 8;
 constexpr auto lock_feature = "TLParamsLocked";
 
-void append(Status& primary, Status secondary) {
-    if (secondary) return;
-    if (primary) primary = secondary.error();
-    else primary = Error{primary.error().code, primary.error().message + "; cleanup: " + secondary.error().message};
-}
-
 struct Run {
     std::mutex mutex;
     std::atomic<bool> retired{true}; // unpublished until the transaction commits
@@ -21,13 +16,15 @@ struct Run {
     std::unique_ptr<NativeReceiver> native;
     RunConfiguration config;
     std::uint32_t channel{};
-    std::optional<Destination> original;
+    struct DestinationWrite { Destination saved, intended; };
+    std::optional<DestinationWrite> destination_write;
     std::size_t native_bytes{};
 };
 
 struct State {
     std::mutex mutex;
-    std::atomic<bool> closed{false};
+    enum class Lifecycle { open, closing, closed, close_unresolved };
+    std::atomic<Lifecycle> lifecycle{Lifecycle::open};
     std::atomic<bool> link_lost{false};
     std::shared_ptr<void> reservation; // released after native close/destruction
     const std::unique_ptr<NativeDevice> native; // stable for receive-side lost()
@@ -40,15 +37,17 @@ struct State {
     std::vector<std::shared_ptr<Run>> active;
     std::shared_ptr<std::atomic<std::size_t>> host_bytes = std::make_shared<std::atomic<std::size_t>>(0);
     std::uint64_t generation{};
-    enum class Acquisition { idle, owned, uncertain } command{Acquisition::idle};
+    enum class Acquisition { not_started, start_uncertain, owned, stop_uncertain, stopped };
+    Acquisition command{Acquisition::not_started};
     bool enable_attempted{false};
-    Status cleanup_fault;
+    Cleanup cleanup_fault;
 
     State(std::unique_ptr<NativeDevice> n, std::shared_ptr<const profiles::ICameraProfile> p, std::shared_ptr<void> r)
         : reservation(std::move(r)), native(std::move(n)), owner(std::move(p)) { active.reserve(max_transports); }
     ~State() { try { (void)close(); } catch (...) {} }
 
     bool lost() const noexcept { return link_lost.load() || native->lost(); }
+    bool admitting() const noexcept { return lifecycle.load() == Lifecycle::open; }
     Status link_status() {
         if (lost() || !native->connected()) {
             link_lost.store(true);
@@ -56,52 +55,59 @@ struct State {
         }
         return {};
     }
+    template<class T> Result<T> observe(Result<T> s) noexcept {
+        if (!s && s.error().code == ErrorCode::disconnected) link_lost.store(true);
+        return s;
+    }
     Status ready() {
-        if (closed.load()) return Error{ErrorCode::stopped, "eBUS device logically closed"};
+        if (!admitting()) return Error{ErrorCode::stopped, "eBUS device logically closed"};
         if (auto s = link_status(); !s) return s;
-        if (!cleanup_fault || command == Acquisition::uncertain)
-            return Error{ErrorCode::invalid_state, "eBUS native setup or acquisition state uncertain; close explicitly" +
-                (cleanup_fault ? std::string{} : ": " + cleanup_fault.error().message)};
+        if (cleanup_fault.failed() || command == Acquisition::start_uncertain || command == Acquisition::stop_uncertain) {
+            Cleanup error;
+            error.add(ErrorCode::invalid_state, "eBUS native setup or acquisition state uncertain; close explicitly");
+            error.add(cleanup_fault);
+            return error.status();
+        }
         return {};
     }
 
     template<class Operation> Status with_channel(std::uint32_t channel, Operation operation) {
-        if (auto s = link_status(); !s) return s;
-        auto saved = native->selector();
-        if (!saved) return saved.error();
+        std::optional<std::int64_t> saved;
+        bool select_attempted = false;
         const auto select = [&](std::int64_t value) -> Status {
             if (auto s = link_status(); !s) return s;
-            if (auto s = native->select(value); !s) return s;
-            auto got = native->selector();
-            if (!got) return got.error();
+            if (auto s = observe(native->select(value)); !s) return s;
+            if (auto s = link_status(); !s) return s;
+            auto got = observe(native->selector());
+            if (!got) return copy_error(got.error());
             if (got.value() != value) return Error{ErrorCode::io_error, "eBUS selector readback mismatch"};
             return {};
         };
-        const auto restore = [&]() -> Status {
+        Cleanup status;
+        status.attempt("eBUS selected operation", [&]() -> Status {
             if (auto s = link_status(); !s) return s;
-            auto value = native->selector();
-            if (value && value.value() == saved.value()) return {};
-            return select(saved.value());
-        };
-        const auto checked_restore = [&]() -> Status {
-            auto s = restore();
-            if (!s) {
-                s = Error{s.error().code, "eBUS selector restoration failed: " + s.error().message};
-                append(cleanup_fault, s);
+            auto value = observe(native->selector());
+            if (!value) return copy_error(value.error());
+            saved = value.value();
+            if (*saved != channel) {
+                select_attempted = true;
+                if (auto s = select(channel); !s) return s;
             }
-            return s;
-        };
-        Status status;
-        try {
-            if (saved.value() != channel) status = select(channel);
-            if (status) status = link_status();
-            if (status) status = operation();
-        } catch (...) {
-            (void)checked_restore();
-            throw;
+            if (auto s = link_status(); !s) return s;
+            return operation();
+        });
+        if (select_attempted) {
+            Cleanup restore;
+            restore.attempt("eBUS selector restoration failed", [&]() -> Status {
+                if (auto s = link_status(); !s) return s;
+                auto value = observe(native->selector());
+                if (!value) return copy_error(value.error());
+                return value.value() == *saved ? Status{} : select(*saved);
+            });
+            cleanup_fault.add(restore);
+            status.add(restore);
         }
-        append(status, checked_restore());
-        return status;
+        return status.status();
     }
 
     Status verify(const profiles::NativeImageTransport& entry) {
@@ -163,8 +169,8 @@ struct State {
     Status require_lock(std::int64_t value) {
         if (!plan) return {};
         if (auto s = link_status(); !s) return s;
-        auto actual = native->features().read_integer(lock_feature);
-        if (!actual) return actual.error();
+        auto actual = observe(native->features().read_integer(lock_feature));
+        if (!actual) return copy_error(actual.error());
         if (actual.value() != value)
             return Error{ErrorCode::invalid_state, "eBUS TLParamsLocked readback differs from expected " + std::to_string(value)};
         return {};
@@ -172,80 +178,87 @@ struct State {
 
     Status program(Run& run, Destination destination) {
         if (auto s = link_status(); !s) return s;
-        auto written = native->destination(run.channel, destination);
-        if (!plan) return written;
-        if (auto s = link_status(); !s) {
-            append(written, s);
-            return written;
-        }
-        auto got = native->destination(run.channel);
-        if (!got) append(written, got.error());
-        else if (got.value() != destination)
-            append(written, Error{ErrorCode::io_error, "eBUS native destination readback mismatch on channel " + std::to_string(run.channel)});
-        return written;
+        if (auto s = observe(native->destination(run.channel, destination)); !s) return s;
+        if (!plan) return {};
+        if (auto s = link_status(); !s) return s;
+        auto got = observe(native->destination(run.channel));
+        if (!got) return copy_error(got.error());
+        if (got.value() != destination)
+            return Error{ErrorCode::io_error, "eBUS native destination readback mismatch on channel " + std::to_string(run.channel)};
+        return {};
     }
 
     Status stage(Run& run) {
         if (auto s = link_status(); !s) return s;
+        std::optional<Destination> saved;
         if (plan) {
-            auto destination = native->destination(run.channel);
-            if (!destination) return destination.error();
+            auto destination = observe(native->destination(run.channel));
+            if (!destination) return copy_error(destination.error());
             if (destination.value().port)
                 return Error{ErrorCode::busy, "eBUS native destination is already owned on channel " + std::to_string(run.channel)};
-            run.original = destination.value(); // record before uncertain stream Open or destination programming
+            saved = destination.value();
         }
         run.native = native->receiver();
         auto endpoint = run.native->open(run.channel, plan.has_value());
         if (!endpoint) return endpoint.error();
+        if (saved) run.destination_write = Run::DestinationWrite{*saved, endpoint.value()};
         if (auto s = program(run, endpoint.value()); !s) return s;
         return run.native->prepare(run.config.payload_bytes, plan.has_value());
     }
 
     // D held; no code under R acquires D. No native operation on a destroyed
     // pipeline, even when close races retrieval and the host copy.
-    Status retire(std::span<const std::shared_ptr<Run>> runs, bool final, bool drop_host) {
-        Status status;
+    Cleanup retire(std::span<const std::shared_ptr<Run>> runs, bool final, bool drop_host) noexcept {
+        Cleanup status;
         for (const auto& run : runs) run->retired.store(true);
-        if (final && command != Acquisition::idle) {
-            command = Acquisition::uncertain;
-            auto stopped = link_status();
-            if (stopped) stopped = native->acquisition(false);
-            if (stopped) command = Acquisition::idle;
-            else append(status, Error{stopped.error().code, "eBUS AcquisitionStop uncertain: " + stopped.error().message});
+        if (final && (command == Acquisition::owned || command == Acquisition::start_uncertain)) {
+            status.attempt("eBUS AcquisitionStop unresolved", [&]() -> Status {
+                if (auto s = link_status(); !s) return s;
+                command = Acquisition::stop_uncertain; // before invoking the SDK, including compensation
+                if (auto s = observe(native->acquisition(false)); !s) return s;
+                command = Acquisition::stopped;
+                return {};
+            });
         }
         for (auto it = runs.rbegin(); it != runs.rend(); ++it) {
             auto& run = **it;
             std::lock_guard receiver_lock(run.mutex);
             if (run.native) {
-                append(status, run.native->retire());
+                status.attempt("eBUS receiver retirement", [&] { return run.native->retire(); });
                 run.native.reset();
             }
-            if (drop_host) run.host->retire();
         }
-        if (final && enable_attempted && command == Acquisition::idle) {
-            auto disabled = link_status();
-            if (disabled) disabled = native->streaming(false);
-            if (disabled) disabled = require_lock(0);
-            append(status, disabled);
-            enable_attempted = false; // do not issue a duplicate after an uncertain result
+        bool may_restore = final ? command == Acquisition::not_started || command == Acquisition::stopped
+                                 : command == Acquisition::owned;
+        if (final && std::exchange(enable_attempted, false) && may_restore) {
+            may_restore = status.attempt("eBUS parameter-lock cleanup", [&]() -> Status {
+                if (auto s = link_status(); !s) return s;
+                if (auto s = observe(native->streaming(false)); !s) return s;
+                return require_lock(0);
+            });
         }
         for (auto it = runs.rbegin(); it != runs.rend(); ++it) {
             auto& run = **it;
-            if (!run.original) continue;
-            if (command == Acquisition::uncertain)
-                append(status, Error{ErrorCode::invalid_state, "eBUS destination not restored after uncertain camera stop"});
-            else {
-                auto restored = link_status();
-                if (restored) {
-                    auto current = native->destination(run.channel);
-                    if (!current || current.value() != *run.original) restored = program(run, *run.original);
-                }
-                if (!restored) append(status, Error{restored.error().code,
-                    "eBUS destination restoration failed: " + restored.error().message});
+            if (const auto write = std::exchange(run.destination_write, std::nullopt)) {
+                status.attempt("eBUS destination restoration failed", [&]() -> Status {
+                    if (!may_restore)
+                        return Error{ErrorCode::invalid_state, "camera stop or parameter lock not established"};
+                    if (auto s = link_status(); !s) return s;
+                    auto current = observe(native->destination(run.channel));
+                    if (!current) return copy_error(current.error());
+                    if (current.value() == write->saved) return {};
+                    if (current.value() != write->intended)
+                        return Error{ErrorCode::invalid_state, "eBUS destination no longer matches our endpoint; left untouched"};
+                    return program(run, write->saved);
+                });
             }
-            run.original.reset();
         }
-        append(cleanup_fault, status);
+        // A clean explicit singleton stop keeps slots to detect leases at
+        // restart. Faulted stops, rollback, fixed retirement and close drop
+        // pool ownership; outstanding leases still own their individual slots.
+        if (drop_host || status.failed() || cleanup_fault.failed())
+            for (const auto& run : runs) run->host->retire();
+        cleanup_fault.add(status);
         return status;
     }
 
@@ -277,42 +290,35 @@ struct State {
     }
 
     Status start(std::span<const std::shared_ptr<Run>> staged) {
-        if (auto s = budget(staged); !s) return s;
         const bool fresh = active.empty();
-        if (auto s = require_lock(fresh ? 0 : 1); !s) return s;
-        Status status;
-        try {
+        if (fresh) command = Acquisition::not_started; // ready() fenced any previous uncertainty
+        Cleanup status;
+        status.attempt("eBUS receiver setup", [&]() -> Status {
+            if (auto s = budget(staged); !s) return s;
+            if (auto s = require_lock(fresh ? 0 : 1); !s) return s;
             for (const auto& run : staged) {
-                status = native->prepare_host(*run->host, run->config, host_bytes);
-                if (!status) break;
+                if (auto s = native->prepare_host(*run->host, run->config, host_bytes); !s) return s;
             }
-            if (status) for (const auto& run : staged) {
-                status = stage(*run);
-                if (!status) break;
+            for (const auto& run : staged) {
+                if (auto s = stage(*run); !s) return s;
             }
-            if (status) status = link_status();
-            if (status && fresh) {
+            if (auto s = link_status(); !s) return s;
+            if (fresh) {
                 enable_attempted = true;
-                status = native->streaming(true);
-                if (status) status = require_lock(1);
-                if (status) status = link_status();
-                if (status) {
-                    command = Acquisition::uncertain;
-                    status = native->acquisition(true);
-                    if (status) command = Acquisition::owned;
-                }
+                if (auto s = observe(native->streaming(true)); !s) return s;
+                if (auto s = require_lock(1); !s) return s;
+                if (auto s = link_status(); !s) return s;
+                command = Acquisition::start_uncertain;
+                if (auto s = observe(native->acquisition(true)); !s) return s;
+                command = Acquisition::owned;
+            } else if (auto s = require_lock(1); !s) {
+                return s;
             }
-            if (status && !fresh) status = require_lock(1);
-            if (status) status = link_status();
-        } catch (const std::bad_alloc&) {
-            status = Error{ErrorCode::resource_exhausted, "eBUS receiver preparation allocation failed"};
-        } catch (...) {
-            (void)retire(staged, fresh, true);
-            throw;
-        }
-        if (!status) {
-            append(status, retire(staged, fresh, true));
-            return status;
+            return link_status();
+        });
+        if (status.failed()) {
+            status.add(retire(staged, fresh, true));
+            return status.status();
         }
         for (const auto& run : staged) {
             active.push_back(run); // reserved before any native operation
@@ -323,16 +329,25 @@ struct State {
 
     Status close() {
         std::lock_guard lock(mutex);
-        if (closed.exchange(true)) return cleanup_fault;
+        // Only the owner of D executes teardown. An unresolved native close
+        // is terminal too, but retains the reservation through destruction.
+        if (!admitting()) return cleanup_fault.status();
+        lifecycle.store(Lifecycle::closing);
         if (!active.empty()) {
             (void)retire(active, true, true);
             active.clear();
         }
-        if (lost() && cleanup_fault)
-            cleanup_fault = Error{ErrorCode::disconnected, "eBUS connection lost; closed without claiming camera cleanup"};
-        append(cleanup_fault, native->close());
-        reservation.reset();
-        return cleanup_fault;
+        if (lost() && !cleanup_fault.failed())
+            cleanup_fault.add(ErrorCode::disconnected, "eBUS connection lost; closed without claiming camera cleanup");
+        cleanup_fault.attempt("eBUS native close", [&] { return native->close(); });
+        if (native->locally_closed()) {
+            lifecycle.store(Lifecycle::closed);
+            reservation.reset();
+        } else {
+            cleanup_fault.add(ErrorCode::io_error, "eBUS native teardown unresolved; identity still reserved");
+            lifecycle.store(Lifecycle::close_unresolved);
+        }
+        return cleanup_fault.status();
     }
 };
 
@@ -345,7 +360,7 @@ public:
     }
     Result<RunConfiguration> start_with_pool(const std::shared_ptr<HostPool>& host) override {
         std::lock_guard lock(state_->mutex);
-        if (auto s = state_->ready(); !s) return s.error();
+        if (auto s = state_->ready(); !s) return copy_error(s.error());
         if (!state_->active.empty()) return Error{ErrorCode::busy, "eBUS acquisition already active"};
         {
             std::lock_guard host_lock(host->mutex);
@@ -363,13 +378,13 @@ public:
         auto sized = state_->size_run(*run, config.value(), state_->caps.representation, payload.value());
         if (!sized) return sized.error();
         run->config = sized.value();
-        if (auto s = state_->start(std::span(&run, 1)); !s) return s.error();
+        if (auto s = state_->start(std::span(&run, 1)); !s) return copy_error(s.error());
         run_ = std::move(run); // source operations serialized by wrapper
         return sized;
     }
     Status receive_status() const override {
         if (state_->lost()) return Error{ErrorCode::disconnected, "eBUS device connection lost; close and reopen"};
-        if (state_->closed.load() || !run_ || run_->retired.load())
+        if (!state_->admitting() || !run_ || run_->retired.load())
             return Error{ErrorCode::stopped, "eBUS receiver retired"};
         return {};
     }
@@ -392,9 +407,9 @@ public:
         auto& active = state_->active;
         const auto it = std::find(active.begin(), active.end(), run_);
         if (it == active.end()) return {};
-        auto result = state_->retire(std::span(&run_, 1), active.size() == 1, fixed_);
+        const auto result = state_->retire(std::span(&*it, 1), active.size() == 1, fixed_);
         active.erase(it);
-        return result;
+        return result.status();
     }
 private:
     const std::shared_ptr<State> state_;
@@ -451,7 +466,7 @@ public:
         if (!state_->plan) return ICameraDevice::start_acquisition(selected, configuration_generation);
         std::lock_guard lock(state_->mutex);
         auto& state = *state_;
-        if (auto s = state.ready(); !s) return s.error();
+        if (auto s = state.ready(); !s) return copy_error(s.error());
         const auto& transports = state.plan->transports;
         if (selected.size() > transports.size()) return Error{ErrorCode::invalid_argument, "Too many selected eBUS transports"};
         if (auto s = validate_stream_selection(selected); !s) return s.error();
@@ -472,7 +487,7 @@ public:
             receivers.reserve(selected.size());
             for (std::size_t i = 0; i < selected.size(); ++i) {
                 const auto& entry = *entries[i];
-                if (auto s = state.verify(entry); !s) return s.error();
+                if (auto s = state.verify(entry); !s) return copy_error(s.error());
                 auto run = std::make_shared<Run>();
                 run->host = std::make_shared<HostPool>();
                 run->channel = entry.channel;
@@ -484,9 +499,11 @@ public:
                                                 run->config, configuration_generation));
                 staged.push_back(std::move(run));
             }
-            if (auto s = state.start(staged); !s) return s.error();
+            if (auto s = state.start(staged); !s) return copy_error(s.error());
         } catch (const std::bad_alloc&) {
-            return Error{ErrorCode::resource_exhausted, "eBUS acquisition allocation failed"};
+            Cleanup error;
+            error.add(ErrorCode::resource_exhausted, "eBUS acquisition allocation failed");
+            return copy_error(error.status().error());
         }
         return receivers;
     }
@@ -498,7 +515,15 @@ private:
 
 Result<std::shared_ptr<ICameraDevice>> admit_device(std::unique_ptr<NativeDevice> native,
     std::shared_ptr<const profiles::ICameraProfile> owner, std::shared_ptr<void> reservation) {
-    auto state = std::make_shared<State>(std::move(native), std::move(owner), std::move(reservation));
+    std::shared_ptr<State> state;
+    try {
+        state = std::make_shared<State>(std::move(native), std::move(owner), std::move(reservation));
+    } catch (...) {
+        // If allocation failed before State took ownership, still destroy the
+        // native connection before dropping the reservation parameter.
+        native.reset();
+        throw;
+    }
     if (auto s = state->ready(); !s) return s.error();
     auto policy = state->owner->open(state->native->features());
     if (!policy) return policy.error();

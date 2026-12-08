@@ -2,6 +2,7 @@
 
 // TEST ONLY: lifecycle operations are recorded, pixels are real SDK buffers.
 #include "backends/pleora/pleora_device.hpp"
+#include "backends/pleora/pleora_cleanup.hpp"
 #include "native_image_test_profile.hpp"
 #include "recording_features.hpp"
 #include <condition_variable>
@@ -34,12 +35,31 @@ struct Recording {
     std::array<std::atomic<std::uint64_t>, 2> frames{100, 10000};
     std::vector<std::string> history;
     std::string fail, also_fail;
+    enum class Throw { none, before, after, allocation };
+    struct Injection { std::string step; Throw when{}; unsigned skip{}; };
+    std::vector<Injection> injections;
+    bool acquiring{};
+    bool local_close{}, abandon_close{};
+    std::optional<std::uint32_t> lost_on_destination_read;
+    int destroyed_receivers{};
+    bool native_destroyed{}, reserved_at_close{}, reserved_at_destruction{};
+    std::weak_ptr<void> reservation;
     std::mutex mutex;
     std::condition_variable changed;
     unsigned entered{}, borrowed{};
     bool rendezvous{}, hold_release{}, allow_release{};
+    void inject(std::string_view step, Throw when) {
+        for (auto& injection : injections) if (injection.step == step &&
+                (injection.when == when || (when == Throw::after && injection.when == Throw::allocation))) {
+            if (injection.skip) { --injection.skip; continue; }
+            const auto kind = std::exchange(injection.when, Throw::none);
+            if (kind == Throw::allocation) throw std::bad_alloc{};
+            throw std::runtime_error("injected " + std::string(step));
+        }
+    }
     b::Status record(std::string step) {
         history.push_back(step); // device lock only; never on receive threads
+        inject(step, Throw::before);
         if (step == fail || step == also_fail) return b::Error{b::ErrorCode::io_error, "controlled " + step};
         return {};
     }
@@ -48,6 +68,7 @@ struct Recording {
 class Receiver final : public p::NativeReceiver {
 public:
     explicit Receiver(Recording& r) : r_(r) {}
+    ~Receiver() override { ++r_.destroyed_receivers; }
     b::Result<p::Destination> open(std::uint32_t channel, bool) override {
         ch_ = channel;
         if (auto s = r_.record(name("open")); !s) return s.error();
@@ -87,7 +108,7 @@ public:
         (void)buffer.SetBlockID(id);
         auto* image = buffer.GetImage();
         const auto& description = r_.images[ch_];
-        const std::size_t word = description.format == wire::float32 ? 4u : 2u;
+        const std::size_t word = description.format == wire::float32 ? 4u : description.format == wire::mono16 ? 2u : 1u;
         const auto type = traffic == Recording::Traffic::wrong ?
             (word == 4 ? PvPixelMono32 : PvPixelMono12) : static_cast<PvPixelType>(description.format);
         if (image->GetPixelType() != type) {
@@ -125,7 +146,17 @@ public:
     }
     b::Status retire() override {
         if (outstanding_) throw std::logic_error("retired a borrowed native buffer");
-        return r_.record(name("retire"));
+        auto result = r_.record(name("retire"));
+        const auto step = [&](std::string_view op) {
+            auto operation = name(op);
+            auto status = r_.record(operation);
+            r_.inject(operation, Recording::Throw::after);
+            return status;
+        };
+        p::Cleanup cleanup;
+        cleanup.attempt("pipeline", [&] { return step("stop-pipeline"); });
+        cleanup.attempt("stream", [&] { return step("close-stream"); });
+        return result ? cleanup.status() : result;
     }
 private:
     std::string name(std::string_view operation) const { return std::string(operation) + std::to_string(ch_); }
@@ -145,13 +176,17 @@ public:
         features_.nodes["ExposureTime"] = rf::float_node(1000, 1000, 1000, "us");
         features_.nodes["AcquisitionFrameRate"] = rf::float_node(50, 50, 50, "Hz");
     }
+    ~Native() override {
+        if (!r_->local_close) r_->reserved_at_destruction = !r_->reservation.expired();
+        r_->native_destroyed = true;
+    }
     b::device_features::IDeviceFeatures& features() override {
         const auto& i = r_->images.at(static_cast<std::size_t>(r_->selector));
-        for (const auto& [name, value] : std::array<std::pair<const char*, std::int64_t>, 6>{{
-            {"Width", i.width}, {"Height", i.height}, {"OffsetX", 0}, {"OffsetY", 0},
+        for (const auto& [name, value] : std::array<std::pair<const char*, std::int64_t>, 8>{{
+            {"Width", i.width}, {"Height", i.height}, {"SensorWidth", i.width}, {"SensorHeight", i.height}, {"OffsetX", 0}, {"OffsetY", 0},
             {"PayloadSize", i.payload}, {"TLParamsLocked", r_->locked}}})
             features_.nodes[name] = rf::integer_node(value, value, value);
-        auto pixel = rf::text_node(i.format == wire::float32 ? "Mono32f" : "Mono16");
+        auto pixel = rf::text_node(i.format == wire::float32 ? "Mono32f" : i.format == wire::mono16 ? "Mono16" : "Mono8");
         pixel.integer.value = i.format;
         features_.nodes["PixelFormat"] = std::move(pixel);
         features_.nodes["DeviceStreamChannelEndianness"] = rf::text_node(i.endian ? "BigEndian" : "LittleEndian");
@@ -159,31 +194,66 @@ public:
     }
     bool lost() const noexcept override { return r_->lost.load(); }
     bool connected() const override { return !lost(); }
-    b::Status close() override { return r_->record("close"); }
+    bool locally_closed() const noexcept override { return r_->local_close; }
+    b::Status close() override {
+        using Throw = Recording::Throw;
+        r_->reserved_at_close = !r_->reservation.expired();
+        auto result = r_->record("close");
+        if (r_->abandon_close) return result; // incomplete local teardown, even with a nominal success status
+        p::Cleanup cleanup;
+        cleanup.attempt("unregister", [&] { return r_->record("unregister"); });
+        cleanup.attempt("disconnect", [&] { return r_->record("disconnect"); });
+        r_->local_close = true;
+        r_->inject("close", Throw::after); // e.g. bad_alloc while translating the SDK result
+        return result ? cleanup.status() : result;
+    }
     p::NativeSequencing sequencing() const noexcept override { return r_->sequencing; }
     b::Result<std::uint32_t> channel_count() override { return r_->count; }
-    b::Result<std::int64_t> selector() override { return r_->selector; }
+    b::Result<std::int64_t> selector() override {
+        r_->inject("read-selector", Recording::Throw::before);
+        return r_->selector;
+    }
     b::Status select(std::int64_t channel) override {
-        if (auto s = r_->record("select" + std::to_string(channel)); !s) return s;
+        const auto step = "select" + std::to_string(channel);
+        if (auto s = r_->record(step); !s) return s;
         r_->selector = channel;
+        r_->inject(step, Recording::Throw::after);
         return {};
     }
-    b::Result<p::Destination> destination(std::uint32_t channel) override { return r_->destinations.at(channel); }
+    b::Result<p::Destination> destination(std::uint32_t channel) override {
+        r_->inject("read-destination" + std::to_string(channel), Recording::Throw::before);
+        if (r_->lost_on_destination_read == channel)
+            return b::Error{b::ErrorCode::disconnected, "controlled device lost during destination readback"};
+        return r_->destinations.at(channel);
+    }
     b::Status destination(std::uint32_t channel, p::Destination d) override {
-        if (auto s = r_->record(std::string(d.port ? "set" : "restore") + std::to_string(channel)); !s) return s;
+        const auto step = std::string(d.port ? "set" : "restore") + std::to_string(channel);
+        if (auto s = r_->record(step); !s) return s;
         if (r_->fail != "ignore" + std::to_string(channel) || !d.port) r_->destinations.at(channel) = d;
+        r_->inject(step, Recording::Throw::after);
         return {};
     }
     b::Status streaming(bool enable) override {
         r_->locked = enable ? 1 : 0; // failure may occur after effect
-        return r_->record(enable ? "enable" : "disable");
+        const auto step = enable ? "enable" : "disable";
+        auto status = r_->record(step);
+        r_->inject(step, Recording::Throw::after);
+        return status;
     }
-    b::Status acquisition(bool start) override { return r_->record(start ? "Start" : "Stop"); }
+    b::Status acquisition(bool start) override {
+        const auto step = start ? "Start" : "Stop";
+        auto status = r_->record(step);
+        r_->acquiring = start;
+        r_->inject(step, Recording::Throw::after);
+        return status;
+    }
     std::unique_ptr<p::NativeReceiver> receiver() override { return std::make_unique<Receiver>(*r_); }
     b::Status prepare_host(p::HostPool& pool, const p::RunConfiguration& run,
                            const std::shared_ptr<std::atomic<std::size_t>>& charge) override {
         if (auto s = r_->record("host" + std::to_string(run.source.value)); !s) return s;
-        return pool.prepare(run, charge);
+        auto status = pool.prepare(run, charge);
+        r_->inject("host" + std::to_string(run.source.value), Recording::Throw::after);
+        return status;
     }
     b::device_registers::Status registers(
         const std::function<b::device_registers::Status(b::device_registers::IDeviceRegisters&)>&,
@@ -194,9 +264,10 @@ private:
 };
 
 inline b::Result<std::shared_ptr<b::ICameraDevice>> open(const std::shared_ptr<Recording>& r,
-    std::shared_ptr<const b::profiles::ICameraProfile> profile = {}) {
+    std::shared_ptr<const b::profiles::ICameraProfile> profile = {}, std::shared_ptr<void> reservation = {}) {
     if (!profile) profile = std::make_shared<native_image_test_profile::Profile>(r->images, true);
-    return p::admit_device(std::make_unique<Native>(r), std::move(profile));
+    r->reservation = reservation;
+    return p::admit_device(std::make_unique<Native>(r), std::move(profile), std::move(reservation));
 }
 class Backend final : public b::ICameraBackend {
 public:

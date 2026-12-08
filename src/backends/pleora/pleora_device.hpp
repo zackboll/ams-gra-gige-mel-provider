@@ -29,11 +29,14 @@ public:
 
 class NativeDevice {
 public:
+    // Destruction must synchronously retire any residual SDK resources and
+    // callbacks. State holds its identity reservation through that boundary.
     virtual ~NativeDevice() = default;
     virtual device_features::IDeviceFeatures& features() = 0;
     virtual bool lost() const noexcept = 0; // receive-safe, no device I/O
     virtual bool connected() const = 0;     // serialized device operation
     virtual Status close() = 0;
+    virtual bool locally_closed() const noexcept = 0; // independent of the diagnostic/remote result
     virtual NativeSequencing sequencing() const noexcept = 0;
     virtual Result<std::uint32_t> channel_count() = 0;
     virtual Result<std::int64_t> selector() = 0;

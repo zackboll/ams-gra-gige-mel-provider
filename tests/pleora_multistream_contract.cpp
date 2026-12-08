@@ -218,6 +218,226 @@ void failures() {
     expect(dev->close(), Codes::io_error, "restore1");
 }
 
+void retirement_negative_controls(bool stop_case) {
+    using Throw = Recording::Throw;
+    if (stop_case) {
+        auto r = std::make_shared<Recording>();
+        auto dev = take(open(r));
+        auto streams = take(dev->start_acquisition(first, 1));
+        r->injections = {{"Stop", Throw::after}};
+        streams[0]->stop();
+        const auto retired_before_close = calls(*r, "retire0");
+        auto closed = dev->close();
+        print(*r, "Stop threw after effect, then explicit close");
+        std::cout << "retired before close: " << retired_before_close << "; close success: " << bool(closed) << '\n';
+        CHECK(retired_before_close == 1 && calls(*r, "Stop") == 1 && !closed);
+    } else {
+        auto r = std::make_shared<Recording>();
+        auto reservation = std::make_shared<int>(0);
+        std::weak_ptr<void> held = reservation;
+        auto dev = take(open(r, {}, std::move(reservation)));
+        auto streams = take(dev->start_acquisition(first, 1));
+        r->injections = {{"retire0", Throw::before}};
+        bool threw = false;
+        b::Status closed;
+        try { closed = dev->close(); } catch (...) { threw = true; }
+        const auto again = dev->close();
+        print(*r, "receiver retirement threw during close");
+        std::cout << "first close threw: " << threw << "; repeated close success: " << bool(again)
+                  << "; reservation held: " << !held.expired() << '\n';
+        CHECK(!threw && !closed && !again && calls(*r, "close") == 1 && held.expired());
+        CHECK(r->destroyed_receivers == 1 && calls(*r, "Stop") == 1);
+    }
+}
+
+auto singleton(const std::shared_ptr<Recording>& r) {
+    r->images[0] = {13, 3, b::profiles::pfnc_mono8, 39, 0};
+    return take(open(r, b::profiles::make_mono_free_running_profile()));
+}
+
+void command_exceptions() {
+    using Throw = Recording::Throw;
+    for (bool legacy : {false, true}) {
+        for (auto when : {Throw::before, Throw::after}) for (bool compensation_throws : {false, true}) {
+            auto r = std::make_shared<Recording>();
+            auto dev = legacy ? singleton(r) : take(open(r));
+            auto stream = legacy ? take(dev->create_stream()) : nullptr;
+            r->injections = {{"Start", when}};
+            if (compensation_throws) r->injections.push_back({"Stop", Throw::before});
+            if (legacy) expect(stream->start(1), Codes::io_error, "injected Start");
+            else expect(dev->start_acquisition(both, 1), Codes::io_error, "injected Start");
+            CHECK(r->destroyed_receivers == (legacy ? 1 : 2));
+            CHECK(calls(*r, "Start") == 1 && calls(*r, "Stop") == 1);
+            CHECK(r->acquiring == (when == Throw::after && compensation_throws));
+            CHECK(calls(*r, "disable") == (compensation_throws ? 0 : 1));
+            if (compensation_throws) {
+                if (legacy) expect(stream->start(2), Codes::invalid_state, "uncertain");
+                else expect(dev->start_acquisition(both, 2), Codes::invalid_state, "uncertain");
+                expect(dev->close(), Codes::io_error, "injected Stop");
+            } else {
+                if (!legacy) idle(*r);
+                CHECK(dev->close());
+            }
+            stream.reset(); dev.reset();
+            CHECK(calls(*r, "Stop") == 1 && calls(*r, "close") == 1);
+        }
+        enum class Retire { stop, stream_destructor, device_destructor };
+        for (auto when : {Throw::before, Throw::after, Throw::allocation})
+        for (auto mode : {Retire::stop, Retire::stream_destructor, Retire::device_destructor}) {
+            auto r = std::make_shared<Recording>();
+            auto dev = legacy ? singleton(r) : take(open(r));
+            std::unique_ptr<b::IFrameStream> stream;
+            if (legacy) {
+                stream = take(dev->create_stream());
+                const auto started = stream->start(1);
+                if (!started) throw std::runtime_error(started.error().message);
+            } else {
+                auto streams = take(dev->start_acquisition(first, 1));
+                stream = std::move(streams.front());
+            }
+            auto lease = take(stream->receive(100ms));
+            const std::vector<std::byte> snapshot(lease.bytes().begin(), lease.bytes().end());
+            r->injections = {{"Stop", when}};
+            if (mode != Retire::device_destructor) {
+                if (mode == Retire::stop) { stream->stop(); stream->stop(); }
+                else stream.reset();
+                CHECK(r->destroyed_receivers == 1);
+                expect(dev->close(), when == Throw::allocation ? Codes::resource_exhausted : Codes::io_error,
+                       "AcquisitionStop");
+            } else {
+                dev.reset(); // close via device destructor while the wrapper still exists
+                expect(stream->receive(0ms), Codes::stopped);
+            }
+            stream.reset(); dev.reset();
+            CHECK(calls(*r, "Stop") == 1 && calls(*r, "close") == 1 && r->destroyed_receivers == 1);
+            CHECK(calls(*r, "disable") == 0 && calls(*r, "restore0") == 0 && r->locked == 1);
+            CHECK(r->acquiring == (when == Throw::before));
+            CHECK(!snapshot.empty() && std::ranges::equal(lease.bytes(), snapshot));
+        }
+    }
+}
+
+void restoration_exceptions() {
+    using Throw = Recording::Throw;
+    for (const auto& injection : {Recording::Injection{"host1", Throw::allocation},
+             {"set1", Throw::after}, {"read-destination1", Throw::before}, {"read-destination1", Throw::before, 1},
+             {"read-selector", Throw::before}, {"read-selector", Throw::before, 2}, {"select1", Throw::after}}) {
+        auto r = std::make_shared<Recording>();
+        auto dev = take(open(r));
+        r->injections = {injection};
+        expect(dev->start_acquisition(both, 1), injection.when == Throw::allocation ? Codes::resource_exhausted : Codes::io_error);
+        CHECK(calls(*r, "Start") == 0 && calls(*r, "Stop") == 0);
+        idle(*r);
+        auto retry = take(dev->start_acquisition(both, 2));
+        CHECK(dev->close());
+    }
+    for (const auto& injection : {Recording::Injection{"stop-pipeline0", Throw::before},
+             {"close-stream0", Throw::allocation}, {"retire0", Throw::before}, {"disable", Throw::after},
+             {"restore0", Throw::allocation}, {"read-destination0", Throw::before}}) {
+        auto r = std::make_shared<Recording>();
+        auto dev = take(open(r));
+        auto streams = take(dev->start_acquisition(both, 1));
+        r->injections = {injection};
+        if (injection.when == Throw::allocation) expect(dev->close(), Codes::resource_exhausted, "allocation failed");
+        else expect(dev->close(), Codes::io_error, injection.step);
+        CHECK(r->destroyed_receivers == 2 && calls(*r, "close-stream1") == 1 && calls(*r, "close") == 1);
+        if (injection.step == "stop-pipeline0") CHECK(calls(*r, "close-stream0") == 1);
+        if (injection.step == "disable") CHECK(calls(*r, "restore0") == 0 && calls(*r, "restore1") == 0);
+        else CHECK(calls(*r, "restore1") == 1 && r->destinations[1].port == 0);
+        if (injection.step == "read-destination0") CHECK(calls(*r, "restore0") == 0 && r->destinations[0].port == 5560);
+        CHECK(!dev->close() && calls(*r, "Stop") == 1);
+    }
+    {
+        auto r = std::make_shared<Recording>();
+        auto dev = take(open(r));
+        auto streams = take(dev->start_acquisition(both, 1));
+        const p::Destination external{0x7f000002, 7788};
+        r->destinations[0] = external;
+        expect(dev->close(), Codes::invalid_state, "left untouched");
+        CHECK(r->destinations[0] == external && r->destinations[1].port == 0 && calls(*r, "restore0") == 0);
+    }
+    {
+        auto r = std::make_shared<Recording>();
+        auto dev = take(open(r));
+        auto streams = take(dev->start_acquisition(both, 1));
+        const auto endpoints = r->destinations;
+        r->lost_on_destination_read = 1; // status confirms loss before the callback observes it
+        expect(dev->close(), Codes::disconnected, "lost during destination readback");
+        CHECK(!r->lost && r->destinations == endpoints && r->destroyed_receivers == 2);
+        CHECK(calls(*r, "restore0") == 0 && calls(*r, "restore1") == 0 && calls(*r, "close") == 1);
+        expect(streams[0]->receive(0ms), Codes::disconnected);
+    }
+    for (auto when : {Throw::before, Throw::after, Throw::allocation}) {
+        auto r = std::make_shared<Recording>();
+        auto dev = take(open(r));
+        auto peer = take(dev->start_acquisition(first, 1));
+        const auto endpoint = r->destinations[0];
+        r->injections = {{"select1", Throw::after}, {"select0", when}};
+        auto failed = dev->start_acquisition(second, 2);
+        expect(failed, Codes::io_error, "cleanup: eBUS selector restoration");
+        CHECK(calls(*r, "select0") == 2 && calls(*r, "open1") == 0);
+        CHECK(r->selector == (when == Throw::before ? 1 : 0));
+        expect(dev->start_acquisition(second, 3), Codes::invalid_state, "uncertain");
+        frame(take(peer[0]->receive(100ms)), *r, 0, 1);
+        CHECK(r->destinations[0] == endpoint && calls(*r, "Start") == 1 && calls(*r, "Stop") == 0);
+        expect(dev->close(), when == Throw::allocation ? Codes::resource_exhausted : Codes::io_error, "restoration");
+    }
+    for (bool join : {false, true}) {
+        auto r = std::make_shared<Recording>();
+        auto dev = take(open(r));
+        auto streams = take(dev->start_acquisition(join ? std::span<const b::StreamId>(first) : std::span<const b::StreamId>(both), 1));
+        const auto endpoint = r->destinations[0];
+        r->injections = {{"stop-pipeline1", Throw::before}, {"restore1", Throw::allocation}};
+        if (join) {
+            r->fail = "pipeline1";
+            expect(dev->start_acquisition(second, 2), Codes::io_error, "controlled pipeline1; cleanup:");
+        } else streams[1]->stop();
+        CHECK(r->destroyed_receivers == 1 && calls(*r, "close-stream1") == 1 && calls(*r, "restore1") == 1);
+        expect(dev->start_acquisition(second, 3), Codes::invalid_state, "uncertain");
+        frame(take(streams[0]->receive(100ms)), *r, 0, 1);
+        CHECK(r->destinations[0] == endpoint && r->locked == 1 && calls(*r, "Start") == 1 && calls(*r, "Stop") == 0);
+        expect(dev->close(), Codes::io_error, "stop-pipeline1");
+        CHECK(calls(*r, "restore1") == 1 && calls(*r, "Stop") == 1);
+    }
+}
+
+void close_exceptions() {
+    using Throw = Recording::Throw;
+    for (const auto& injection : {Recording::Injection{"unregister", Throw::before}, {"disconnect", Throw::before},
+             {"close", Throw::allocation}, {"close", Throw::before}, {"incomplete", Throw::none}}) {
+        auto r = std::make_shared<Recording>();
+        auto reservation = std::make_shared<int>(0);
+        std::weak_ptr<void> held = reservation;
+        auto dev = take(open(r, {}, std::move(reservation)));
+        auto streams = take(dev->start_acquisition(first, 1));
+        r->abandon_close = injection.when == Throw::none;
+        r->injections = {injection};
+        const bool resolved = injection.step != "close" || injection.when != Throw::before;
+        const bool local = resolved && !r->abandon_close;
+        const auto code = injection.when == Throw::allocation ? Codes::resource_exhausted : Codes::io_error;
+        expect(dev->close(), code);
+        expect(dev->close(), code);
+        CHECK(calls(*r, "close") == 1 && calls(*r, "Stop") == 1 && r->destroyed_receivers == 1);
+        if (local) CHECK(calls(*r, "unregister") == 1 && calls(*r, "disconnect") == 1);
+        CHECK(r->reserved_at_close && held.expired() == local);
+        expect(dev->start_acquisition(first, 2), Codes::stopped);
+        expect(dev->configuration(), Codes::stopped);
+        expect(dev->apply({}), Codes::stopped);
+        expect(dev->create_stream(), Codes::stopped);
+        expect(streams[0]->receive(0ms), Codes::stopped);
+        dev.reset();
+        CHECK(!r->native_destroyed && held.expired() == local);
+        streams.clear();
+        CHECK(r->native_destroyed && r->reserved_at_destruction == !local && held.expired());
+    }
+}
+
+void exception_contracts() {
+    retirement_negative_controls(true);
+    retirement_negative_controls(false);
+    command_exceptions(); restoration_exceptions(); close_exceptions();
+}
+
 void concurrency() {
     for (unsigned i = 0; i < 12; ++i) {
         auto r = std::make_shared<Recording>(); r->images = identical;
@@ -234,16 +454,21 @@ void concurrency() {
             std::unique_lock lock(r->mutex);
             CHECK(r->changed.wait_for(lock, 1s, [&] { return r->borrowed == 3; }));
         }
+        const bool uncertain = i % 2 != 0;
+        if (uncertain) r->injections = {{"Stop", Recording::Throw::after}};
         auto close = std::async(std::launch::async, [&] { return dev->close(); });
+        auto repeated = std::async(std::launch::async, [&] { return dev->close(); });
         std::jthread stop([&] { streams[1]->stop(); });
         const auto blocked = close.wait_for(10ms);
         {
             std::lock_guard lock(r->mutex); r->allow_release = true; r->changed.notify_all();
         }
         CHECK(blocked == std::future_status::timeout);
-        (void)held.get(); CHECK(close.get()); stop.join();
-        CHECK(r->releases[0] == 2 && r->releases[1] == 1 && calls(*r, "Stop") == 1);
-        idle(*r);
+        (void)held.get();
+        CHECK(bool(close.get()) == !uncertain && bool(repeated.get()) == !uncertain); stop.join();
+        CHECK(r->releases[0] == 2 && r->releases[1] == 1 && calls(*r, "Stop") == 1 && calls(*r, "close") == 1);
+        CHECK(r->destroyed_receivers == 2);
+        if (!uncertain) idle(*r);
     }
     auto r = std::make_shared<Recording>();
     auto dev = take(open(r));
@@ -400,7 +625,10 @@ void mel_delivery(const std::array<wire::Image, 2>& images, bool virtual_time) {
 
 int main(int argc, char** argv) {
     try {
-        if (argc == 2 && std::string_view(argv[1]) == "concurrency") concurrency();
+        if (argc == 2 && std::string_view(argv[1]) == "stop-negative") retirement_negative_controls(true);
+        else if (argc == 2 && std::string_view(argv[1]) == "close-negative") retirement_negative_controls(false);
+        else if (argc == 2 && std::string_view(argv[1]) == "exceptions") exception_contracts();
+        else if (argc == 2 && std::string_view(argv[1]) == "concurrency") concurrency();
         else {
             admission(); batch_leases(); retained_budget(); failures(); concurrency();
             mel_delivery(identical, true); mel_delivery(mixed, true); mel_delivery(identical, false);

@@ -2,6 +2,7 @@
 #include "pleora_features.hpp"
 #include "pleora_license.hpp"
 #include "pleora_device.hpp"
+#include "pleora_cleanup.hpp"
 #include "pleora_private.hpp"
 #include "pleora_registers.hpp"
 
@@ -22,11 +23,14 @@
 #include <new>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
 
 namespace gige_mel::backend::pleora {
 namespace {
 std::mutex ownership_mutex;
 std::map<std::string, std::weak_ptr<void>, std::less<>> ownership;
+static_assert(std::is_nothrow_destructible_v<PvPipeline> && std::is_nothrow_destructible_v<PvStreamGEV> &&
+              std::is_nothrow_destructible_v<PvDeviceGEV>);
 
 struct Link final : PvDeviceEventSink {
     std::atomic<bool> lost{false};
@@ -82,23 +86,23 @@ public:
         return NativeBuffer{buffer, operation};
     }
     Status release(PvBuffer* buffer) override { return checked(pipeline_->ReleaseBuffer(buffer), "ReleaseBuffer"); }
-    Status retire() override {
-        Status status;
+    Status retire() noexcept override {
+        Cleanup status;
         if (pipeline_) {
-            if (pipeline_->IsStarted()) status = checked(pipeline_->Stop(), "pipeline stop");
+            status.attempt("eBUS pipeline retirement", [&] {
+                return pipeline_->IsStarted() ? checked(pipeline_->Stop(), "pipeline stop") : Status{};
+            });
+            // The pinned SDK types are nothrow-destructible. Destroy the
+            // pipeline (which borrows the stream) before closing the stream.
             pipeline_.reset();
         }
         if (stream_) {
-            if (stream_->IsOpen()) {
-                auto closed = checked(stream_->Close(), "stream close");
-                if (!closed) {
-                    if (status) status = closed;
-                    else status = Error{status.error().code, status.error().message + "; " + closed.error().message};
-                }
-            }
+            status.attempt("eBUS stream retirement", [&] {
+                return stream_->IsOpen() ? checked(stream_->Close(), "stream close") : Status{};
+            });
             stream_.reset();
         }
-        return status;
+        return status.status();
     }
 private:
     const PvString ip_;
@@ -109,32 +113,29 @@ private:
 class EbusDevice final : public NativeDevice {
 public:
     EbusDevice() : device_(std::make_unique<PvDeviceGEV>()) {}
-    ~EbusDevice() override { try { (void)close(); } catch (...) { device_.reset(); } }
+    ~EbusDevice() override { (void)close(); }
     Status connect(const PvDeviceInfoGEV* selected) {
         if (auto s = configure_device_policy(*device_); !s) return s;
         if (auto s = checked(device_->Connect(selected, PvAccessExclusive), "exclusive Connect"); !s) return s;
+        registration_attempted_ = true;
         if (auto s = checked(device_->RegisterEventSink(&link_), "register link sink"); !s) return s;
-        registered_ = true;
         features_.emplace(*device_->GetParameters());
         return {};
     }
     Features& features() override { return *features_; }
     bool lost() const noexcept override { return link_.lost.load(); }
     bool connected() const override { return device_ && device_->IsConnected(); }
-    Status close() override {
-        if (!device_) return {};
-        Status status;
-        if (registered_) status = checked(device_->UnregisterEventSink(&link_), "unregister link sink");
+    bool locally_closed() const noexcept override { return !device_; }
+    Status close() noexcept override {
+        if (!device_) return close_fault_.status();
+        if (std::exchange(registration_attempted_, false))
+            close_fault_.attempt("eBUS event sink", [&] { return checked(device_->UnregisterEventSink(&link_), "unregister link sink"); });
         features_.reset();
-        if (device_->IsConnected()) {
-            auto disconnected = checked(device_->Disconnect(), "Disconnect");
-            if (!disconnected) {
-                if (status) status = disconnected;
-                else status = Error{status.error().code, status.error().message + "; " + disconnected.error().message};
-            }
-        }
-        device_.reset(); // drains SDK/link events before the reservation is released
-        return status;
+        close_fault_.attempt("eBUS disconnect", [&] {
+            return device_->IsConnected() ? checked(device_->Disconnect(), "Disconnect") : Status{};
+        });
+        device_.reset(); // native callback source dies before link_ and the identity reservation
+        return close_fault_.status();
     }
     NativeSequencing sequencing() const noexcept override {
         // Neither independent active retirement nor live join is established
@@ -179,7 +180,8 @@ private:
     Link link_;
     std::unique_ptr<PvDeviceGEV> device_;
     std::optional<Features> features_;
-    bool registered_{false};
+    bool registration_attempted_{false};
+    Cleanup close_fault_;
 };
 
 class Backend final : public ICameraBackend {

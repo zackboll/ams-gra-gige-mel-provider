@@ -53,7 +53,8 @@ Error translate_exception(const exceptions::GenericException& error,
              dynamic_cast<const exceptions::DynamicCastException*>(&error)) code = ErrorCode::unsupported;
     else if (dynamic_cast<const exceptions::BadAllocException*>(&error)) code = ErrorCode::resource_exhausted;
     const char* detail = error.what();
-    return {code, context(operation, feature) + ": " + (detail ? detail : "unknown GenApi error") + " [GenApi 3.4]"};
+    try { return {code, context(operation, feature) + ": " + (detail ? detail : "unknown GenApi error") + " [GenApi 3.4]"}; }
+    catch (const std::bad_alloc&) { return {code, {}}; }
 }
 
 // eBUS normally returns PvResult. Its documented advanced GetNode() interface
@@ -174,8 +175,12 @@ Error native_error(const PvResult& r, std::string_view operation) {
     case PvResult::Code::NO_LICENSE: code = ErrorCode::unsupported; break;
     default: break;
     }
-    return {code, "eBUS " + std::string(operation) + ": " + r.GetCodeString().GetAscii() +
-                  " (" + std::to_string(r.GetCode()) + ") " + r.GetDescription().GetAscii()};
+    try {
+        return {code, "eBUS " + std::string(operation) + ": " + r.GetCodeString().GetAscii() +
+                      " (" + std::to_string(r.GetCode()) + ") " + r.GetDescription().GetAscii()};
+    } catch (const std::bad_alloc&) {
+        return {code, {}};
+    }
 }
 Status checked(const PvResult& r, std::string_view operation) {
     if (!r.IsOK()) return native_error(r, operation);

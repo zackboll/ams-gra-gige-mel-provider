@@ -1,4 +1,5 @@
 #include "pleora_stream.hpp"
+#include "pleora_cleanup.hpp"
 #include "pleora_features.hpp"
 #include "profiles/mono_free_running.hpp"
 
@@ -28,9 +29,9 @@ public:
         std::lock_guard lock(mutex_);
         if (fixed_) return Error{ErrorCode::unsupported, "Start fixed eBUS receivers through selected acquisition"};
         if (running_) return Error{ErrorCode::invalid_state, "eBUS stream already started"};
-        if (terminal_) return *terminal_;
+        if (terminal_) return copy_error(*terminal_);
         auto run = source_->start_with_pool(pool_);
-        if (!run) return run.error();
+        if (!run) return copy_error(run.error());
         ready(run.value(), configuration_generation);
         return {};
     }
@@ -88,12 +89,9 @@ public:
         request_stop();
         std::lock_guard lock(mutex_);
         if (running_) {
-            try { cleanup(); }
-            catch (...) {
-                // Allocation while constructing a diagnostic must not escape
-                // noexcept stop. Latch failure without another allocation.
-                terminal_.emplace(ErrorCode::io_error, std::string{});
-            }
+            Cleanup cleanup;
+            cleanup.attempt("", [&] { return source_->stop(); });
+            if (cleanup.failed() && !terminal_) terminal_.emplace(copy_error(cleanup.status().error()));
         }
         running_ = false;
     }
@@ -108,10 +106,6 @@ private:
         stream_generation_ = run.generation ? run.generation : stream_generation_ + 1;
         running_ = true;
         cancelled_.store(false);
-    }
-    void cleanup() {
-        auto result = source_->stop();
-        if (!result) terminal_ = result.error(); // uncertain cleanup cannot silently restart
     }
     Result<FrameLease> copy(PvBuffer& buffer, const PvResult& operation) {
         if (!operation.IsOK()) {

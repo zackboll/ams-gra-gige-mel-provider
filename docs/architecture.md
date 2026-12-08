@@ -278,6 +278,13 @@ slot, and retired slots count against the open device's aggregate budget. This
 multi-receiver implementation is qualified only with controlled SDK buffers;
 the production factory does not advertise it.
 
+[Pleora retirement and closure](tasks/GIGE-MEL-MSTREAM-004-R1-validation.md#ownership-and-state-machine)
+track command attempts separately from receiver membership. Logical close
+blocks admission before teardown starts. It cannot report successful local
+closure until native objects and callbacks retire; unresolved teardown keeps
+the identity reserved through native destruction. Uncertain camera commands
+are not retried by stop, close, or destruction.
+
 An opened device owns camera acquisition; transport receivers own independent
 waits and issue product-tagged leases. A product identifies an image and its
 representation/layout, not a transport key or a MEL UUID. Discovery is passive,

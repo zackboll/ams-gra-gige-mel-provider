@@ -1,5 +1,9 @@
 # GIGE-MEL-MSTREAM-004 — Pleora multi-stream validation
 
+Independent review of the original implementation found two retirement and
+closure failures. See the [R1 correction and requalification](GIGE-MEL-MSTREAM-004-R1-validation.md).
+The original Native eBUS results below are unchanged.
+
 [Design and pinned SDK audit](GIGE-MEL-MSTREAM-004-design.md).
 
 **Disposition: controlled SDK candidate for independent technical review;
