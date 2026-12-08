@@ -21,13 +21,13 @@ unsupported stubs are not equivalent to functional, advertised capabilities.
 - **Unsupported / planned:** unavailable or gated work. No capability may be
   inferred from a class declaration, design record or successful fixture run.
 
-## Backend and camera-profile matrix
-
 The [bounded auxiliary fixture](tasks/GIGE-MEL-PAYLOAD-001-validation.md) adds
 controlled Aravis multipart wire evidence and eBUS attached-memory evidence.
 Three logical images can share two Aravis receivers under one MEL Control with
 the test clock. Physical payload interpretation, integration time and eBUS
 multipart wire admission remain unqualified.
+
+## Backend and camera-profile matrix
 
 | Backend / profile | Implemented path and availability | Evidence and important limits |
 | --- | --- | --- |

@@ -1,6 +1,8 @@
 # GIGE-MEL-PAYLOAD-001 — validation
 
 Starting and final base: `50fb884dfd0a9ecdbd1268038bea37738958c04f`.
+Implementation tested: `7da444f2ef64e56d7c9c2b499c2231cad4397bc0`, tree
+`fcd9a86ceba31cc47337f6cd0f62ae497b6e95a0`. Follow-up records are documentation only.
 See the [design audit](GIGE-MEL-PAYLOAD-001-design.md) for API and ownership
 boundaries. All tests use controlled inputs; no physical camera was operated.
 
