@@ -15,47 +15,23 @@ namespace {
 namespace profile = profiles;
 using namespace std::chrono_literals;
 using FrameValidator = std::function<profiles::FrameDecision(const profiles::NativeFrameFacts&, const CameraConfiguration&, PixelRepresentation)>;
-constexpr std::size_t pool_size = 4;
-constexpr std::size_t frame_limit = 64 * 1024 * 1024;
-constexpr std::size_t pool_limit = 256 * 1024 * 1024;
-
 class Stream final : public IFrameStream {
 public:
-    Stream(std::shared_ptr<NativeSource> source, FrameValidator validate)
-        : source_(std::move(source)), validate_(std::move(validate)) {}
+    Stream(std::shared_ptr<NativeSource> source, FrameValidator validate, std::shared_ptr<HostPool> pool = {},
+           std::optional<RunConfiguration> prepared = {}, std::uint64_t generation = 0)
+        : source_(std::move(source)), validate_(std::move(validate)),
+          pool_(pool ? std::move(pool) : std::make_shared<HostPool>()), fixed_(prepared.has_value()) {
+        if (prepared) ready(*prepared, generation);
+    }
     ~Stream() override { stop(); }
     Status start(std::uint64_t configuration_generation) override {
         std::lock_guard lock(mutex_);
+        if (fixed_) return Error{ErrorCode::unsupported, "Start fixed eBUS receivers through selected acquisition"};
         if (running_) return Error{ErrorCode::invalid_state, "eBUS stream already started"};
         if (terminal_) return *terminal_;
-        // No unbounded per-restart pools: old leases must be released first.
-        for (const auto& slot : pool_)
-            if (slot && slot.use_count() > 1)
-                return Error{ErrorCode::resource_exhausted, "eBUS retained leases prevent restart"};
-        for (auto& slot : pool_) slot.reset();
-        auto run = source_->start();
+        auto run = source_->start_with_pool(pool_);
         if (!run) return run.error();
-        if (run.value().payload_bytes > frame_limit) {
-            cleanup();
-            return Error{ErrorCode::resource_exhausted, "eBUS payload exceeds copy budget"};
-        }
-        const auto plan = profile::plan_pool(static_cast<std::int64_t>(run.value().payload_bytes),
-            run.value().configuration, pool_size, frame_limit, pool_limit, run.value().format);
-        if (!plan) {
-            cleanup();
-            return plan.error();
-        }
-        try {
-            for (auto& slot : pool_) slot = std::make_shared<std::vector<std::byte>>(plan.value().buffer_bytes);
-        } catch (const std::bad_alloc&) {
-            cleanup();
-            return Error{ErrorCode::resource_exhausted, "eBUS host copy pool allocation failed"};
-        }
-        run_ = run.value();
-        configuration_generation_ = configuration_generation;
-        ++stream_generation_;
-        running_ = true;
-        cancelled_.store(false);
+        ready(run.value(), configuration_generation);
         return {};
     }
     Result<FrameLease> receive(std::chrono::milliseconds timeout) override {
@@ -67,13 +43,17 @@ public:
             // Stop waits at most one 10ms native poll plus bounded validation/copy.
             // The SDK graph cannot be destroyed while a buffer is in use.
             std::unique_lock lock(mutex_);
+            if (auto status = source_->receive_status(); !status) return status.error();
             if (terminal_) return *terminal_;
             if (!running_ || cancelled_.load()) return Error{ErrorCode::stopped, "eBUS stream stopped"};
             const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
             const auto slice = std::clamp(remaining, 0ms, 10ms);
             auto native = source_->next(static_cast<std::uint32_t>(slice.count()));
             if (!native) {
-                if (native.error().code != ErrorCode::timeout) return native.error();
+                if (native.error().code != ErrorCode::timeout) {
+                    if (native.error().code != ErrorCode::stopped) terminal_ = native.error();
+                    return native.error();
+                }
             } else {
                 if (!native.value().buffer) return Error{ErrorCode::io_error, "eBUS returned a null buffer"};
                 auto* buffer = native.value().buffer;
@@ -92,6 +72,8 @@ public:
                     terminal_ = released.error();
                     return *terminal_;
                 }
+                if (auto status = source_->receive_status(); !status) return status.error();
+                if (result) ++statistics_.delivered_frames;
                 if (result || result.error().code != ErrorCode::timeout) return result;
             }
             lock.unlock(); // allow stop to acquire the operation boundary between polls
@@ -120,6 +102,13 @@ public:
         return statistics_;
     }
 private:
+    void ready(RunConfiguration run, std::uint64_t generation) {
+        run_ = run;
+        configuration_generation_ = generation;
+        stream_generation_ = run.generation ? run.generation : stream_generation_ + 1;
+        running_ = true;
+        cancelled_.store(false);
+    }
     void cleanup() {
         auto result = source_->stop();
         if (!result) terminal_ = result.error(); // uncertain cleanup cannot silently restart
@@ -182,13 +171,14 @@ private:
         }
         if (decision.verdict != profile::FrameVerdict::accept)
             return Error{decision.code, "eBUS frame rejected: " + decision.reason};
-        for (auto& slot : pool_) {
-            if (slot.use_count() != 1) continue;
-            if (decision.span_bytes > slot->size())
+        std::lock_guard pool_lock(pool_->mutex);
+        for (auto& slot : pool_->slots) {
+            if (!slot || slot.use_count() != 1) continue;
+            if (decision.span_bytes > slot->bytes.size())
                 return Error{ErrorCode::io_error, "eBUS frame exceeds frozen copy capacity"};
-            std::memcpy(slot->data(), buffer.GetImage()->GetDataPointer(), decision.span_bytes);
+            std::memcpy(slot->bytes.data(), buffer.GetImage()->GetDataPointer(), decision.span_bytes);
             if (facts.representation == mono12 &&
-                !profile::mono12_unused_bits_zero(*slot, decision.row_stride, run_.configuration))
+                !profile::mono12_unused_bits_zero(slot->bytes, decision.row_stride, run_.configuration))
                 return Error{ErrorCode::io_error, "eBUS Mono12 sample has nonzero unused bits"};
             FrameDescriptor descriptor;
             descriptor.width = run_.configuration.width; descriptor.height = run_.configuration.height;
@@ -198,35 +188,87 @@ private:
             descriptor.configuration = run_.configuration;
             descriptor.configuration_generation = configuration_generation_;
             descriptor.stream_generation = stream_generation_;
+            descriptor.source = run_.source;
+            descriptor.product = run_.product;
             // Raw device/reception clocks are deliberately NOT qualified timestamps.
-            ++statistics_.delivered_frames;
-            return FrameLease(descriptor, {slot->data(), decision.span_bytes}, slot);
+            return FrameLease(descriptor, {slot->bytes.data(), decision.span_bytes}, slot);
         }
         ++statistics_.pool_starvation_events;
         return Error{ErrorCode::resource_exhausted, "eBUS host lease pool full"};
     }
     std::shared_ptr<NativeSource> source_;
     const FrameValidator validate_;
+    const std::shared_ptr<HostPool> pool_;
+    const bool fixed_;
     mutable std::mutex mutex_;
     std::atomic<bool> cancelled_{true};
     bool running_{false};
     std::optional<Error> terminal_;
     RunConfiguration run_;
     std::uint64_t stream_generation_{0}, configuration_generation_{0};
-    std::array<std::shared_ptr<std::vector<std::byte>>, pool_size> pool_;
     StreamStatistics statistics_;
 };
+}
+
+HostPool::Slot::Slot(std::size_t size, std::shared_ptr<std::atomic<std::size_t>> counter)
+    : bytes(size), charge(std::move(counter)) {
+    if (charge) charge->fetch_add(size);
+}
+HostPool::Slot::~Slot() {
+    const auto size = bytes.size();
+    std::vector<std::byte>().swap(bytes); // free before making this budget available again
+    if (charge) charge->fetch_sub(size);
+}
+Status HostPool::prepare(const RunConfiguration& run, std::shared_ptr<std::atomic<std::size_t>> counter) {
+    std::lock_guard lock(mutex);
+    for (const auto& slot : slots)
+        if (slot && slot.use_count() > 1)
+            return Error{ErrorCode::resource_exhausted, "eBUS retained leases prevent legacy restart"};
+    slots = {};
+    if (run.payload_bytes > frame_limit)
+        return Error{ErrorCode::resource_exhausted, "eBUS payload exceeds copy budget"};
+    const auto plan = profiles::plan_pool(static_cast<std::int64_t>(run.payload_bytes),
+        run.configuration, host_slots, frame_limit, pool_limit, run.format);
+    if (!plan) return plan.error();
+    try {
+        for (auto& slot : slots) slot = std::make_shared<Slot>(plan.value().buffer_bytes, counter);
+    } catch (const std::bad_alloc&) {
+        slots = {};
+        return Error{ErrorCode::resource_exhausted, "eBUS host copy pool allocation failed"};
+    }
+    return {};
+}
+void HostPool::retire() {
+    std::lock_guard lock(mutex);
+    slots = {};
+}
+Result<RunConfiguration> NativeSource::start_with_pool(const std::shared_ptr<HostPool>& pool) {
+    {
+        std::lock_guard lock(pool->mutex);
+        for (const auto& slot : pool->slots)
+            if (slot && slot.use_count() > 1)
+                return Error{ErrorCode::resource_exhausted, "eBUS retained leases prevent legacy restart"};
+    }
+    auto run = start();
+    if (!run) return run.error();
+    if (auto prepared = pool->prepare(run.value()); !prepared) {
+        auto error = prepared.error();
+        if (auto stopped = stop(); !stopped) error.message += "; cleanup: " + stopped.error().message;
+        return error;
+    }
+    return run;
 }
 
 std::unique_ptr<IFrameStream> make_stream(std::shared_ptr<NativeSource> source) {
     return std::make_unique<Stream>(std::move(source), profiles::mono_free_running::validate_frame);
 }
 std::unique_ptr<IFrameStream> make_stream(std::shared_ptr<NativeSource> source,
-    std::shared_ptr<const profiles::ICameraProfileState> policy) {
+    std::shared_ptr<const profiles::ICameraProfileState> policy, std::shared_ptr<HostPool> pool,
+    std::optional<RunConfiguration> prepared, std::uint64_t generation) {
     if (!policy) throw std::invalid_argument("Pleora stream requires profile state");
     return std::make_unique<Stream>(std::move(source),
         [policy = std::move(policy)](const profiles::NativeFrameFacts& facts, const CameraConfiguration& frozen, PixelRepresentation format) {
             return policy->validate_frame(facts, frozen, format);
-        });
+        }, std::move(pool), prepared, generation);
 }
 } // namespace gige_mel::backend::pleora

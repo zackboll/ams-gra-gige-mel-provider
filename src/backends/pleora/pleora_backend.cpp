@@ -1,7 +1,7 @@
 #include "pleora_backend.hpp"
 #include "pleora_features.hpp"
 #include "pleora_license.hpp"
-#include "pleora_stream.hpp"
+#include "pleora_device.hpp"
 #include "pleora_private.hpp"
 #include "pleora_registers.hpp"
 
@@ -16,14 +16,15 @@
 #include <PvGenBoolean.h>
 
 #include <atomic>
+#include <arpa/inet.h>
 #include <map>
 #include <mutex>
 #include <new>
 #include <stdexcept>
+#include <thread>
 
 namespace gige_mel::backend::pleora {
 namespace {
-namespace profile = profiles;
 std::mutex ownership_mutex;
 std::map<std::string, std::weak_ptr<void>, std::less<>> ownership;
 
@@ -32,199 +33,153 @@ struct Link final : PvDeviceEventSink {
     void OnLinkDisconnected(PvDevice*) override { lost.store(true); }
 };
 
-struct State {
-    std::mutex mutex;
-    Link link;
-    std::unique_ptr<PvDeviceGEV> device;
-    std::unique_ptr<PvStreamGEV> stream;
-    std::unique_ptr<PvPipeline> pipeline;
-    std::shared_ptr<void> reservation;
-    std::weak_ptr<NativeSource> source;
-    // Retain the selected profile until after policy destruction.
-    std::shared_ptr<const profiles::ICameraProfile> profile_owner;
-    std::shared_ptr<const profiles::ICameraProfileState> policy;
-    CameraCapabilities capabilities;
-    std::optional<Error> fault;
-    bool closed{false}, registered{false}, enabled{false}, command_attempted{false};
-
-    Status connected() const {
-        if (closed) return Error{ErrorCode::stopped, "eBUS device logically closed"};
-        if (fault) return *fault;
-        if (link.lost.load() || !device || !device->IsConnected())
-            return Error{ErrorCode::disconnected, "eBUS device connection lost; close and reopen"};
-        return {};
-    }
-    // All callers hold mutex. Every attempted acquisition command is paired
-    // with stop, including failed/uncertain starts. Failure retires this session.
-    Status stop_locked() {
-        std::optional<Error> first;
-        const auto record = [&](Status s) { if (!s && !first) first = s.error(); };
-        if (device && command_attempted) {
-            Features features(*device->GetParameters());
-            record(features.command("AcquisitionStop"));
-            command_attempted = false;
-        }
-        if (device && enabled) {
-            record(checked(device->StreamDisable(), "StreamDisable"));
-            enabled = false;
-        }
-        if (pipeline) {
-            if (pipeline->IsStarted()) record(checked(pipeline->Stop(), "pipeline stop"));
-            pipeline.reset();
-        }
-        if (stream) {
-            record(checked(stream->Close(), "stream close"));
-            stream.reset();
-        }
-        if (first) { fault = *first; return *first; }
-        return {};
-    }
-    Status close_locked() {
-        if (closed) return fault ? Status(*fault) : Status{};
-        auto result = stop_locked();
-        if (device) {
-            if (registered) {
-                auto unregistered = checked(device->UnregisterEventSink(&link), "unregister link sink");
-                if (result && !unregistered) result = unregistered;
-                registered = false;
-            }
-            auto disconnected = checked(device->Disconnect(), "Disconnect");
-            if (result && !disconnected) result = disconnected;
-            device.reset(); // finish heartbeat teardown before releasing reservation
-        }
-        closed = true;
-        if (!result) fault = result.error();
-        reservation.reset();
-        return result;
-    }
-    ~State() {
-        try { (void)close_locked(); } catch (...) {
-            if (device && registered) (void)device->UnregisterEventSink(&link);
-            pipeline.reset(); stream.reset(); device.reset();
-        }
-    }
-};
-
-class Source final : public NativeSource {
+class Receiver final : public NativeReceiver {
 public:
-    explicit Source(std::shared_ptr<State> state) : state_(std::move(state)) {}
-    ~Source() override { try { (void)stop(); } catch (...) {} }
-    Result<RunConfiguration> start() override {
-        std::lock_guard lock(state_->mutex);
-        if (auto s = state_->connected(); !s) return s.error();
-        if (state_->pipeline) return Error{ErrorCode::busy, "eBUS acquisition already active"};
-        Features features(*state_->device->GetParameters());
-        auto frozen = state_->policy->preflight(features);
-        if (!frozen) return frozen.error();
-        auto payload = features.read_integer("PayloadSize");
-        if (!payload) return payload.error();
-        auto plan = profile::plan_pool(payload.value(), frozen.value(), 8, 64 * 1024 * 1024,
-                                      256 * 1024 * 1024, state_->capabilities.representation);
-        if (!plan) return plan.error();
-        // Cleanup is required even if stream setup or the start acknowledgement
-        // fails. No packet-size negotiation, persistent feature write or retry.
-        struct Rollback {
-            State& state;
-            bool committed{false};
-            ~Rollback() { if (!committed) (void)state.stop_locked(); }
-        } rollback{*state_};
-        state_->stream = std::make_unique<PvStreamGEV>();
-        auto r = state_->stream->Open(state_->device->GetIPAddress());
-        if (!r.IsOK()) return native_error(r, "stream open");
-        r = state_->device->SetStreamDestination(state_->stream->GetLocalIPAddress(), state_->stream->GetLocalPort());
-        if (!r.IsOK()) return native_error(r, "SetStreamDestination");
-        state_->pipeline = std::make_unique<PvPipeline>(state_->stream.get());
-        state_->pipeline->SetHandleBufferTooSmall(false); // never grow beyond admitted budget
-        state_->pipeline->SetBufferSize(static_cast<std::uint32_t>(plan.value().buffer_bytes));
-        r = state_->pipeline->SetBufferCount(8);
-        if (!r.IsOK()) return native_error(r, "SetBufferCount");
-        r = state_->pipeline->Start();
-        if (!r.IsOK()) return native_error(r, "pipeline start");
-        state_->enabled = true; // StreamEnable may have taken effect despite failure
-        r = state_->device->StreamEnable();
-        if (!r.IsOK()) return native_error(r, "StreamEnable");
-        state_->command_attempted = true;
-        if (auto s = features.command("AcquisitionStart"); !s) return s.error();
-        if (auto s = state_->connected(); !s) return s.error();
-        rollback.committed = true;
-        return RunConfiguration{frozen.value(), state_->capabilities.representation, plan.value().buffer_bytes};
+    explicit Receiver(PvString ip) : ip_(std::move(ip)) {}
+    Result<Destination> open(std::uint32_t channel, bool fixed) override {
+        stream_ = std::make_unique<PvStreamGEV>();
+        auto opened = fixed ? stream_->Open(ip_, 0, static_cast<std::uint16_t>(channel), PvString(), native_slots)
+                            : stream_->Open(ip_);
+        if (auto s = checked(opened, "stream open"); !s) return s.error();
+        if (fixed) {
+            auto* parameters = stream_->GetParameters();
+            auto* resend = parameters ? parameters->GetBoolean("RequestMissingPackets") : nullptr;
+            if (!resend) return Error{ErrorCode::unsupported, "eBUS fixed receiver resend policy unavailable"};
+            if (auto s = checked(resend->SetValue(false), "disable fixed receiver resend"); !s) return s.error();
+            bool enabled = true;
+            if (auto s = checked(resend->GetValue(enabled), "read fixed receiver resend policy"); !s) return s.error();
+            if (enabled) return Error{ErrorCode::io_error, "eBUS fixed receiver resend remained enabled"};
+        }
+        in_addr address{};
+        const auto local = stream_->GetLocalIPAddress();
+        const auto port = stream_->GetLocalPort();
+        if (inet_pton(AF_INET, local.GetAscii(), &address) != 1 || !address.s_addr || !port)
+            return Error{ErrorCode::io_error, "eBUS stream returned an invalid local endpoint"};
+        return Destination{ntohl(address.s_addr), port};
     }
-    Result<NativeBuffer> next(std::uint32_t timeout_ms) override {
-        std::unique_lock lock(state_->mutex);
-        if (auto s = state_->connected(); !s) return s.error();
-        if (!state_->pipeline) return Error{ErrorCode::stopped, "eBUS acquisition stopped"};
+    Status prepare(std::size_t bytes, bool fixed) override {
+        pipeline_ = std::make_unique<PvPipeline>(stream_.get());
+        pipeline_->SetHandleBufferTooSmall(false);
+        pipeline_->SetBufferSize(static_cast<std::uint32_t>(bytes));
+        if (auto s = checked(pipeline_->SetBufferCount(native_slots), "SetBufferCount"); !s) return s;
+        if (auto s = checked(pipeline_->Start(), "pipeline start"); !s) return s;
+        if (fixed) {
+            using namespace std::chrono_literals;
+            const auto deadline = std::chrono::steady_clock::now() + 250ms;
+            while (stream_->GetQueuedBufferCount() < native_slots) {
+                if (std::chrono::steady_clock::now() >= deadline)
+                    return Error{ErrorCode::resource_exhausted, "eBUS native receive pool did not become ready"};
+                std::this_thread::sleep_for(1ms);
+            }
+        }
+        return {};
+    }
+    Result<NativeBuffer> next(std::uint32_t ms) override {
         PvBuffer* buffer = nullptr;
         PvResult operation;
-        const auto r = state_->pipeline->RetrieveNextBuffer(&buffer, timeout_ms, &operation);
-        if (!r.IsOK()) {
-            auto error = native_error(r, "RetrieveNextBuffer");
-            if (error.code != ErrorCode::timeout) state_->fault = error;
-            return error;
-        }
-        if (!buffer) return Error{ErrorCode::io_error, "eBUS retrieval succeeded without buffer"};
-        buffer_guard_ = std::move(lock); // pin graph until the receiving thread releases
+        auto result = checked(pipeline_->RetrieveNextBuffer(&buffer, ms, &operation), "RetrieveNextBuffer");
+        if (!result) return result.error();
         return NativeBuffer{buffer, operation};
     }
-    Status release(PvBuffer* buffer) override {
-        auto guard = std::move(buffer_guard_);
-        auto result = checked(state_->pipeline->ReleaseBuffer(buffer), "ReleaseBuffer");
-        if (!result) state_->fault = result.error();
-        return result;
-    }
-    Status stop() override {
-        std::lock_guard lock(state_->mutex);
-        return state_->stop_locked();
+    Status release(PvBuffer* buffer) override { return checked(pipeline_->ReleaseBuffer(buffer), "ReleaseBuffer"); }
+    Status retire() override {
+        Status status;
+        if (pipeline_) {
+            if (pipeline_->IsStarted()) status = checked(pipeline_->Stop(), "pipeline stop");
+            pipeline_.reset();
+        }
+        if (stream_) {
+            if (stream_->IsOpen()) {
+                auto closed = checked(stream_->Close(), "stream close");
+                if (!closed) {
+                    if (status) status = closed;
+                    else status = Error{status.error().code, status.error().message + "; " + closed.error().message};
+                }
+            }
+            stream_.reset();
+        }
+        return status;
     }
 private:
-    std::shared_ptr<State> state_;
-    std::unique_lock<std::mutex> buffer_guard_;
+    const PvString ip_;
+    std::unique_ptr<PvStreamGEV> stream_;
+    std::unique_ptr<PvPipeline> pipeline_;
 };
 
-class Device final : public ICameraDevice, public device_registers::IRegisterDevice {
+class EbusDevice final : public NativeDevice {
 public:
-    explicit Device(std::shared_ptr<State> state) : state_(std::move(state)) {}
-    ~Device() override { try { (void)close(); } catch (...) {} }
-    CameraCapabilities capabilities() const override { return state_->capabilities; }
-    device_registers::Status with_registers(
-        const std::function<device_registers::Status(device_registers::IDeviceRegisters&)>& operation) override {
-        if (!operation) return Error{ErrorCode::invalid_argument, "empty register transaction"};
-        std::lock_guard lock(state_->mutex);
-        if (auto s = state_->connected(); !s) return s.error();
-        Registers registers(*state_->device, [&] { return state_->connected(); });
+    EbusDevice() : device_(std::make_unique<PvDeviceGEV>()) {}
+    ~EbusDevice() override { try { (void)close(); } catch (...) { device_.reset(); } }
+    Status connect(const PvDeviceInfoGEV* selected) {
+        if (auto s = configure_device_policy(*device_); !s) return s;
+        if (auto s = checked(device_->Connect(selected, PvAccessExclusive), "exclusive Connect"); !s) return s;
+        if (auto s = checked(device_->RegisterEventSink(&link_), "register link sink"); !s) return s;
+        registered_ = true;
+        features_.emplace(*device_->GetParameters());
+        return {};
+    }
+    Features& features() override { return *features_; }
+    bool lost() const noexcept override { return link_.lost.load(); }
+    bool connected() const override { return device_ && device_->IsConnected(); }
+    Status close() override {
+        if (!device_) return {};
+        Status status;
+        if (registered_) status = checked(device_->UnregisterEventSink(&link_), "unregister link sink");
+        features_.reset();
+        if (device_->IsConnected()) {
+            auto disconnected = checked(device_->Disconnect(), "Disconnect");
+            if (!disconnected) {
+                if (status) status = disconnected;
+                else status = Error{status.error().code, status.error().message + "; " + disconnected.error().message};
+            }
+        }
+        device_.reset(); // drains SDK/link events before the reservation is released
+        return status;
+    }
+    NativeSequencing sequencing() const noexcept override {
+        // Neither independent active retirement nor live join is established
+        // by the pinned SDK signatures or controlled PvBuffer qualification.
+        return {};
+    }
+    Result<std::uint32_t> channel_count() override { return read_register(0x904); }
+    Result<std::int64_t> selector() override { return features().read_selector("GevStreamChannelSelector"); }
+    Status select(std::int64_t value) override { return features().write_selector("GevStreamChannelSelector", value); }
+    Result<Destination> destination(std::uint32_t channel) override {
+        const std::int64_t port_address = 0xd00 + 0x40 * static_cast<std::int64_t>(channel);
+        auto port = read_register(port_address);
+        if (!port) return port.error();
+        auto address = read_register(port_address + 0x18);
+        if (!address) return address.error();
+        return Destination{address.value(), static_cast<std::uint16_t>(port.value() & 0xffffu)};
+    }
+    Status destination(std::uint32_t channel, Destination d) override {
+        if (d == Destination{}) return checked(device_->ResetStreamDestination(channel), "ResetStreamDestination");
+        const in_addr address{htonl(d.address)};
+        char ip[INET_ADDRSTRLEN];
+        if (!inet_ntop(AF_INET, &address, ip, sizeof ip)) return Error{ErrorCode::io_error, "Invalid eBUS IPv4 destination"};
+        return checked(device_->SetStreamDestination(PvString(ip), d.port, channel), "SetStreamDestination");
+    }
+    Status streaming(bool enable) override {
+        return enable ? checked(device_->StreamEnable(), "StreamEnable") : checked(device_->StreamDisable(), "StreamDisable");
+    }
+    Status acquisition(bool start) override { return features().command(start ? "AcquisitionStart" : "AcquisitionStop"); }
+    std::unique_ptr<NativeReceiver> receiver() override { return std::make_unique<Receiver>(device_->GetIPAddress()); }
+    device_registers::Status registers(
+        const std::function<device_registers::Status(device_registers::IDeviceRegisters&)>& operation,
+        const profiles::ConnectionCheck& guard) override {
+        Registers registers(*device_, guard);
         return operation(registers);
     }
-    Result<CameraConfiguration> configuration() const override {
-        std::lock_guard lock(state_->mutex);
-        if (auto s = state_->connected(); !s) return s.error();
-        if (state_->pipeline) return Error{ErrorCode::busy, "eBUS configuration snapshot requires stopped acquisition"};
-        Features features(*state_->device->GetParameters());
-        return state_->policy->configuration(features, [&] { return state_->connected(); });
-    }
-    Result<CameraConfiguration> apply(const CameraConfiguration& request) override {
-        std::lock_guard lock(state_->mutex);
-        if (auto s = state_->connected(); !s) return s.error();
-        if (state_->pipeline) return Error{ErrorCode::busy, "eBUS configuration writes require stopped acquisition"};
-        Features features(*state_->device->GetParameters());
-        return state_->policy->apply(features, request,
-            [&] { return state_->connected(); }, [&](std::string_view) { return state_->connected(); });
-    }
-    Result<std::unique_ptr<IFrameStream>> create_stream() override {
-        std::lock_guard lock(state_->mutex);
-        if (auto s = state_->connected(); !s) return s.error();
-        if (!state_->source.expired()) return Error{ErrorCode::busy, "eBUS device already has a stream"};
-        auto source = std::make_shared<Source>(state_);
-        state_->source = source;
-        return make_stream(std::move(source), state_->policy);
-    }
-    Status close() override {
-        // Do not destroy a retrieved PvBuffer while Stream copies it. Serialize
-        // logical close through the same stream boundary as native stop.
-        // Source's buffer ownership guard below drains any in-flight retrieval.
-        std::lock_guard lock(state_->mutex);
-        return state_->close_locked();
-    }
 private:
-    std::shared_ptr<State> state_;
+    Result<std::uint32_t> read_register(std::int64_t address) {
+        std::uint32_t value = 0;
+        if (auto s = checked(device_->ReadRegister(address, value), "read GigE bootstrap register"); !s) return s.error();
+        return value;
+    }
+    Link link_;
+    std::unique_ptr<PvDeviceGEV> device_;
+    std::optional<Features> features_;
+    bool registered_{false};
 };
 
 class Backend final : public ICameraBackend {
@@ -258,14 +213,13 @@ public:
             return Error{ErrorCode::invalid_argument, "eBUS open requires exact discovered MAC address"};
         if (compiled_version() != runtime_version())
             return Error{ErrorCode::unsupported, "eBUS header/runtime version mismatch; no open attempted"};
-        auto state = std::make_shared<State>();
-        state->profile_owner = profile_;
+        std::shared_ptr<void> reservation;
         {
             std::lock_guard lock(ownership_mutex);
             auto& held = ownership[std::string(id)];
             if (!held.expired()) return Error{ErrorCode::busy, "eBUS camera already owned in this process"};
-            state->reservation = std::make_shared<int>(0);
-            held = state->reservation;
+            reservation = std::make_shared<int>(0);
+            held = reservation;
         }
         PvSystem system;
         system.SetDetectionTimeout(1000);
@@ -277,16 +231,13 @@ public:
         }
         if (!selected) return Error{ErrorCode::not_found, "eBUS exact MAC not discovered"};
         const LicenseStatus license{selected->IsLicenseValid(), selected->GetLicenseMessage().GetAscii()};
+        std::unique_ptr<EbusDevice> device;
         auto connected = connect_with_license(license, options_, [&]() -> Status {
-            state->device = std::make_unique<PvDeviceGEV>();
-            if (auto s = configure_device_policy(*state->device); !s) return s;
-            return checked(state->device->Connect(selected, PvAccessExclusive), "exclusive Connect");
+            device = std::make_unique<EbusDevice>();
+            return device->connect(selected);
         });
         if (!connected) return connected.error();
-        auto r = state->device->RegisterEventSink(&state->link);
-        if (!r.IsOK()) return native_error(r, "register link sink");
-        state->registered = true;
-        Features features(*state->device->GetParameters());
+        auto& features = device->features();
         if (options_.diagnostic) {
             const auto report = [&](std::string_view name, const std::string& value) {
                 options_.diagnostic(std::string(name) + "=" + value);
@@ -299,15 +250,7 @@ public:
                 report(name, value ? value.value() : value.error().message);
             }
         }
-        auto policy = profile_->open(features);
-        if (!policy) return policy.error();
-        if (!policy.value()) return Error{ErrorCode::invalid_state, "profile open returned null state"};
-        if (policy.value()->native_image_plan())
-            return Error{ErrorCode::unsupported, "Pleora does not implement fixed native image transport plans"};
-        if (auto s = state->connected(); !s) return s.error();
-        state->policy = std::move(policy).value();
-        state->capabilities = state->policy->capabilities();
-        return std::shared_ptr<ICameraDevice>(std::make_shared<Device>(std::move(state)));
+        return admit_device(std::move(device), profile_, std::move(reservation));
     }
 private:
     Options options_;

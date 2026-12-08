@@ -32,6 +32,8 @@ public:
     Status write_integer(std::string_view name, std::int64_t value) override;
     Status write_float(std::string_view name, double value) override;
     Status command(std::string_view name);
+    Result<std::int64_t> read_selector(std::string_view name);
+    Status write_selector(std::string_view name, std::int64_t value);
 private:
     Result<PV_GENAPI_NS::INode*> parameter(std::string_view name, bool readable, bool writable);
     PvGenParameterArray* parameters_{nullptr};

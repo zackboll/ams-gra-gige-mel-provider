@@ -2,6 +2,7 @@
 #include "aravis_virtual_clock.hpp"
 #include "profiles/mono_free_running.hpp"
 #include "support/aravis_multistream_wire.hpp"
+#include "support/native_image_test_profile.hpp"
 
 #include <gige_mel/provider.hpp>
 #include <irmel/library/c2/C2Channel.h>
@@ -50,88 +51,10 @@ template<class Predicate> void eventually(Predicate predicate, std::string_view 
     }
 }
 
-class State final : public p::ICameraProfileState {
-public:
-    explicit State(p::NativeImagePlan plan) : plan_(std::move(plan)) {}
-    b::CameraCapabilities capabilities() const override { return {}; }
-    b::Result<b::CameraConfiguration> configuration(b::device_features::IDeviceFeatures&, const p::ConnectionCheck&) const override {
-        return unsupported();
-    }
-    b::Result<b::CameraConfiguration> apply(b::device_features::IDeviceFeatures&, const b::CameraConfiguration&,
-                                             const p::ConnectionCheck&, const p::BeforeWrite&) const override { return unsupported(); }
-    b::Result<b::CameraConfiguration> preflight(b::device_features::IDeviceFeatures&) const override { return unsupported(); }
-    p::FrameDecision validate_frame(const p::NativeFrameFacts& f, const b::CameraConfiguration& c, b::PixelRepresentation r) const override {
-        return p::mono_free_running::validate_frame(f, c, r);
-    }
-    std::optional<p::NativeImagePlan> native_image_plan() const override { return plan_; }
-    b::Status verify_native_image(b::device_features::IDeviceFeatures& f, const p::NativeImageTransport& entry) const override {
-        const auto& c = entry.image.configuration;
-        const auto r = entry.image.representation;
-        const auto expected_pfnc = r == b::float32 ? p::pfnc_mono32f : p::pfnc_mono16;
-        const std::pair<std::string_view, std::int64_t> settings[] = {
-            {"Width", c.width}, {"Height", c.height}, {"OffsetX", c.offset_x}, {"OffsetY", c.offset_y},
-            {"PayloadSize", entry.payload_bytes}};
-        for (const auto& [feature, expected] : settings) {
-            auto got = f.read_integer(feature);
-            if (!got) return got.error();
-            if (got.value() != expected) return mismatch(feature);
-        }
-        auto code = f.read_enum_value("PixelFormat");
-        if (!code) return code.error();
-        if (code.value() != expected_pfnc) return mismatch("PixelFormat PFNC");
-        for (const auto& [feature, expected] : std::array<std::pair<std::string_view, std::string_view>, 3>{{
-                 {"PixelFormat", r == b::float32 ? "Mono32f" : "Mono16"},
-                 {"DeviceStreamChannelEndianness", "LittleEndian"}, {"AcquisitionMode", "Continuous"}}}) {
-            auto got = f.read_string_or_enum(feature);
-            if (!got) return got.error();
-            if (got.value() != expected) return mismatch(feature);
-        }
-        auto exposure = f.read_float_feature("ExposureTime", b::device_features::ReadAccess::readable);
-        if (!exposure) return exposure.error();
-        auto rate = f.read_float_feature("AcquisitionFrameRate", b::device_features::ReadAccess::readable);
-        if (!rate) return rate.error();
-        if (exposure.value().value != std::chrono::duration<double, std::micro>(c.exposure).count()) return mismatch("ExposureTime");
-        if (rate.value().value != c.frame_rate_hz) return mismatch("AcquisitionFrameRate");
-        return {};
-    }
-private:
-    static b::Error unsupported() { return {b::ErrorCode::unsupported, "Use fixed native products"}; }
-    static b::Error mismatch(std::string_view feature) {
-        return {b::ErrorCode::unsupported, "Controlled profile evidence mismatch: " + std::string(feature)};
-    }
-    const p::NativeImagePlan plan_;
-};
-
-class Profile final : public p::ICameraProfile {
-public:
-    Profile(const std::array<wire::Image, 2>& images, bool live_join, bool invalid) {
-        plan_.select_while_acquiring = plan_.retire_while_acquiring = true;
-        plan_.join_while_acquiring = live_join;
-        for (unsigned i = 0; i < images.size(); ++i) {
-            const auto& g = images[i];
-            b::CameraConfiguration c;
-            c.width = g.width; c.height = g.height; c.exposure = 1ms; c.frame_rate_hz = 50;
-            plan_.transports.push_back({i, {{invalid ? 100u : 100u + i * 100u}, {i},
-                g.format == wire::float32 ? b::float32 : b::mono16, c, {}, {}}, g.payload});
-        }
-    }
-    std::string_view id() const noexcept override { return "controlled_two_gvsp_v1"; }
-    b::Result<std::shared_ptr<const p::ICameraProfileState>> open(b::device_features::IDeviceFeatures& f) const override {
-        for (const auto& [feature, expected] : std::array<std::pair<std::string_view, std::string_view>, 2>{{
-                 {"DeviceVendorName", "ProjectFixture"}, {"DeviceModelName", "TwoGvsp"}}}) {
-            auto got = f.read_string_or_enum(feature);
-            if (!got) return got.error();
-            if (got.value() != expected) return b::Error{b::ErrorCode::unsupported, "Not the controlled camera model"};
-        }
-        return std::shared_ptr<const p::ICameraProfileState>(std::make_shared<State>(plan_));
-    }
-private:
-    p::NativeImagePlan plan_;
-};
 
 auto backend(const std::array<wire::Image, 2>& images = mixed, ar::TestHooks hooks = {}, bool join = true, bool invalid = false) {
     return ar::make_backend_for_interface({"GigEVision", []() -> ArvInterface* { return arv_gv_interface_get_instance(); }},
-        std::move(hooks), std::make_shared<Profile>(images, join, invalid));
+        std::move(hooks), std::make_shared<native_image_test_profile::Profile>(images, join, invalid));
 }
 
 std::vector<unsigned> commands(const wire::Camera& camera) {

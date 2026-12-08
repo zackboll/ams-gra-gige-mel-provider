@@ -158,6 +158,16 @@ void integer_type_access_and_live_grid() {
     CHECK(take(view.read_integer("SignedInteger")) == std::numeric_limits<std::int64_t>::max());
     CHECK(view.write_integer("SignedInteger", std::numeric_limits<std::int64_t>::min()));
     CHECK(take(view.read_integer("SignedInteger")) == std::numeric_limits<std::int64_t>::min());
+    const auto saved = take(view.read_selector("TriggerMode"));
+    CHECK(saved == 0 && view.write_selector("TriggerMode", 1));
+    CHECK(take(view.read_selector("TriggerMode")) == 1);
+    CHECK(view.write_selector("TriggerMode", saved));
+    CHECK(take(view.read_selector("TriggerMode")) == saved);
+    CHECK(!view.write_selector("TriggerMode", 99));
+    CHECK(take(view.read_selector("TriggerMode")) == saved);
+    CHECK(take(view.read_selector("SignedInteger")) == std::numeric_limits<std::int64_t>::min());
+    CHECK(view.write_selector("SignedInteger", 1) && take(view.read_selector("SignedInteger")) == 1);
+    CHECK(!view.read_selector("ExposureTime"));
 }
 
 void float_native_increment_modes_and_checked_writes() {

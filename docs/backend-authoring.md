@@ -40,8 +40,9 @@ access in `*_features.cpp`, and stream execution, frame admission dispatch and
 lease mechanics in `*_stream.cpp` when those roles warrant separate files.
 Use private headers for the minimum state and operations shared across units.
 For example, Aravis shares device/stream lifecycle state but does not expose its
-concrete stream, native run or lease types. Pleora's stream wraps a native source;
-the eBUS device and pipeline coordination remain together. Synthetic needs no
+concrete stream, native run or lease types. Pleora's `pleora_device.cpp` owns the
+shared command and receiver transaction; `pleora_backend.cpp` translates native
+operations and `pleora_stream.cpp` owns validation and host-copy delivery. Synthetic needs no
 private feature service or factory header. See the [responsibility matrix](tasks/GIGE-MEL-048-design.md#baseline-review).
 
 Return project-owned `Error` values from native failures without erasing the
@@ -51,6 +52,13 @@ needed to preserve its bytes, which is not necessarily the stream or profile.
 Keep fixture setup under `tests/support/` and vendor dependencies confined to
 optional internal targets. Shared source organization does not imply identical
 device IDs, transport behavior, or hardware qualification.
+
+The [Pleora fixed-plan audit](tasks/GIGE-MEL-MSTREAM-004-design.md) shows why
+channel-indexed destination APIs do not imply channel-indexed parameter locks.
+Keep device commands, selector operations and membership serialized, but pin
+borrowed native buffers only under receiver-local synchronization. Do not expose
+native fixed-plan admission until independent retirement is qualified, and never
+use a staged or retained host pool as a reason to stop a healthy peer.
 
 Keep these evidence categories distinct:
 

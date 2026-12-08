@@ -358,4 +358,26 @@ Status Features::command(std::string_view name) {
     });
 }
 
+Result<std::int64_t> Features::read_selector(std::string_view name) {
+    return guarded("read selector", name, [&]() -> Result<std::int64_t> {
+        auto node = parameter(name, true, false);
+        if (!node) return node.error();
+        if (node.value()->GetPrincipalInterfaceType() == native::intfIEnumeration)
+            return read_enum_value(name);
+        return read_integer(name);
+    });
+}
+Status Features::write_selector(std::string_view name, std::int64_t value) {
+    return guarded("write selector", name, [&]() -> Status {
+        auto node = parameter(name, true, true);
+        if (!node) return node.error();
+        if (node.value()->GetPrincipalInterfaceType() != native::intfIEnumeration)
+            return write_integer(name, value);
+        auto enumeration = typed<native::IEnumeration>(node.value(), native::intfIEnumeration, name, "an enumeration");
+        if (!enumeration) return enumeration.error();
+        enumeration.value()->SetIntValue(value, true);
+        return {};
+    });
+}
+
 } // namespace gige_mel::backend::pleora

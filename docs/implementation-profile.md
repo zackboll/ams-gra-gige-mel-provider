@@ -1,5 +1,14 @@
 # Experimental image-stream profile, version 0.1
 
+## Pleora receiver ownership (GIGE-MEL-MSTREAM-004)
+
+The Pleora selected-acquisition coordinator consumes the same `NativeImagePlan`
+as Aravis. Its controlled SDK fixture tests independent native buffers and host
+leases, a camera-wide command pair, destination ownership and the existing MEL
+product routes. Real eBUS multi-stream reception is not qualified, so production
+fixed-plan admission remains disabled. See the [design audit](tasks/GIGE-MEL-MSTREAM-004-design.md)
+and [validation record](tasks/GIGE-MEL-MSTREAM-004-validation.md).
+
 ## Native Aravis receivers under one Control (GIGE-MEL-MSTREAM-003)
 
 The controlled two-channel model qualifies native batch start and sequential

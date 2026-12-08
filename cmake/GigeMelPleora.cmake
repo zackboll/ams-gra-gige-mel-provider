@@ -45,6 +45,7 @@ foreach(component GenApi GCBase)
 endforeach()
 add_library(gige_mel_pleora STATIC
   src/backends/pleora/pleora_backend.cpp
+  src/backends/pleora/pleora_device.cpp
   src/backends/pleora/pleora_stream.cpp
   src/backends/pleora/pleora_features.cpp)
 target_include_directories(gige_mel_pleora PRIVATE "${PROJECT_SOURCE_DIR}/src")
@@ -86,6 +87,18 @@ if(BUILD_TESTING)
     "LINKER:-rpath-link,${pleora_root}/lib"
     "LINKER:-rpath-link,${pleora_root}/lib/genicam/bin/Linux64_x64")
   add_test(NAME pleora_adapter_contract COMMAND pleora_adapter_tests)
+  add_executable(pleora_multistream_contract tests/pleora_multistream_contract.cpp
+    tests/support/aravis_multistream_wire.cpp tests/support/aravis_virtual_clock.cpp)
+  target_include_directories(pleora_multistream_contract PRIVATE "${PROJECT_SOURCE_DIR}/src")
+  target_include_directories(pleora_multistream_contract SYSTEM PRIVATE "${pleora_include}" "${GIGE_MEL_PLEORA_GENICAM_INCLUDE_DIR}")
+  target_link_libraries(pleora_multistream_contract PRIVATE gige_mel_pleora gige_mel_provider gige_mel_build_options ${pleora_libraries})
+  if(GIGE_MEL_BUILD_ARAVIS)
+    target_compile_definitions(pleora_multistream_contract PRIVATE GIGE_MEL_CROSS_BACKEND=1)
+    target_link_libraries(pleora_multistream_contract PRIVATE gige_mel_aravis PkgConfig::GIGE_MEL_ARAVIS)
+  endif()
+  add_test(NAME pleora_multistream_contract COMMAND pleora_multistream_contract)
+  set_tests_properties(pleora_multistream_contract PROPERTIES TIMEOUT 60 RESOURCE_LOCK gige_gvcp_loopback_3956
+    ENVIRONMENT "LD_LIBRARY_PATH=${pleora_runtime};GENICAM_ROOT_V3_4=${pleora_root}/lib/genicam;GENICAM_CACHE_V3_4=${CMAKE_CURRENT_BINARY_DIR}/genicam-cache")
   add_executable(pleora_register_tests tests/pleora_register_tests.cpp)
   target_include_directories(pleora_register_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
   target_include_directories(pleora_register_tests SYSTEM PRIVATE "${pleora_include}" "${GIGE_MEL_PLEORA_GENICAM_INCLUDE_DIR}")
@@ -138,7 +151,7 @@ if(BUILD_TESTING)
     set_tests_properties(pleora_hardware_contract PROPERTIES TIMEOUT 180 LABELS hardware RESOURCE_LOCK gige_physical_camera
       ENVIRONMENT "LD_LIBRARY_PATH=${pleora_runtime};GENICAM_ROOT_V3_4=${pleora_root}/lib/genicam;GENICAM_CACHE_V3_4=${CMAKE_CURRENT_BINARY_DIR}/genicam-cache")
   endif()
-  foreach(target pleora_contract_tests pleora_hardware_contract pleora_mel_contract)
+  foreach(target pleora_contract_tests pleora_hardware_contract pleora_mel_contract pleora_multistream_contract)
     target_link_options(${target} PRIVATE "LINKER:-rpath-link,${pleora_root}/lib"
       "LINKER:-rpath-link,${pleora_root}/lib/genicam/bin/Linux64_x64")
   endforeach()
