@@ -532,6 +532,8 @@ private:
                                                     "': " + admitted->error().message);
         auto state = std::move(*admitted).value();
         if (!state) return fail(ErrorCode::invalid_state, "profile open returned null state");
+        if (state->native_image_plan())
+            return fail(ErrorCode::unsupported, "GenTL does not implement fixed native image transport plans");
         const auto caps = state->capabilities();
         // Every allocation precedes the transfer. If one fails, the local
         // chain (the original owner) is cleaned up exactly once by open().

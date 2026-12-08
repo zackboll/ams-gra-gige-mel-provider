@@ -2,6 +2,7 @@
 // header: these timestamps are TEST MODEL values, never camera time.
 #include "aravis_virtual_clock.hpp"
 
+#include <algorithm>
 #include <limits>
 #include <string>
 #include <utility>
@@ -14,22 +15,25 @@ namespace {
 // lease, whose own owner (the adapter's LeasedBuffer) requeues or frees the
 // SDK buffer exactly once.
 struct SourceHold {
-    SourceHold(backend::FrameLease original, std::shared_ptr<Ledger> observed) noexcept
-        : lease(std::move(original)), ledger(std::move(observed)) {}
+    SourceHold(backend::FrameLease original, std::shared_ptr<Ledger> observed, std::uint64_t r, std::uint64_t s) noexcept
+        : lease(std::move(original)), ledger(std::move(observed)), run(r), sequence(s) {}
     ~SourceHold() {
         { backend::FrameLease ended = std::move(lease); } // SDK lease ends here
-        ledger->note_release();
+        ledger->note_release(run, sequence);
     }
     SourceHold(const SourceHold&) = delete;
     SourceHold& operator=(const SourceHold&) = delete;
     backend::FrameLease lease;
     std::shared_ptr<Ledger> ledger;
+    std::uint64_t run, sequence;
 };
 
 class Stream final : public backend::IFrameStream {
 public:
-    Stream(std::unique_ptr<backend::IFrameStream> inner, std::shared_ptr<const Clock> clock, std::shared_ptr<Ledger> ledger)
-        : inner_(std::move(inner)), clock_(std::move(clock)), ledger_(std::move(ledger)) {}
+    Stream(std::unique_ptr<backend::IFrameStream> inner, std::shared_ptr<const Clock> clock,
+           std::shared_ptr<Ledger> ledger, bool running = false)
+        : inner_(std::move(inner)), clock_(std::move(clock)), ledger_(std::move(ledger)),
+          run_(running ? ledger_->begin_run() : 0) {}
     backend::Status start(std::uint64_t configuration_generation) override {
         auto started = inner_->start(configuration_generation);
         if (started) {
@@ -65,9 +69,10 @@ public:
         ledger_->record(f);
         std::shared_ptr<const SourceHold> hold;
         try {
-            hold = std::make_shared<const SourceHold>(std::move(original), ledger_);
+            hold = std::make_shared<const SourceHold>(std::move(original), ledger_, f.run, f.sequence);
         } catch (...) {
-            ledger_->note_release(); // `original` still ends normally here
+            { auto ended = std::move(original); }
+            ledger_->note_release(f.run, f.sequence);
             throw;
         }
         return backend::FrameLease{f.delivered, bytes, std::move(hold)};
@@ -89,6 +94,15 @@ public:
     Device(std::shared_ptr<backend::ICameraDevice> inner, std::shared_ptr<const Clock> clock, std::shared_ptr<Ledger> ledger)
         : inner_(std::move(inner)), clock_(std::move(clock)), ledger_(std::move(ledger)) {}
     backend::CameraCapabilities capabilities() const override { return inner_->capabilities(); }
+    backend::Result<backend::StreamTopology> stream_topology() const override { return inner_->stream_topology(); }
+    backend::Result<std::vector<std::unique_ptr<backend::IFrameStream>>> start_acquisition(
+        std::span<const backend::StreamId> selected, std::uint64_t generation) override {
+        auto started = inner_->start_acquisition(selected, generation);
+        if (!started) return started.error();
+        auto receivers = std::move(started).value();
+        for (auto& receiver : receivers) receiver = std::make_unique<Stream>(std::move(receiver), clock_, ledger_, true);
+        return receivers;
+    }
     backend::Result<backend::CameraConfiguration> configuration() const override { return inner_->configuration(); }
     backend::Result<backend::CameraConfiguration> apply(const backend::CameraConfiguration& c) override {
         return inner_->apply(c);
@@ -191,8 +205,15 @@ void Ledger::record(SourceFrame frame) {
     }
     changed_.notify_all();
 }
-void Ledger::note_release() {
-    { std::lock_guard lock(mutex_); ++released_; }
+void Ledger::note_release(std::uint64_t run, std::uint64_t sequence) {
+    {
+        std::lock_guard lock(mutex_);
+        const auto frame = std::find_if(frames_.rbegin(), frames_.rend(), [&](const auto& f) {
+            return f.run == run && f.sequence == sequence;
+        });
+        if (frame != frames_.rend()) frame->retired = true;
+        ++released_;
+    }
     changed_.notify_all();
 }
 

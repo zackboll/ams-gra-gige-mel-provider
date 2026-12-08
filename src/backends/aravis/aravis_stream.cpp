@@ -244,6 +244,13 @@ struct Run {
     const std::uint64_t configuration_generation;
     const CameraConfiguration configuration; // frozen from start()'s fresh readback
     PixelRepresentation representation{mono8}; // fixed before run publication
+    StreamId source{};
+    ImageProductId product{};
+    struct Destination {
+        std::uint32_t channel;
+        std::int64_t address;
+    };
+    std::optional<Destination> destination;
     const std::size_t buffer_count;
     const std::size_t buffer_bytes;
 
@@ -266,7 +273,7 @@ struct Run {
 };
 
 std::uint64_t active_generation_locked(const DeviceCore& core) noexcept {
-    return core.active->stream_generation;
+    return core.active.front()->stream_generation;
 }
 
 // One bounded AcquisitionStop attempt (device lock held, device present): a
@@ -303,8 +310,153 @@ void record_fault(DeviceCore& core, Error error) {
 
 } // namespace
 
-// Retires core.active (device lock held, device reference still present when
-// `closing` is false or close() has not yet dropped it). Order:
+namespace {
+void cleanup_destination(DeviceCore&, Run::Destination) noexcept;
+
+// Retire one receiver without touching camera acquisition commands. D is held.
+void retire_receiver(DeviceCore& core, Run& run) noexcept {
+    run.cancel.store(true);
+    GObjectPtr<ArvStream> stream;
+    {
+        std::unique_lock lock(run.mutex);
+        run.retired = true;
+        run.idle.wait(lock, [&] { return run.waiters == 0; });
+        stream = std::move(run.stream);
+    }
+    stream.reset(); // synchronous SDK finalization (sole strong reference)
+    if (run.destination) cleanup_destination(core, *run.destination);
+}
+
+constexpr auto selector_feature = "ArvGevStreamChannelSelector";
+constexpr auto count_feature = "ArvGevStreamChannelCount";
+constexpr auto destination_address = "ArvGevSCDA";
+constexpr auto destination_port = "ArvGevSCPHostPort";
+
+void fence_setup(DeviceCore& core, Error error) noexcept {
+    core.setup_fenced = true;
+    if (!core.setup_fault) core.setup_fault.emplace(std::move(error));
+}
+
+Error context(Error error, std::string message) {
+    error.message = std::move(message) + ": " + error.message;
+    return error;
+}
+
+Status checked_write(AravisDeviceFeatures& features, const char* name, std::int64_t value) {
+    if (auto status = features.write_integer(name, value); !status) return status;
+    auto actual = features.read_integer(name);
+    if (!actual) return actual.error();
+    if (actual.value() != value)
+        return fail(ErrorCode::io_error, std::string(name) + " readback mismatch: expected " +
+                    std::to_string(value) + ", got " + std::to_string(actual.value()));
+    return {};
+}
+
+// The original selector is saved before attempting a write. Verify restoration
+// even when selection or the operation returns an error or throws. D is held.
+template <class Operation>
+Status with_channel(DeviceCore& core, std::uint32_t channel, Operation operation) {
+    if (core.lost()) return control_loss_error();
+    AravisDeviceFeatures features(core.device.get());
+    auto original = features.read_integer(selector_feature);
+    if (!original) return original.error();
+    const bool change = original.value() != channel;
+    const auto restore = [&]() {
+        if (core.lost()) {
+            if (change) fence_setup(core, context(control_loss_error(), "Cannot restore native selector"));
+            return;
+        }
+        if (!change) {
+            auto current = features.read_integer(selector_feature);
+            if (current && current.value() == original.value()) return;
+        }
+        if (auto status = checked_write(features, selector_feature, original.value()); !status)
+            fence_setup(core, context(status.error(), "Native selector restoration failed"));
+    };
+    Status result;
+    try {
+        if (change) result = checked_write(features, selector_feature, channel);
+        if (result) result = core.lost() ? Status(control_loss_error()) : operation(features);
+    } catch (...) {
+        try { restore(); } catch (...) { core.setup_fenced = true; }
+        throw;
+    }
+    try { restore(); } catch (...) { core.setup_fenced = true; throw; }
+    if (!result) {
+        auto error = context(result.error(), "Native channel " + std::to_string(channel));
+        if (core.setup_fenced && core.setup_fault) error.message += "; " + core.setup_fault->message;
+        return error;
+    }
+    if (core.setup_fenced) return setup_refusal(core);
+    if (core.lost()) return control_loss_error();
+    return {};
+}
+
+void cleanup_destination(DeviceCore& core, Run::Destination destination) noexcept {
+    try {
+        auto status = with_channel(core, destination.channel, [&](AravisDeviceFeatures& features) -> Status {
+            // The SDK finalizer clears only the port. Also handle an incomplete
+            // SDK creation or an unreported finalizer failure before restoring IP.
+            auto port = features.read_integer(destination_port);
+            if (!port) return port.error();
+            if (port.value() != 0) {
+                if (core.lost()) return control_loss_error();
+                if (auto cleared = checked_write(features, destination_port, 0); !cleared) return cleared;
+            }
+            auto address = features.read_integer(destination_address);
+            if (!address) return address.error();
+            if (address.value() == destination.address) return {};
+            if (core.lost()) return control_loss_error();
+            return checked_write(features, destination_address, destination.address);
+        });
+        if (!status) fence_setup(core, context(status.error(), "Native destination cleanup could not be verified"));
+    } catch (...) { core.setup_fenced = true; }
+}
+} // namespace
+
+Error setup_refusal(const DeviceCore& core) {
+    return fail(ErrorCode::invalid_state, "Aravis native selector or destination state is uncertain; close explicitly" +
+                (core.setup_fault ? ": " + core.setup_fault->message : std::string{}));
+}
+
+Status discover_native_images_locked(DeviceCore& core) {
+    auto plan = core.policy->native_image_plan();
+    if (!plan) return {};
+    if (!ARV_IS_GV_DEVICE(core.device.get()) || plan->transports.empty() ||
+        plan->transports.size() > maximum_image_transports)
+        return fail(ErrorCode::unsupported, "The profile needs a bounded GigE native image transport plan");
+    // The existing stream contract cannot retire a receiver by stopping its
+    // active peers. Reject profiles that cannot safely retire independently.
+    if (plan->transports.size() > 1 && (!plan->select_while_acquiring || !plan->retire_while_acquiring))
+        return fail(ErrorCode::unsupported, "Native multi-stream requires selection and receiver retirement during acquisition");
+    if (core.lost()) return control_loss_error();
+    AravisDeviceFeatures features(core.device.get());
+    auto count = features.read_integer(count_feature);
+    if (!count) return count.error();
+    StreamTopology topology;
+    for (const auto& entry : plan->transports) {
+        if (entry.channel >= count.value() || entry.channel > UINT16_MAX ||
+            std::count_if(plan->transports.begin(), plan->transports.end(),
+                          [&](const auto& other) { return other.channel == entry.channel; }) != 1)
+            return fail(ErrorCode::invalid_argument, "Invalid or duplicate native stream channel in profile");
+        topology.streams.push_back({entry.image.source});
+        topology.products.push_back(entry.image);
+    }
+    if (auto valid = validate_stream_topology(topology); !valid) return valid;
+    for (const auto& entry : plan->transports) {
+        if (auto verified = with_channel(core, entry.channel, [&](AravisDeviceFeatures& selected) {
+                return core.policy->verify_native_image(selected, entry);
+            }); !verified) return verified;
+    }
+    if (core.lost()) return control_loss_error();
+    core.image_bytes = std::make_shared<std::atomic<std::size_t>>(0);
+    core.topology = std::move(topology);
+    core.image_plan = std::move(plan);
+    return {};
+}
+
+// Retires every active receiver (device lock held, native device still open).
+// Order:
 //   1. cancel: receive returns within one polling slice;
 //   2. AcquisitionStop through the SDK; a failure leaves the outcome
 //      `uncertain` (never hidden) and is recorded for close(), or handed to
@@ -318,21 +470,23 @@ void record_fault(DeviceCore& core, Error error) {
 // No second explicit thread stop is issued; arv_shutdown() is never called.
 // The receiver is retired whatever the command outcome. Until AcquisitionStop
 // succeeds the outcome is `uncertain` (plain stores made before the command,
-// so an exception while describing a failure cannot lose them); the run's
-// wrapper stays the recovery owner.
+// so an exception while describing a failure cannot lose them). The legacy
+// wrapper can retry; fixed receivers defer recovery to explicit device close.
 void retire_locked(DeviceCore& core, bool closing, std::optional<Error>* close_failure) noexcept {
-    const std::shared_ptr<Run> run = std::move(core.active);
-    if (!run) return;
-    if (closing) run->closed.store(true); // before cancel: receive reports disconnected
-    run->cancel.store(true);
+    if (core.active.empty()) return;
+    const auto generation = active_generation_locked(core);
+    for (const auto& run : core.active) {
+        if (closing) run->closed.store(true);
+        run->cancel.store(true);
+    }
     core.acquisition = Acquisition::uncertain;
     core.attempted = "AcquisitionStop";
-    core.attempted_generation = run->stream_generation;
+    core.attempted_generation = generation;
     if (core.device && !core.lost()) {
         try {
             if (auto stopped = stop_command_locked(core, "a later successful AcquisitionStop"); !stopped) {
                 Error failure{stopped.error().code, stopped.error().message + " (stream generation " +
-                                                        std::to_string(run->stream_generation) +
+                                                        std::to_string(generation) +
                                                         "); local stream resources were retired anyway"};
                 if (close_failure) *close_failure = std::move(failure);
                 else record_fault(core, std::move(failure));
@@ -342,14 +496,8 @@ void retire_locked(DeviceCore& core, bool closing, std::optional<Error>* close_f
             // stays `uncertain`; keep retiring.
         }
     }
-    GObjectPtr<ArvStream> stream;
-    {
-        std::unique_lock lock(run->mutex);
-        run->retired = true;
-        run->idle.wait(lock, [&] { return run->waiters == 0; });
-        stream = std::move(run->stream);
-    }
-    stream.reset(); // synchronous SDK finalization (sole strong reference)
+    for (const auto& run : core.active) retire_receiver(core, *run);
+    core.active.clear();
 }
 
 // Admission refusal while an acquisition-command outcome is uncertain (device
@@ -357,9 +505,9 @@ void retire_locked(DeviceCore& core, bool closing, std::optional<Error>* close_f
 Error uncertain_refusal(const DeviceCore& core, const std::string& what) {
     std::string message = "the outcome of " + std::string(core.attempted ? core.attempted : "an acquisition command") +
                           " (stream generation " + std::to_string(core.attempted_generation) +
-                          ") is uncertain, so the camera may still be acquiring; configuration and acquisition are "
-                          "refused until stop() on the stream that owns this outcome succeeds in AcquisitionStop, or "
-                          "the device is closed; " + what;
+                          ") is uncertain, so the camera may still be acquiring; configuration and acquisition are refused " +
+                          (core.image_plan ? std::string("until explicit device close; ") :
+                              "until stop() on the stream that owns this outcome succeeds in AcquisitionStop, or the device is closed; ") + what;
     if (core.fault && !core.fault->recovered_by) message += "; last failure: " + core.fault->error.message;
     return fail(ErrorCode::invalid_state, std::move(message));
 }
@@ -477,19 +625,19 @@ void measure_receive_buffer(Run& run, const TestHooks& hooks) {
 // pointer, so no dangling reference or ownership cycle can arise.
 std::atomic<std::uint64_t> stream_tokens{0};
 
-// Lightweight wrapper. create_stream() performs no native work; start()
-// creates a FRESH native stream and pool for every run. Several wrappers may
-// exist for one device, but DeviceCore::active admits one acquisition at a
-// time and the restart lease rule is per device, so no wrapper bypasses them.
-// Statistics are per wrapper and accumulate across that wrapper's runs.
+// Lightweight wrapper. create_stream() performs no native work; legacy start()
+// creates a FRESH native stream and pool. Selected acquisition stages fixed
+// wrappers and publishes their runs only after successful setup. One camera-wide
+// command owner serves all active receivers. Statistics are per wrapper and
+// accumulate across its runs (fixed wrappers represent just one run).
 class AravisStream final : public IFrameStream {
 public:
-    explicit AravisStream(std::shared_ptr<DeviceCore> core)
-        : core_(std::move(core)), token_(stream_tokens.fetch_add(1) + 1) {}
+    explicit AravisStream(std::shared_ptr<DeviceCore> core, bool fixed = false)
+        : core_(std::move(core)), token_(stream_tokens.fetch_add(1) + 1), fixed_(fixed) {}
     // The caller has joined its receiving thread. Destruction makes the same
     // bounded attempt as stop(); if it fails, the outcome stays uncertain and
     // is NOT handed to another wrapper: only close() can then resolve it.
-    ~AravisStream() override { stop(); }
+    ~AravisStream() override { if (!fixed_ || run_) stop(); }
     AravisStream(const AravisStream&) = delete;
     AravisStream& operator=(const AravisStream&) = delete;
 
@@ -505,24 +653,39 @@ public:
         if (const auto run = current()) run->cancel.store(true);
     }
 
-    // Retires this wrapper's active run (receiver always retired; a failed
-    // AcquisitionStop leaves the outcome uncertain). Explicit recovery: when
-    // the outcome THIS wrapper owns is uncertain and no native stream remains,
-    // one bounded AcquisitionStop attempt is made; success clears the
-    // uncertainty, failure keeps it. A wrapper that does not own the current
-    // outcome (never started, obsolete, or another wrapper's) does nothing.
-    // The restart lease rule is unaffected.
-    void stop() noexcept override {
+    // Retire only this run, stopping the camera if it is the last active run.
+    // Legacy wrappers alone support their historical same-wrapper recovery.
+    void stop() noexcept override { stop_impl(); }
+
+    void publish(const std::shared_ptr<Run>& run) noexcept {
+        std::lock_guard lock(mutex_);
+        run_ = run;
+    }
+
+private:
+    void stop_impl() noexcept {
         std::lock_guard lock(core_->mutex);
         DeviceCore& core = *core_;
         if (const auto run = current()) {
             run->cancel.store(true);
-            if (core.active == run) {
-                retire_locked(core, false);
+            const auto found = std::find(core.active.begin(), core.active.end(), run);
+            if (found != core.active.end()) {
+                if (core.active.size() == 1) {
+                    core.owner = fixed_ ? 0 : token_;
+                    retire_locked(core, false);
+                } else {
+                    retire_receiver(core, *run);
+                    core.active.erase(found);
+                }
                 return;
             }
         }
-        if (core.lost() || !core.device || core.active || core.acquisition != Acquisition::uncertain || core.owner != token_) return;
+        // The provider may call stop from both the worker and lifecycle owner.
+        // Fixed handles therefore never repeat an uncertain native command;
+        // only close owns their explicit recovery. Legacy wrappers keep their
+        // characterized same-wrapper recovery interface.
+        if (fixed_ || core.lost() || !core.device || !core.active.empty() ||
+            core.acquisition != Acquisition::uncertain || core.owner != token_) return;
         try {
             if (auto stopped = stop_command_locked(core, "an explicit stop() retry"); !stopped)
                 record_fault(core, Error{stopped.error().code,
@@ -533,6 +696,7 @@ public:
         }
     }
 
+public:
     // GIGE-MEL-019: copy of the most recent run's observation (no I/O).
     Result<ReceiveBufferObservation> receive_buffer() const {
         const auto run = current();
@@ -569,6 +733,7 @@ private:
 
     const std::shared_ptr<DeviceCore> core_;
     const std::uint64_t token_; // private recovery identity (see stream_tokens)
+    const bool fixed_;
     mutable std::mutex mutex_;  // W: guards run_ only
     std::shared_ptr<Run> run_;
     std::atomic<std::uint64_t> delivered_{0}, incomplete_{0}, timeouts_{0}, starvation_{0};
@@ -598,13 +763,14 @@ private:
 //    `uncertain`, owned by this wrapper for explicit stop() recovery, and the
 //    diagnostic carries both failures. AcquisitionStart is never retried.
 Status AravisStream::start(std::uint64_t configuration_generation) {
+    if (fixed_) return fail(ErrorCode::unsupported, "Use selected acquisition to start a new native receiver run");
     std::lock_guard device_lock(core_->mutex);
     DeviceCore& core = *core_;
     if (core.lost()) return control_loss_error();
     if (!core.device) return fail(ErrorCode::disconnected, "Aravis device is logically closed");
-    if (core.active)
+    if (!core.active.empty())
         return fail(ErrorCode::busy, "an acquisition is already active on this Aravis device (stream generation " +
-                                         std::to_string(core.active->stream_generation) +
+                                         std::to_string(active_generation_locked(core)) +
                                          "); stop it before starting another; no native stream was created");
     if (core.acquisition == Acquisition::uncertain)
         return uncertain_refusal(core, "no native stream was created and no command was sent");
@@ -632,6 +798,7 @@ Status AravisStream::start(std::uint64_t configuration_generation) {
     auto run = std::make_shared<Run>(stream_generations.fetch_add(1) + 1, configuration_generation, frozen.value(),
                                      pool.value().buffers, pool.value().buffer_bytes);
     run->representation = core.caps.representation;
+    core.active.reserve(1);
     {
         ErrorSlot error;
         run->stream.reset(arv_device_create_stream(device, nullptr, nullptr, error.out()));
@@ -715,11 +882,8 @@ Status AravisStream::start(std::uint64_t configuration_generation) {
             }
             return attempted_failure(ok.error());
         }
-        {
-            std::lock_guard lock(mutex_);
-            run_ = run;
-        }
-        core.active = run;
+        publish(run);
+        core.active.push_back(run);
         core.latest = run;
         core.acquisition = Acquisition::owned;
         core.owner = token_;
@@ -733,7 +897,7 @@ Status AravisStream::start(std::uint64_t configuration_generation) {
     } catch (...) {
         // Unexpected exception (test hook or allocation). If the executor was
         // reached, compensate first; otherwise only retire locally.
-        if (!compensated && core.acquisition == Acquisition::uncertain && core.active != run) (void)compensate();
+        if (!compensated && core.acquisition == Acquisition::uncertain && core.active.empty()) (void)compensate();
         else retire_partial();
         throw;
     }
@@ -862,6 +1026,8 @@ Result<FrameLease> AravisStream::receive_observed(std::chrono::milliseconds time
                 d.stream_generation = run->stream_generation;
                 d.configuration_generation = run->configuration_generation;
                 d.configuration = run->configuration;
+                d.source = run->source;
+                d.product = run->product;
                 d.timestamp = FrameTimestamp{}; // deliberately unqualified (GIGE-MEL-009); observation never changes it
                 // GIGE-MEL-010 observation: constant-time public getters on the
                 // still-owned buffer, read directly from the SDK (not from the
@@ -888,7 +1054,7 @@ Result<FrameLease> AravisStream::receive_observed(std::chrono::milliseconds time
                     // observed later cannot retroactively revoke this lease.
                     if (core_->lost()) return control_loss_error();
                     // Retired after the pop: the guard frees the buffer.
-                    if (run->retired) return ended(*run);
+                    if (run->retired || run->cancel.load()) return ended(*run);
                     ++run->outstanding;
                 }
                 std::shared_ptr<const LeasedBuffer> owner;
@@ -922,6 +1088,189 @@ Result<FrameLease> AravisStream::receive_observed(std::chrono::milliseconds time
 
 std::unique_ptr<IFrameStream> make_stream(std::shared_ptr<DeviceCore> core) {
     return std::make_unique<AravisStream>(std::move(core));
+}
+
+namespace {
+
+struct NativePixels {
+    NativePixels(std::shared_ptr<std::atomic<std::size_t>> ledger, std::size_t n)
+        : bytes(n), budget(std::move(ledger)), data(g_try_malloc(n)) {
+        if (data) budget->fetch_add(bytes);
+    }
+    ~NativePixels() {
+        if (!data) return;
+        g_free(data);
+        budget->fetch_sub(bytes);
+    }
+    NativePixels(const NativePixels&) = delete;
+    NativePixels& operator=(const NativePixels&) = delete;
+    const std::size_t bytes;
+    const std::shared_ptr<std::atomic<std::size_t>> budget;
+    void* const data;
+};
+
+Status prepare_receiver(DeviceCore& core, const profiles::NativeImageTransport& entry, Run& run) {
+    return with_channel(core, entry.channel, [&](AravisDeviceFeatures& features) -> Status {
+        auto packet = features.read_integer("ArvGevSCPSPacketSize");
+        if (!packet) return packet.error();
+        // Avoid the pinned SDK's unchecked fallback write for small values.
+        if (packet.value() < 576 || packet.value() > UINT16_MAX)
+            return fail(ErrorCode::unsupported, "Native channel packet size is not preconfigured in [576, 65535]");
+        auto port = features.read_integer(destination_port);
+        if (!port) return port.error();
+        if (port.value() != 0) return fail(ErrorCode::busy, "Native channel already has a destination port");
+        auto address = features.read_integer(destination_address);
+        if (!address) return address.error();
+        auto* device = core.device.get();
+        auto* endpoint = arv_gv_device_get_interface_address(ARV_GV_DEVICE(device));
+        if (!G_IS_INET_SOCKET_ADDRESS(endpoint)) return fail(ErrorCode::io_error, "Missing Aravis interface endpoint");
+        auto* ip = g_inet_socket_address_get_address(G_INET_SOCKET_ADDRESS(endpoint));
+        if (g_inet_address_get_family(ip) != G_SOCKET_FAMILY_IPV4)
+            return fail(ErrorCode::unsupported, "Expected an IPv4 Aravis interface endpoint");
+        std::uint32_t network_ip = 0;
+        std::memcpy(&network_ip, g_inet_address_to_bytes(ip), sizeof network_ip);
+        if (core.lost()) return control_loss_error();
+        run.destination = Run::Destination{entry.channel, address.value()};
+        ErrorSlot error;
+        run.stream.reset(arv_device_create_stream(device, nullptr, nullptr, error.out()));
+        if (error.failed()) return translate("create native stream", "", *error.take());
+        if (!ARV_IS_GV_STREAM(run.stream.get())) return fail(ErrorCode::io_error, "Aravis returned no GVSP receiver");
+        g_object_set(run.stream.get(), "packet-resend", ARV_GV_STREAM_PACKET_RESEND_NEVER, nullptr);
+        if (core.hooks->after_stream_created) core.hooks->after_stream_created(run.stream.get());
+        if (core.lost()) return control_loss_error();
+        auto selected = features.read_integer(selector_feature);
+        if (!selected) return selected.error();
+        auto actual_port = features.read_integer(destination_port);
+        if (!actual_port) return actual_port.error();
+        auto actual_ip = features.read_integer(destination_address);
+        if (!actual_ip) return actual_ip.error();
+        const auto bound = arv_gv_stream_get_port(ARV_GV_STREAM(run.stream.get()));
+        if (selected.value() != entry.channel || !bound || actual_port.value() != bound || actual_ip.value() != ntohl(network_ip))
+            return fail(ErrorCode::io_error, "Aravis native destination readback mismatch (selector, port or IPv4 address)");
+        configure_receive_buffer(run, device, *core.hooks);
+        for (std::size_t i = 0; i < run.buffer_count; ++i) {
+            if (core.hooks->before_pool_allocation && !core.hooks->before_pool_allocation(entry.channel, i))
+                return fail(ErrorCode::resource_exhausted, "Aravis native pixel allocation refused");
+            auto storage = std::make_unique<NativePixels>(core.image_bytes, run.buffer_bytes);
+            if (!storage->data) return fail(ErrorCode::resource_exhausted, "Aravis native pixel allocation failed");
+            GObjectPtr<ArvBuffer> buffer(arv_buffer_new_full(run.buffer_bytes, storage->data, storage.get(),
+                [](gpointer p) { delete static_cast<NativePixels*>(p); }));
+            if (!buffer) return fail(ErrorCode::resource_exhausted, "Aravis native buffer allocation failed");
+            (void)storage.release();
+            if (core.hooks->after_buffer_allocated) core.hooks->after_buffer_allocated(buffer.get());
+            arv_stream_push_buffer(run.stream.get(), buffer.release());
+        }
+        return {};
+    });
+}
+
+} // namespace
+
+Result<std::vector<std::unique_ptr<IFrameStream>>> start_native_images_locked(
+    const std::shared_ptr<DeviceCore>& owner, std::span<const StreamId> selected, std::uint64_t generation) {
+    auto& core = *owner;
+    if (core.lost()) return control_loss_error();
+    if (!core.device) return fail(ErrorCode::disconnected, "Aravis device is logically closed");
+    if (selected.size() > maximum_image_transports)
+        return fail(ErrorCode::invalid_argument, "Selected native receiver set exceeds adapter limit");
+    if (auto valid = validate_stream_selection(selected); !valid) return valid.error();
+    const auto& plan = *core.image_plan;
+    std::vector<const profiles::NativeImageTransport*> entries;
+    for (const auto id : selected) {
+        auto entry = std::find_if(plan.transports.begin(), plan.transports.end(), [&](const auto& t) { return t.image.source == id; });
+        if (entry == plan.transports.end()) return fail(ErrorCode::invalid_argument, "Unknown selected native transport ID " + std::to_string(id.value));
+        if (std::any_of(core.active.begin(), core.active.end(), [&](const auto& r) { return r->source == id; }))
+            return fail(ErrorCode::busy, "Selected native transport already has a receiver");
+        entries.push_back(&*entry);
+    }
+    if (core.setup_fenced) return setup_refusal(core);
+    if (core.acquisition == Acquisition::uncertain) return uncertain_refusal(core, "no native receiver was prepared");
+    const bool fresh = core.active.empty();
+    if (!plan.join_while_acquiring && (!fresh || selected.size() != plan.transports.size()))
+        return fail(ErrorCode::unsupported, "This camera profile requires a complete native receiver batch before AcquisitionStart");
+    if (fresh) for (const char* command : {"AcquisitionStart", "AcquisitionStop"})
+        if (auto node = command_node(core.device.get(), command); !node) return node.error();
+
+    AravisDeviceFeatures features(core.device.get());
+    auto count = features.read_integer(count_feature);
+    if (!count) return count.error();
+    auto total = core.image_bytes->load(); // D excludes new allocations; concurrent releases can only lower this snapshot
+    std::vector<std::shared_ptr<Run>> staged;
+    std::vector<std::unique_ptr<IFrameStream>> receivers;
+    staged.reserve(entries.size());
+    receivers.reserve(entries.size());
+    core.active.reserve(core.active.size() + entries.size());
+    for (const auto* entry : entries) {
+        if (entry->channel >= count.value()) return fail(ErrorCode::unsupported, "Native stream channel count changed since open");
+        const auto& image = entry->image;
+        auto pool = profiles::plan_pool(entry->payload_bytes, image.configuration, pool_buffers,
+                                        maximum_frame_bytes, maximum_pool_bytes, image.representation);
+        if (!pool) return context(pool.error(), "Native channel " + std::to_string(entry->channel));
+        if (auto verified = with_channel(core, entry->channel, [&](AravisDeviceFeatures& selected_features) {
+                return core.policy->verify_native_image(selected_features, *entry);
+            }); !verified) return verified.error();
+        const auto sum = checked_size_sum(total, pool.value().total_bytes);
+        if (!sum || *sum > maximum_device_pool_bytes)
+            return fail(ErrorCode::resource_exhausted, "Aravis aggregate native pool limit (384 MiB, including retained buffers) exceeded");
+        total = *sum;
+        auto run = std::make_shared<Run>(stream_generations.fetch_add(1) + 1, generation, image.configuration,
+                                         pool.value().buffers, pool.value().buffer_bytes);
+        run->representation = image.representation;
+        run->source = image.source;
+        run->product = image.id;
+        staged.push_back(std::move(run));
+        receivers.push_back(std::make_unique<AravisStream>(owner, true));
+    }
+
+    const auto rollback = [&]() noexcept {
+        for (auto it = staged.rbegin(); it != staged.rend(); ++it) retire_receiver(core, **it);
+    };
+    const auto compensate = [&]() noexcept -> std::optional<Error> {
+        core.owner = 0; // unpublished set: only explicit close can resolve a failed compensation
+        core.attempted = "AcquisitionStart";
+        core.attempted_generation = staged.front()->stream_generation;
+        try {
+            if (auto result = stop_command_locked(core, "a compensating AcquisitionStop"); !result) return result.error();
+        } catch (...) { return Error{ErrorCode::io_error, {}}; }
+        return {};
+    };
+    std::optional<Error> error;
+    std::optional<Error> compensation;
+    try {
+        arv_gv_device_set_packet_size_adjustment(ARV_GV_DEVICE(core.device.get()), ARV_GV_PACKET_SIZE_ADJUSTMENT_NEVER);
+        for (std::size_t i = 0; i < staged.size() && !error; ++i)
+            if (auto prepared = prepare_receiver(core, *entries[i], *staged[i]); !prepared) error = prepared.error();
+        if (!error && core.lost()) error = control_loss_error();
+        if (!error && fresh) {
+            if (auto started = execute_command(core.device.get(), "AcquisitionStart", core.hooks.get(), core.acquisition); !started)
+                error = started.error();
+            else if (core.lost()) error = control_loss_error();
+            else core.acquisition = Acquisition::owned;
+        }
+    } catch (...) {
+        if (fresh && core.acquisition == Acquisition::uncertain) (void)compensate();
+        rollback();
+        throw;
+    }
+    if (error) {
+        const bool attempted = fresh && core.acquisition == Acquisition::uncertain;
+        if (attempted) compensation = compensate();
+        rollback();
+        if (attempted) {
+            if (compensation) {
+                error->message += "; compensating AcquisitionStop failed: " + compensation->message;
+                record_fault(core, *error);
+                error->message += "; acquisition outcome remains uncertain; close explicitly";
+            } else error->message += "; compensating AcquisitionStop succeeded";
+        } else if (fresh) error->message += "; AcquisitionStart was not executed";
+        if (core.setup_fenced) error->message += "; " + setup_refusal(core).message;
+        return std::move(*error);
+    }
+    for (std::size_t i = 0; i < staged.size(); ++i) {
+        static_cast<AravisStream&>(*receivers[i]).publish(staged[i]);
+        core.active.push_back(std::move(staged[i]));
+    }
+    return receivers;
 }
 
 } // namespace detail

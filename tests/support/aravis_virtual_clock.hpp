@@ -90,6 +90,7 @@ struct SourceFrame {
     const std::byte* delivered_data{nullptr};
     std::size_t delivered_size{0};
     bool substituted{false}; // false for pass-through (no clock)
+    bool retired{false}; // source lease ended, indexed by run and sequence
     // Positive-publication test oracle captured while the source lease is
     // valid. Never dereference original_data/delivered_data from a listener.
     std::shared_ptr<const std::vector<std::byte>> original_bytes;
@@ -112,7 +113,7 @@ public:
     // Decorator side.
     std::uint64_t begin_run();
     void record(SourceFrame frame);
-    void note_release();
+    void note_release(std::uint64_t run, std::uint64_t sequence);
 
 private:
     mutable std::mutex mutex_;

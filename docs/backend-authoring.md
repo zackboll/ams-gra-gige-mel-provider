@@ -129,9 +129,9 @@ can be retired without stopping another. On partial startup failure retire stage
 resources; if a native command's outcome is uncertain, fail closed. The default
 adapter exposes the legacy view with the zero stream and product IDs and invokes
 `create_stream()` and `IFrameStream::start()` for a singleton selection. Read-only
-devices with no acquisition should declare an empty topology instead. Only the
-explicit SDK-free `make_synthetic_multi_stream_backend()` and test-only recording
-fixtures implement multiple receivers in this revision. See the
+devices with no acquisition should declare an empty topology instead. The
+explicit SDK-free `make_synthetic_multi_stream_backend()` and Aravis with an
+opt-in native transport plan implement multiple receivers. See the
 [design and sequencing audit](tasks/GIGE-MEL-MSTREAM-001-design.md).
 
 The common MEL provider requests one transport at a time when the first Image
@@ -144,6 +144,15 @@ stride, if declared, must match each lease; an optional readable span must be
 covered. The destination pitch is packed, not native. Alternate leases for
 products sharing a transport; the worker can drop any unsubscribed product.
 See the [MEL admission and ownership design](tasks/GIGE-MEL-MSTREAM-002-design.md).
+
+In Aravis's fixed native path, serialize selector changes, setup and retirement
+with all other device operations. Discovery opens no receive destination. Batch
+startup checks all plans and aggregate memory before committing one Start; it
+can never return a partial set. Receiver-local retirement cancels and drains
+only that receiver and its native endpoint. Its retained leases do not own the
+camera or identity reservation. Final retirement issues Stop if authorized.
+Treat selector/destination cleanup uncertainty separately from command outcome
+and loss of control. See the [native lifecycle audit](tasks/GIGE-MEL-MSTREAM-003-design.md).
 
 ## Configuration contract
 

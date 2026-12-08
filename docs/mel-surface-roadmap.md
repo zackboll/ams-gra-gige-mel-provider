@@ -5,6 +5,12 @@ operation-by-operation status and evidence. This roadmap keeps milestone history
 and sequencing; see [current status](status.md) for audited backend boundaries
 and [Qualification Evidence](qualification-evidence.md) for original runs.
 
+GIGE-MEL-MSTREAM-003 adds an opt-in native Aravis path with one camera-wide
+acquisition owner and independent transport receivers. A controlled network
+fixture covers native batch reception and live join through the existing MEL
+Image interface using a test clock. Production time, auxiliary data, physical
+camera behavior and native multi-stream on other adapters are still open.
+
 GIGE-MEL-MSTREAM-002 adds independent standard Image attachments per logical
 product, including multiple products on one transport. Mono8/Mono12 SDK-free
 fixtures exercise one worker per transport, per-product copy and release, and

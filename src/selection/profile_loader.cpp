@@ -41,6 +41,10 @@ public:
     p::FrameDecision validate_frame(const p::NativeFrameFacts& f, const b::CameraConfiguration& c, b::PixelRepresentation format) const override {
         return state_->validate_frame(f, c, format);
     }
+    std::optional<p::NativeImagePlan> native_image_plan() const override { return state_->native_image_plan(); }
+    b::Status verify_native_image(b::device_features::IDeviceFeatures& f, const p::NativeImageTransport& t) const override {
+        return state_->verify_native_image(f, t);
+    }
 private:
     // Declaration order is essential: plugin state AND its shared_ptr control
     // block/deleter must be retired before the final module reference.
