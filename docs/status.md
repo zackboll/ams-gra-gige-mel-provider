@@ -43,6 +43,11 @@ uses two actual GVSP receivers on one simulated GigE device. Its live-join
 profile also supports sequential MEL Image enable with the fixture clock; it
 does not change supported hardware profiles or authorize a production timestamp.
 
+The [Pleora multi-stream evidence](tasks/GIGE-MEL-MSTREAM-004-validation.md)
+is limited to controlled lifecycle operations and real SDK-allocated pixel
+buffers. The Pleora production factory still refuses fixed native plans; no
+native eBUS multi-stream reception or live receiver retirement is advertised.
+
 The [reusable monochrome defaults](camera-profile-authoring.md#reusing-the-monochrome-defaults)
 are internal and uninstalled. Cognex inherits capabilities and actual readback
 while retaining model-specific admission. [QE-SDKFREE-PROFILE-POLICY](qualification-evidence.md#sdk-free-provider-and-profiles)

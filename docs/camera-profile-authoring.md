@@ -309,12 +309,16 @@ and permission to select, join and retire during acquisition. The companion
 selected-channel context; it must verify exact PFNC, independent endian evidence,
 and current configuration/payload. Do not infer product facts from channel count.
 
-The declaration is backend-independent; current native multi-stream support is
-Aravis only. Its test profile opts in for an exact controlled model; stock Fake,
+The declaration is backend-independent. The same test profile is used for Aravis
+wire and Pleora controlled-buffer qualification; selector spelling and GVSP
+destination mechanics are adapter concerns. Only Aravis has demonstrated native
+multi-stream reception; Pleora's production factory refuses fixed plans. Stock Fake,
 default profiles and Cognex do not opt in. Merely exposing multiple channels is
 not permission to change a selector or destination. Batch-only forbids live
 join; Aravis multi-stream still requires safe independent retirement. The current
-MEL provider cannot enable a complete batch at once. See the [native audit](tasks/GIGE-MEL-MSTREAM-003-design.md).
+MEL provider cannot enable a complete batch at once. See the
+[Aravis audit](tasks/GIGE-MEL-MSTREAM-003-design.md) and
+[Pleora audit](tasks/GIGE-MEL-MSTREAM-004-design.md).
 
 ## Matched-C++ dynamic modules, v1 (GIGE-MEL-035)
 

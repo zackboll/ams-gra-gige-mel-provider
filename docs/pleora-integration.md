@@ -156,15 +156,16 @@ and SDK watermark removal are not implemented.
 Acquisition requires current `AcquisitionMode=Continuous` without changing it.
 It reads `PayloadSize` (not the SDK fallback-size helper), sets a volatile stream
 destination, creates `PvStreamGEV`/`PvPipeline`, disables automatic buffer growth,
-starts the pipeline, enables transport and executes AcquisitionStart. Eight
-native buffers and four host-copy slots are admitted separately within
-64 MiB/frame and 256 MiB/pool budgets (512 MiB combined maximum plus SDK overhead).
+starts the pipeline, enables transport and executes AcquisitionStart. Host slots
+are allocated before the native start. Eight native buffers and four host-copy
+slots are admitted within 64 MiB/frame, 256 MiB/pool and 512 MiB/open device,
+including retained host slots of retired runs (excluding SDK/allocator overhead).
 The copy path owns no SDK object in a `FrameLease`. Every retrieved buffer is
 returned after validation/copy, including errors. A private native-source seam
 permits controlled tests without replacing profile policy.
 
 Receive polls at most 10 ms per SDK call, bounded by the caller's timeout
-(0..24 hours), with atomic cancellation checked between polls. Stream/device
+(0..24 hours), with atomic cancellation checked between polls. Receiver-local
 locks pin the SDK graph through retrieval, validation, copy and release. Logical
 close drains the in-flight slice/copy before native teardown; receive then
 returns stopped. Callers must join receive before destroying the stream. No
@@ -175,12 +176,19 @@ Mono12 high unused sample bits are checked. Production timestamps remain
 `FrameTimestamp{}`: the existing MEL provider consequently rejects these frames.
 
 Retained copies stay immutable after stop, close and object destruction. A full
-pool returns `resource_exhausted`. Restart refuses while previous leases are
-retained, bounding memory across runs. Successful restart advances generation.
-Stop is attempted even after an uncertain start acknowledgement; cleanup or
-native-buffer-release failure retires the session instead of silently restarting.
+pool returns `resource_exhausted`. A legacy wrapper refuses restart while its
+previous leases are retained. Successful restart advances generation. Stop is
+attempted even after an uncertain start acknowledgement; unresolved cleanup
+fences the session. A native buffer-release error terminates that receiver.
 Persistent user sets, IP settings, packet spacing, packet-size negotiation,
 UTC/PTP and navigation transmission are untouched.
+
+The [multi-stream design and qualification](tasks/GIGE-MEL-MSTREAM-004-validation.md)
+exercise a single device acquisition owner and independent receiver resources
+through recorded lifecycle operations and actual SDK buffer allocations. This
+does not qualify native `PvDeviceGEV` multi-stream reception, selector or
+destination changes while acquiring, or live join. The production factory
+retains singleton admission only.
 
 ## Original qualification record (before R1, 2026-11-12)
 

@@ -53,7 +53,8 @@ Error translate_exception(const exceptions::GenericException& error,
              dynamic_cast<const exceptions::DynamicCastException*>(&error)) code = ErrorCode::unsupported;
     else if (dynamic_cast<const exceptions::BadAllocException*>(&error)) code = ErrorCode::resource_exhausted;
     const char* detail = error.what();
-    return {code, context(operation, feature) + ": " + (detail ? detail : "unknown GenApi error") + " [GenApi 3.4]"};
+    try { return {code, context(operation, feature) + ": " + (detail ? detail : "unknown GenApi error") + " [GenApi 3.4]"}; }
+    catch (const std::bad_alloc&) { return {code, {}}; }
 }
 
 // eBUS normally returns PvResult. Its documented advanced GetNode() interface
@@ -174,8 +175,12 @@ Error native_error(const PvResult& r, std::string_view operation) {
     case PvResult::Code::NO_LICENSE: code = ErrorCode::unsupported; break;
     default: break;
     }
-    return {code, "eBUS " + std::string(operation) + ": " + r.GetCodeString().GetAscii() +
-                  " (" + std::to_string(r.GetCode()) + ") " + r.GetDescription().GetAscii()};
+    try {
+        return {code, "eBUS " + std::string(operation) + ": " + r.GetCodeString().GetAscii() +
+                      " (" + std::to_string(r.GetCode()) + ") " + r.GetDescription().GetAscii()};
+    } catch (const std::bad_alloc&) {
+        return {code, {}};
+    }
 }
 Status checked(const PvResult& r, std::string_view operation) {
     if (!r.IsOK()) return native_error(r, operation);
@@ -355,6 +360,28 @@ Status Features::command(std::string_view name) {
         auto* command = parameters_->GetCommand(PvString(std::string(name).c_str()));
         if (!command) return unsupported(name, "has no eBUS command wrapper");
         return checked(command->Execute(), name);
+    });
+}
+
+Result<std::int64_t> Features::read_selector(std::string_view name) {
+    return guarded("read selector", name, [&]() -> Result<std::int64_t> {
+        auto node = parameter(name, true, false);
+        if (!node) return node.error();
+        if (node.value()->GetPrincipalInterfaceType() == native::intfIEnumeration)
+            return read_enum_value(name);
+        return read_integer(name);
+    });
+}
+Status Features::write_selector(std::string_view name, std::int64_t value) {
+    return guarded("write selector", name, [&]() -> Status {
+        auto node = parameter(name, true, true);
+        if (!node) return node.error();
+        if (node.value()->GetPrincipalInterfaceType() != native::intfIEnumeration)
+            return write_integer(name, value);
+        auto enumeration = typed<native::IEnumeration>(node.value(), native::intfIEnumeration, name, "an enumeration");
+        if (!enumeration) return enumeration.error();
+        enumeration.value()->SetIntValue(value, true);
+        return {};
     });
 }
 

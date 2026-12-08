@@ -10,6 +10,9 @@ acquisition owner and independent transport receivers. A controlled network
 fixture covers native batch reception and live join through the existing MEL
 Image interface using a test clock. Production time, auxiliary data, physical
 camera behavior and native multi-stream on other adapters are still open.
+The [Pleora controlled multi-stream effort](tasks/GIGE-MEL-MSTREAM-004-validation.md)
+exercises the same profile contract and MEL mapping without qualifying eBUS
+wire reception or enabling production fixed-plan admission.
 
 GIGE-MEL-MSTREAM-002 adds independent standard Image attachments per logical
 product, including multiple products on one transport. Mono8/Mono12 SDK-free
