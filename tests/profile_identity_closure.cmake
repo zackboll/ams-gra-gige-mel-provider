@@ -1,5 +1,6 @@
 # The matched-C++ module identity covers optional interfaces and default state
-# inheritance/layout headers, including comment-only changes. Runs on a
+# inheritance/layout headers, including both legacy and product FOV contracts
+# and comment-only changes. Runs on a
 # private copy of the closure; never edits the checkout or a generated ID.
 # Usage: cmake -DSOURCE_ROOT=<checkout> -DWORK=<scratch dir> -P profile_identity_closure.cmake
 cmake_minimum_required(VERSION 3.24)

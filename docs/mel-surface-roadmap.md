@@ -28,8 +28,10 @@ and camera profile.
 
 Optional profile Image FOV changes the source of two existing `FrameHeader`
 fields, not the MEL surface. The provider freezes a selected model's owned
-radians for the actual run configuration. Devices without the source retain the
-linear session-pitch model. The positive optics are virtual and fixture-only;
+radians for each logical Image subscription using its effective configuration.
+Explicit product-model absence permits session-pitch fallback; failures do not.
+Without a product companion, legacy optics and pitch behavior are unchanged.
+The positive optics are virtual and fixture-only;
 see the [Image profile](implementation-profile.md#frozen-image-field-of-view).
 
 GIGE-MEL-GENTL-003A adds isolated simulated-camera wire qualification tooling,

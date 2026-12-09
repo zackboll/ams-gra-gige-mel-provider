@@ -13,30 +13,34 @@ namespace [[gnu::visibility("hidden")]] provider_detail {
 namespace {
 
 // Under the operations lock, after admission and before any source is opened.
-// Keep exception containment specific to the new, non-reentrant extension.
+// Keep exception containment specific to the non-reentrant extension.
 backend::Result<backend::ImageFieldOfView> resolve_image_field_of_view(
-    const Runtime& runtime, const backend::CameraConfiguration& configuration) {
-    const auto* source = dynamic_cast<const backend::IImageFieldOfViewSource*>(runtime.device.get());
-    backend::ImageFieldOfView value;
-    if (source) {
-        try {
-            auto result = source->image_field_of_view(configuration);
+    const Runtime& runtime, const backend::ImageProductDescriptor& product) {
+    const auto& configuration = product.configuration;
+    std::optional<backend::ImageFieldOfView> custom;
+    try {
+        if (const auto* source = dynamic_cast<const backend::IProductImageFieldOfViewSource*>(runtime.device.get())) {
+            auto result = source->product_image_field_of_view(product.id, configuration);
             if (!result) return backend::Error{result.error().code, "Image FOV source: " + result.error().message};
-            value = result.value();
-        } catch (const std::exception& error) {
-            return backend::Error{backend::ErrorCode::io_error, std::string("Image FOV source exception: ") + error.what()};
-        } catch (...) {
-            return backend::Error{backend::ErrorCode::io_error, "Image FOV source threw an unknown exception"};
+            custom = result.value();
+        } else if (const auto* legacy = dynamic_cast<const backend::IImageFieldOfViewSource*>(runtime.device.get())) {
+            auto result = legacy->image_field_of_view(configuration);
+            if (!result) return backend::Error{result.error().code, "Image FOV source: " + result.error().message};
+            custom = result.value();
         }
-    } else {
-        value = {configuration.width * runtime.settings.horizontal_radians_per_pixel,
-                 configuration.height * runtime.settings.vertical_radians_per_pixel};
+    } catch (const std::exception& error) {
+        return backend::Error{backend::ErrorCode::io_error, std::string("Image FOV source exception: ") + error.what()};
+    } catch (...) {
+        return backend::Error{backend::ErrorCode::io_error, "Image FOV source threw an unknown exception"};
     }
+    const auto value = custom ? *custom : backend::ImageFieldOfView{
+        configuration.width * runtime.settings.horizontal_radians_per_pixel,
+        configuration.height * runtime.settings.vertical_radians_per_pixel};
     const auto valid = [](double angle) { return std::isfinite(angle) && angle > 0; };
     if (!valid(value.horizontal_radians) || !valid(value.vertical_radians)) {
         const auto* axis = !valid(value.horizontal_radians) ? "horizontal" : "vertical";
         return backend::Error{backend::ErrorCode::invalid_argument,
-            std::string(source ? "Image FOV source: " : "Image FOV session pitch: ") + axis + " angle must be finite and positive"};
+            std::string(custom ? "Image FOV source: " : "Image FOV session pitch: ") + axis + " angle must be finite and positive"};
     }
     return value;
 }
@@ -207,7 +211,7 @@ ir::Return ChannelCore::start_image_locked() {
     for (const auto& buffer : buffers_)
         if (buffer->outstanding() || static_cast<std::size_t>(buffer->getSize()) < layout->image_bytes)
             return ir::Return::Fail;
-    auto fov = resolve_image_field_of_view(*runtime_, c);
+    auto fov = resolve_image_field_of_view(*runtime_, product);
     if (!fov) { runtime_->report(fov.error().message); return ir::Return::Fail; }
     auto sub = std::make_shared<ImageSubscription>();
     sub->channel = weak_from_this();

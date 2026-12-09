@@ -1,5 +1,6 @@
 #include "support/pleora_multistream_fixture.hpp"
 #include "support/aravis_virtual_clock.hpp"
+#include "support/native_optics_oracle.hpp"
 #include <PvMultiPartContainer.h>
 #ifdef GIGE_MEL_CROSS_BACKEND
 #include "backends/aravis/aravis_private.hpp"
@@ -500,8 +501,8 @@ void concurrency() {
 }
 
 struct Listener final : ir::ImageListener {
-    Listener(unsigned ch, wire::Image geometry, std::shared_ptr<vc::Ledger> evidence, void* memory)
-        : channel(ch), image(geometry), ledger(std::move(evidence)), destination(memory) {}
+    Listener(unsigned ch, wire::Image geometry, std::shared_ptr<vc::Ledger> evidence, void* memory, bool check_optics)
+        : channel(ch), image(geometry), ledger(std::move(evidence)), destination(memory), optics(check_optics) {}
     void onImage(const ir::Channel&, const ir::FrameHeader& h, std::shared_ptr<ir::Buffer> buffer) override {
         try {
             const auto source = ledger->by_frame_id(h.getFrameID());
@@ -510,6 +511,8 @@ struct Listener final : ir::ImageListener {
             const auto word = image.format == wire::float32 ? 4u : 2u;
             CHECK(h.getWidth() == image.width && h.getHeight() == image.height);
             CHECK(h.getBitsPerPixel() == 8 * word && h.getNumBands() == 1 && h.getIntegrationTime() == 1ms);
+            if (optics) CHECK(native_optics_oracle::matches(100 + 100 * channel,
+                h.getHorizontalFieldOfView(), h.getVerticalFieldOfView()));
             CHECK(h.getSystemTime() == source->delivered.timestamp.value && buffer->getImageAddress() == destination);
             bytes({static_cast<const std::byte*>(destination), image.width * image.height * word}, image,
                 channel, h.getFrameID(), image.width * word);
@@ -521,13 +524,15 @@ struct Listener final : ir::ImageListener {
     const wire::Image image;
     const std::shared_ptr<vc::Ledger> ledger;
     void* const destination;
+    const bool optics;
     std::atomic<unsigned> seen{};
     std::atomic<bool> correct{true};
 };
 
-void mel_delivery(const std::array<wire::Image, 2>& images, bool virtual_time) {
+void mel_delivery(const std::array<wire::Image, 2>& images, bool virtual_time, bool optics = false) {
     auto r = std::make_shared<Recording>(); r->images = images;
-    const auto profile = std::make_shared<native_image_test_profile::Profile>(images, true);
+    auto calls_optics = optics ? std::make_shared<std::atomic<unsigned>>() : nullptr;
+    const auto profile = std::make_shared<native_image_test_profile::Profile>(images, true, false, calls_optics);
     auto backend = std::make_shared<Backend>(r, profile);
     auto ledger = std::make_shared<vc::Ledger>();
     auto clock = virtual_time ? std::make_shared<vc::Clock>() : std::shared_ptr<vc::Clock>{};
@@ -547,7 +552,7 @@ void mel_delivery(const std::array<wire::Image, 2>& images, bool virtual_time) {
     if (!control || control->init("") != ir::Return::Success)
         throw std::runtime_error("Pleora fixture MEL init: " + gige_mel::provider_statistics(manager).last_error);
 #ifdef GIGE_MEL_CROSS_BACKEND
-    if (virtual_time) {
+    if (virtual_time && !optics) {
         namespace ar = b::aravis;
         arv_gv_interface_set_discovery_interface_name("lo");
         wire::Camera wire_camera(images);
@@ -577,8 +582,13 @@ void mel_delivery(const std::array<wire::Image, 2>& images, bool virtual_time) {
     }
 #endif
     std::array<std::array<std::byte, 156>, 2> memory{};
-    std::array listeners{std::make_shared<Listener>(0, images[0], ledger, memory[0].data()),
-                         std::make_shared<Listener>(1, images[1], ledger, memory[1].data())};
+    auto native = decorated->last_opened_inner();
+    CHECK(native && dynamic_cast<b::device_registers::IRegisterDevice*>(native.get()));
+    CHECK((dynamic_cast<b::IProductImageFieldOfViewSource*>(native.get()) != nullptr) == optics);
+    CHECK(!dynamic_cast<b::IImageFieldOfViewSource*>(native.get()));
+    native.reset();
+    std::array listeners{std::make_shared<Listener>(0, images[0], ledger, memory[0].data(), optics),
+                         std::make_shared<Listener>(1, images[1], ledger, memory[1].data(), optics)};
     std::array<std::shared_ptr<ir::ImageChannel>, 2> channels{};
     std::shared_ptr<ir::C2Channel> c2;
     for (const auto& cap : control->getCapabilities()) {
@@ -606,6 +616,7 @@ void mel_delivery(const std::array<wire::Image, 2>& images, bool virtual_time) {
     CHECK(channels[1]->enable() == ir::Return::Success);
     if (virtual_time) {
         eventually([&] { return listeners[1]->seen >= 2; });
+        if (optics) CHECK(*calls_optics == 2 && ledger->runs() == 2);
         CHECK(channels[0]->disable() == ir::Return::Success);
         const auto stopped = listeners[0]->seen.load(), peer = listeners[1]->seen.load();
         eventually([&] { return listeners[1]->seen > peer; });
@@ -620,6 +631,7 @@ void mel_delivery(const std::array<wire::Image, 2>& images, bool virtual_time) {
     CHECK(c2->send(standby).get());
     CHECK(listeners[0]->correct && listeners[1]->correct && ledger->outstanding() == 0);
     CHECK(calls(*r, "Start") == 1 && calls(*r, "Stop") == 1);
+    if (optics) CHECK(*calls_optics == 3);
     idle(*r);
 }
 
@@ -714,6 +726,7 @@ int main(int argc, char** argv) {
         else if (argc == 2 && std::string_view(argv[1]) == "exceptions") exception_contracts();
         else if (argc == 2 && std::string_view(argv[1]) == "concurrency") concurrency();
         else if (argc == 2 && std::string_view(argv[1]) == "auxiliary") multipart_memory();
+        else if (argc == 2 && std::string_view(argv[1]) == "optics") mel_delivery(identical, true, true);
         else {
             admission(); batch_leases(); retained_budget(); failures(); concurrency();
             mel_delivery(identical, true); mel_delivery(mixed, true); mel_delivery(identical, false);

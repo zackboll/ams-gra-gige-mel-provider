@@ -1,5 +1,6 @@
 #include "pleora_device.hpp"
 #include "pleora_cleanup.hpp"
+#include "profiles/device_image_field_of_view.hpp"
 
 #include <algorithm>
 #include <new>
@@ -424,7 +425,7 @@ private:
     std::unique_lock<std::mutex> borrowed_;
 };
 
-class Device final : public ICameraDevice, public device_registers::IRegisterDevice {
+class Device : public ICameraDevice, public device_registers::IRegisterDevice {
 public:
     explicit Device(std::shared_ptr<State> state) : state_(std::move(state)) {}
     ~Device() override { try { (void)close(); } catch (...) {} }
@@ -539,6 +540,7 @@ Result<std::shared_ptr<ICameraDevice>> admit_device(std::unique_ptr<NativeDevice
     state->caps = state->profile->capabilities();
     if (auto s = state->discover(); !s) return s.error();
     if (auto s = state->ready(); !s) return s.error();
-    return std::shared_ptr<ICameraDevice>(std::make_shared<Device>(std::move(state)));
+    return std::shared_ptr<ICameraDevice>(profiles::make_device_with_profile_optics<Device>(
+        state->profile, std::move(state)));
 }
 } // namespace gige_mel::backend::pleora

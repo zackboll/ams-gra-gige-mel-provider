@@ -360,6 +360,17 @@ selectable policy implementations without a stable cross-toolchain ABI.
 
 Examples of profile concerns include exposure units, `OffsetX`/`OffsetY` handling, ROI increments, when offsets must be cleared before resizing, whether acquisition must stop, and whether frame-rate controls interact with trigger mode. A generic string-to-string feature bag loses type, availability, range, and unit information; avoid making it the core contract.
 
+Image optics is optional profile policy. Aravis and Pleora preserve their
+concrete devices and forward only companions on the actual selected state;
+aliases retain the state and any module. The provider passes the admitted
+`ImageProductId` and full effective configuration under serialized enable,
+before receiver routing or acquisition and outside callback/native-buffer
+locks. Product optics takes precedence over legacy configuration-only optics;
+explicit product absence permits the configured pitch approximation, while
+failure never falls back. Only two owned scalars enter each subscription, so
+delivery adds no model call, receiver, worker or copy. See the
+[product optics design](tasks/GIGE-MEL-FOV-002-design.md).
+
 ### GenTL transport and camera backend
 
 - The transport foundation in [`src/transport/gentl/`](../src/transport/gentl/)

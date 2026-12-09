@@ -2,12 +2,12 @@
 #include "profiles/image_field_of_view.hpp"
 #include "profiles/mono_free_running_device.hpp"
 #include "profiles/mono_free_running_profile.hpp"
+#include "virtual_optics_model.hpp"
 #if VIRTUAL_OPTICS_WITH_NAVIGATION
 #include "navigation_record_policy.hpp"
 #endif
 
 #include <atomic>
-#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
@@ -17,15 +17,8 @@ namespace m = p::module;
 namespace mono = p::mono_free_running;
 namespace {
 
-/// @brief Explicit virtual deployment data, not inferred from native features.
-/// Pixel edges span [0, sensor_width] and [0, sensor_height], increasing from
-/// the top left to the right and down. Focal lengths and principal point are
-/// in pixels in that same coordinate system; this models no physical lens.
-struct VirtualOptics {
-    std::uint32_t sensor_width, sensor_height;
-    double fx, fy, cx, cy;
-};
-constexpr VirtualOptics fixture{384, 256, 140.0, 95.0, 192.0, 128.0};
+using VirtualOptics = virtual_optics_model::Lens;
+using virtual_optics_model::fixture;
 
 std::atomic<unsigned> live_profiles{}, live_states{};
 // Observes actual unload, not ownership. This environment variable is solely
@@ -40,7 +33,13 @@ struct UnloadObserver {
 } observer;
 
 /// @brief Inherit configuration and frame policy; add a pure ROI interpretation.
-class State final : public p::MonoFreeRunningProfileState, public p::IProfileImageFieldOfView
+class State final : public p::MonoFreeRunningProfileState
+#if VIRTUAL_OPTICS_WITH_LEGACY
+    , public p::IProfileImageFieldOfView
+#endif
+#if VIRTUAL_OPTICS_WITH_PRODUCT
+    , public p::IProfileProductImageFieldOfView
+#endif
 #if VIRTUAL_OPTICS_WITH_NAVIGATION
     , public p::IProfileNavigationHandler
 #endif
@@ -48,22 +47,27 @@ class State final : public p::MonoFreeRunningProfileState, public p::IProfileIma
 public:
     /// Own the virtual deployment model alongside immutable native admission facts.
     State(mono::NativeSnapshot snapshot, b::CameraCapabilities caps, VirtualOptics optics)
-        : MonoFreeRunningProfileState(std::move(snapshot), std::move(caps)), optics_(optics) { ++live_states; }
+        : MonoFreeRunningProfileState(std::move(snapshot), std::move(caps))
+#if VIRTUAL_OPTICS_WITH_LEGACY
+        , optics_(optics)
+#endif
+    { (void)optics; ++live_states; }
     ~State() override { --live_states; }
 
     /// Interpret a borrowed, complete actual configuration; retain no references.
     /// The closed-open pixel ROI must have positive extent and fit inside the
     /// fixture sensor. Subtract the angular directions at its two pixel edges.
+#if VIRTUAL_OPTICS_WITH_LEGACY
     b::Result<b::ImageFieldOfView> image_field_of_view(const b::CameraConfiguration& c) const override {
-        if (!c.width || !c.height || c.width > optics_.sensor_width || c.height > optics_.sensor_height ||
-            c.offset_x > optics_.sensor_width - c.width || c.offset_y > optics_.sensor_height - c.height)
-            return b::Error{b::ErrorCode::invalid_argument, "ROI is outside the virtual optics sensor"};
-        const auto extent = [](double start, double size, double center, double focal) {
-            return std::atan2(start + size - center, focal) - std::atan2(start - center, focal);
-        };
-        return b::ImageFieldOfView{extent(c.offset_x, c.width, optics_.cx, optics_.fx),
-                                  extent(c.offset_y, c.height, optics_.cy, optics_.fy)};
+        return virtual_optics_model::resolve(optics_, c);
     }
+#endif
+#if VIRTUAL_OPTICS_WITH_PRODUCT
+    b::Result<std::optional<b::ImageFieldOfView>> product_image_field_of_view(
+        b::ImageProductId product, const b::CameraConfiguration& c) const override {
+        return products_.resolve(product, c);
+    }
+#endif
 #if VIRTUAL_OPTICS_WITH_NAVIGATION
     /// Test-only composition with a fictional navigation record; no transport.
     b::Result<p::NavigationOperation> prepare_navigation(const b::NavigationReport& report) const override {
@@ -73,14 +77,13 @@ public:
     }
 #endif
 private:
+#if VIRTUAL_OPTICS_WITH_LEGACY
     const VirtualOptics optics_;
-};
-
-#if VIRTUAL_OPTICS_WITH_NAVIGATION
-#define VIRTUAL_OPTICS_PROFILE_ID "test_virtual_optics_and_navigation_v1"
-#else
-#define VIRTUAL_OPTICS_PROFILE_ID "test_virtual_optics_v1"
 #endif
+#if VIRTUAL_OPTICS_WITH_PRODUCT
+    const virtual_optics_model::Products products_;
+#endif
+};
 
 /// @brief SDK-free profile explicitly creating its derived state on admission.
 class Profile final : public p::MonoFreeRunningProfile {

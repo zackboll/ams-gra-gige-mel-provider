@@ -46,4 +46,34 @@ inline std::shared_ptr<const IProfileImageFieldOfView> retain_image_field_of_vie
     return {};
 }
 
+/// @brief Optional product-aware optics on the actual selected profile state.
+/// Models are immutable state-owned data, not inferred from transport or pixel
+/// format. Uninstalled matched-C++ companion; base vtables are unchanged.
+class IProfileProductImageFieldOfView {
+public:
+    virtual ~IProfileProductImageFieldOfView() = default;
+
+    /// @brief Return owned radians for a logical product and complete actual configuration.
+    /// Empty success explicitly permits pitch fallback; errors do not. Follow
+    /// the same bounded, deterministic, synchronous and non-reentrant rules as
+    /// the device product companion. Retain no borrowed references.
+    virtual Result<std::optional<ImageFieldOfView>> product_image_field_of_view(
+        ImageProductId product, const CameraConfiguration& configuration) const = 0;
+};
+
+/// Borrow the product optics companion, or return null if not implemented.
+inline const IProfileProductImageFieldOfView* product_image_field_of_view_handler(
+    const ICameraProfileState& state) noexcept {
+    return dynamic_cast<const IProfileProductImageFieldOfView*>(&state);
+}
+
+/// Retain the actual selected state (including any module pin) through its companion.
+inline std::shared_ptr<const IProfileProductImageFieldOfView> retain_product_image_field_of_view(
+    const std::shared_ptr<const ICameraProfileState>& state) noexcept {
+    if (state) {
+        if (const auto* handler = product_image_field_of_view_handler(*state)) return {state, handler};
+    }
+    return {};
+}
+
 } // namespace gige_mel::backend::profiles

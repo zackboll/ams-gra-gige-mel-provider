@@ -75,6 +75,17 @@ private:
     const p::IProfileImageFieldOfView& handler_;
 };
 
+class ProductFieldOfViewForwarder : public p::IProfileProductImageFieldOfView {
+public:
+    explicit ProductFieldOfViewForwarder(const p::IProfileProductImageFieldOfView& handler) : handler_(handler) {}
+    b::Result<std::optional<b::ImageFieldOfView>> product_image_field_of_view(
+        b::ImageProductId product, const b::CameraConfiguration& configuration) const override {
+        return handler_.product_image_field_of_view(product, configuration);
+    }
+private:
+    const p::IProfileProductImageFieldOfView& handler_;
+};
+
 template<class... Forwarders>
 class OptionalState final : public State, public Forwarders... {
 public:
@@ -84,16 +95,27 @@ public:
         : State(module, std::move(state)), Forwarders(handlers)... {}
 };
 
-std::shared_ptr<const p::ICameraProfileState> wrap_state(const std::shared_ptr<Module>& module,
-                                                       std::shared_ptr<const p::ICameraProfileState> state) {
+// Select navigation/legacy bases with or without the product companion.
+template<class... Extra, class... Handlers>
+std::shared_ptr<const p::ICameraProfileState> wrap_state_with(const std::shared_ptr<Module>& module,
+    std::shared_ptr<const p::ICameraProfileState> state, const Handlers&... handlers) {
     const auto* navigation = p::navigation_handler(*state);
     const auto* fov = p::image_field_of_view_handler(*state);
     if (navigation && fov)
-        return std::make_shared<OptionalState<NavigationForwarder, FieldOfViewForwarder>>(
-            module, std::move(state), *navigation, *fov);
-    if (navigation) return std::make_shared<OptionalState<NavigationForwarder>>(module, std::move(state), *navigation);
-    if (fov) return std::make_shared<OptionalState<FieldOfViewForwarder>>(module, std::move(state), *fov);
-    return std::make_shared<State>(module, std::move(state));
+        return std::make_shared<OptionalState<NavigationForwarder, FieldOfViewForwarder, Extra...>>(
+            module, std::move(state), *navigation, *fov, handlers...);
+    if (navigation) return std::make_shared<OptionalState<NavigationForwarder, Extra...>>(
+        module, std::move(state), *navigation, handlers...);
+    if (fov) return std::make_shared<OptionalState<FieldOfViewForwarder, Extra...>>(
+        module, std::move(state), *fov, handlers...);
+    return std::make_shared<OptionalState<Extra...>>(module, std::move(state), handlers...);
+}
+
+std::shared_ptr<const p::ICameraProfileState> wrap_state(const std::shared_ptr<Module>& module,
+                                                       std::shared_ptr<const p::ICameraProfileState> state) {
+    if (const auto* product = p::product_image_field_of_view_handler(*state))
+        return wrap_state_with<ProductFieldOfViewForwarder>(module, std::move(state), *product);
+    return wrap_state_with(module, std::move(state));
 }
 
 class Profile final : public p::ICameraProfile {

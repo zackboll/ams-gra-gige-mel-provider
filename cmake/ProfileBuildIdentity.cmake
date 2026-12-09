@@ -2,7 +2,8 @@
 # complete C++ interface closure; no MEL or SDK headers enter this contract.
 function(gige_mel_profile_identity root output)
   set(closure "")
-  # Module states may implement the optional navigation and Image FOV companions
+  # Module states may implement the optional navigation, legacy Image FOV and
+  # product Image FOV companions (both FOV contracts share the same headers)
   # that the host loader cross-casts to. Any byte change (including comments)
   # in these interfaces or their value/layout dependencies needs a rebuild.
   # The default state base and the native snapshot it owns also cross the

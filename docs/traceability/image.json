@@ -887,7 +887,7 @@
           "symbol": "FrameDescriptor"
         }
       ],
-      "behavior": "Provider invokes service listener with packed host buffer and FrameHeader after admission and copy; receiver must release. Header carries integration-start time, actual exposure/ROI, the FOV frozen on enable, Mono storage bits, one band, modulo-32-bit frame ID, staring snapshot flags and configured sensor location; navigation/inertial vectors remain empty. Image FOV is linear session pitch unless supplied by an explicit source; invalid angles or a failed explicit source preclude acquisition. No physical optics or timestamp qualification follows from FOV.",
+      "behavior": "Provider invokes service listener with packed host buffer and FrameHeader after admission and copy; receiver must release. Header carries integration-start time, actual exposure/ROI, FOV frozen per subscription on enable, Mono storage bits, one band, modulo-32-bit frame ID, staring snapshot flags and configured sensor location; navigation/inertial vectors remain empty. Product optics uses the admitted ID and effective configuration, taking precedence over legacy optics. Explicit product-model absence or absence of both sources permits configured pitch; invalid angles or a failed source preclude that enable. No physical optics or timestamp qualification follows from FOV.",
       "evidence": [
         {
           "path": "tests/provider_backend_contract_tests.cpp",
@@ -902,6 +902,13 @@
           "result": "positive",
           "level": "SDK-free",
           "demonstrates": "Public Image callbacks carry both frozen angles from a separately loaded virtual optics profile; equal-size offset changes and C2 readback affect FOV, without per-frame resolution or changes to retained bytes and saved headers."
+        },
+        {
+          "path": "tests/provider_multistream_tests.cpp",
+          "scenario": "product_optics",
+          "result": "positive",
+          "level": "SDK-free",
+          "demonstrates": "Identically configured products publish different angles on shared and separate receivers. The geometry-only control detects the wrong callback angles. Explicit fallback, failed sibling enable isolation and retained bytes across close are checked."
         },
         {
           "path": "tests/aravis_timestamp_contract.cpp",

@@ -405,19 +405,24 @@ it must not inherit the virtual optics as if they describe a physical camera.
 
 ### Frozen Image field of view
 
-For devices with no optional FOV source, the provider still calculates width
-and height times the respective session angular pitches. An explicit
-`IImageFieldOfViewSource` supplies both angles instead. After ordinary buffer
-and configuration admission, Image enable resolves FOV once for the retained
-actual readback and generation, before opening the stream or starting workers.
+`IProductImageFieldOfViewSource` resolves both angles using the admitted logical
+product ID and complete effective configuration. If it returns an empty
+success, use width and height times the respective session angular pitches,
+a configured approximation. If the product source is absent, use the legacy
+`IImageFieldOfViewSource` if present, otherwise pitch. After layout and buffer
+admission, Image enable resolves FOV before joining or opening a receiver.
 Angles must be finite and strictly positive, including linear products. An
 error, exception or invalid result fails enable without fallback or publication.
-The worker uses only the frozen scalars; repeated enable does not resolve them
-again. StackedImage is independent.
+Failure leaves any healthy sibling untouched. The worker uses only the frozen
+scalars for that subscription; an idempotent enable does not resolve them again,
+but disable/re-enable does. StackedImage is independent.
 
 The positive [profile example](camera-profile-examples.md#inherited-virtual-optics)
-uses a virtual optical model, qualified only in SDK-free fixtures. Production
-SDK adapters do not forward it, and Cognex makes no physical optics claim.
+uses fictional optical models. Controlled SDK-free, Aravis and Pleora tests
+exercise independent product angles even with identical layouts. Aravis and
+Pleora forward only companions on the selected state; no physical optics or
+production Pleora fixed-plan qualification is established. See the
+[design](tasks/GIGE-MEL-FOV-002-design.md) and [validation](tasks/GIGE-MEL-FOV-002-validation.md).
 Production timestamps, LOS, navigation association and calibration operations
 are unchanged. No new MEL command, callback type or capability is advertised.
 

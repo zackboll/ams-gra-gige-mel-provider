@@ -24,6 +24,7 @@ using namespace std::chrono_literals;
 
 namespace {
 constexpr char optics_module[] = GIGE_MEL_TEST_PROFILE_DIR "/libvirtual_optics_profile.so";
+constexpr char product_module[] = GIGE_MEL_TEST_PROFILE_DIR "/libvirtual_product_optics_profile.so";
 constexpr b::CameraConfiguration centered{80, 60, 152, 98, 40, 1250us};
 constexpr b::CameraConfiguration resized{100, 72, 110, 54, 35, 1500us};
 // Reference values calculated separately from the module with the angle
@@ -58,11 +59,15 @@ void module_and_bridge() {
         CHECK(!p::retain_image_field_of_view(take(loaded.profile->open(cognex_features))));
     }
 
-    struct Case { const char* path; bool navigation, fov; };
+    struct Case { const char* path; bool navigation, fov, product{}; };
     for (const auto& c : {Case{GIGE_MEL_TEST_PROFILE_DIR "/librate_limited_profile.so", false, false},
                           Case{GIGE_MEL_TEST_PROFILE_DIR "/libnavigation_record_profile.so", true, false},
                           Case{optics_module, false, true},
-                          Case{GIGE_MEL_TEST_PROFILE_DIR "/libvirtual_optics_navigation_profile.so", true, true}}) {
+                          Case{GIGE_MEL_TEST_PROFILE_DIR "/libvirtual_optics_navigation_profile.so", true, true},
+                          Case{product_module, false, false, true},
+                          Case{GIGE_MEL_TEST_PROFILE_DIR "/libvirtual_product_navigation_profile.so", true, false, true},
+                          Case{GIGE_MEL_TEST_PROFILE_DIR "/libvirtual_product_legacy_profile.so", false, true, true},
+                          Case{GIGE_MEL_TEST_PROFILE_DIR "/libvirtual_product_all_profile.so", true, true, true}}) {
         std::shared_ptr<const p::ICameraProfileState> state;
         {
             auto loaded = take(s::load_profile_module(c.path));
@@ -73,9 +78,11 @@ void module_and_bridge() {
         } // Feature service, profiles and factory all retire independently.
         probe.expect(unloads);
         auto fov = p::retain_image_field_of_view(state);
+        auto product = p::retain_product_image_field_of_view(state);
         const auto* nav = p::navigation_handler(*state);
         CHECK((nav != nullptr) == c.navigation);
         CHECK(static_cast<bool>(fov) == c.fov);
+        CHECK(static_cast<bool>(product) == c.product);
         if (nav) {
             b::NavigationReport report{};
             report.state = b::NavigationSolutionState::gps;
@@ -95,8 +102,18 @@ void module_and_bridge() {
             bad.height = 0;
             CHECK(!fov->image_field_of_view(bad));
             fov.reset();
+            probe.expect(unloads + (product ? 0 : 1));
+            check_angles(saved, edge_fov);
+        }
+        if (product) {
+            probe.expect(unloads);
+            const auto saved = take(product->product_image_field_of_view({100}, fx::initial));
+            CHECK(saved && !take(product->product_image_field_of_view({400}, fx::initial)));
+            CHECK(!product->product_image_field_of_view({500}, fx::initial));
+            CHECK(!product->product_image_field_of_view({999}, fx::initial));
+            product.reset();
             probe.expect(unloads + 1);
-            check_angles(saved, edge_fov); // Module has actually finalized.
+            check_angles(*saved, edge_fov); // Value survives actual module unload.
         }
         probe.expect(++unloads);
     }
@@ -202,8 +219,8 @@ void check_frame(const Delivered& frame, const b::CameraConfiguration& actual, b
     CHECK(std::to_integer<unsigned>(frame.bytes.front()) == contract_fixture::pixel(actual.offset_x, actual.offset_y, h.getFrameID()));
 }
 
-void image_delivery() {
-    {
+void image_delivery(const char* module) {
+    if (module == optics_module) {
         Session f(p::make_mono_free_running_profile());
         f.register_buffers();
         CHECK(f.image->enable() == ir::Return::Success);
@@ -213,7 +230,7 @@ void image_delivery() {
         f.count_native(1);
         CHECK(f.observed->fov_requests().empty());
     }
-    Session f(take(s::load_profile_module(optics_module)).profile); // same settings as default case
+    Session f(take(s::load_profile_module(module)).profile); // same settings as default case
     f.register_buffers();
     f.listener->hold_next = true;
     CHECK(f.image->enable() == ir::Return::Success);
@@ -309,7 +326,8 @@ int main(int argc, char** argv) {
         CHECK(argc == 2);
         const std::string_view scenario = argv[1];
         if (scenario == "module_and_bridge") module_and_bridge();
-        else if (scenario == "image_delivery") image_delivery();
+        else if (scenario == "image_delivery") image_delivery(optics_module);
+        else if (scenario == "product_readback") image_delivery(product_module);
         else if (scenario == "enable_failures") enable_failures();
         else CHECK(false);
         std::cout << scenario << " passed\n";

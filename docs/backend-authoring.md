@@ -98,22 +98,30 @@ Ordinary SDK failures must be translated into those values with useful diagnosti
 ### Optional Image field of view
 
 A device can additionally implement
-[`IImageFieldOfViewSource`](../include/gige_mel/image_field_of_view.hpp). The
+[`IProductImageFieldOfViewSource`](../include/gige_mel/image_field_of_view.hpp)
+or the legacy `IImageFieldOfViewSource`. The
 installed header is SDK- and MEL-independent: this is a project-owned **C++
 source compatibility boundary**, not a stable binary plugin ABI. It does not
 change `ICameraDevice` or create a dependency on the profile loader. With a
-profile, expose it only when the actual selected state has the companion;
-`retain_image_field_of_view` provides an owning alias for forwarding that pins
-the state (and its module). Do not retain the borrowed configuration or services.
+profile, expose each interface only when the actual selected state has its
+companion. Aravis and Pleora compose optional forwarding bases on the native
+device itself, retaining owning aliases to the state and its module. Register
+and diagnostic casts still reach the concrete native device. Do not retain
+the borrowed configuration or services.
 
 The provider calls the source synchronously during serialized Image enable,
-after admission and before native stream creation. Use only immutable model
+after layout and buffer admission and before receiver join or creation. Use the
+admitted logical product ID and complete effective configuration. Use only immutable model
 data, without feature access, transport, waits, acquisition, provider reentry
 or callbacks. The provider validates finite positive radians (no generic upper
-angle limit), then freezes and publishes them for that run. An explicit error,
-exception or invalid value fails enable before acquisition; only absence selects
-the session-pitch calculation. StackedImage does not use this interface.
-Production SDK adapters and the default synthetic backend do not forward it.
+angle limit), then freezes and publishes them for that subscription. If the
+product source exists, its result takes precedence; only an empty success permits
+configured session-pitch fallback without calling the legacy source. If it is
+absent, use the legacy source if present, otherwise pitch. An error, exception
+or invalid value fails enable without affecting a healthy sibling. Pitch is an
+approximation, not qualified physical optics. StackedImage is independent; the
+default synthetic backend has neither optional source. Native forwarding does
+not change production timing or enable fixed-plan Pleora.
 
 ### Backend identity and selection
 

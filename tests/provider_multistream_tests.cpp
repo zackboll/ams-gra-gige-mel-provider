@@ -1,6 +1,8 @@
 #include <gige_mel/provider.hpp>
 #include "../src/provider_test_seams.hpp"
 #include "support/recording_multistream_backend.hpp"
+#include "support/profile_fov_backend.hpp"
+#include "selection/profile_loader.hpp"
 #include <irmel/library/c2/C2Channel.h>
 #include <irmel/library/health-status/HealthStatusChannel.h>
 #include <irmel/library/image/ImageChannel.h>
@@ -8,6 +10,7 @@
 #include <irmel/library/stacked-image/StackedImageListener.h>
 #include <iostream>
 #include <map>
+#include <cmath>
 
 namespace ir = ams::iface::irmel;
 namespace mel = ams::iface::mel;
@@ -93,9 +96,11 @@ struct Session {
     std::shared_ptr<API_Manager> manager;
     std::shared_ptr<ir::Control> control;
     explicit Session(std::shared_ptr<rm::Recording> r = std::make_shared<rm::Recording>(),
-                     std::vector<gige_mel::ImageRepresentationAgreement> agreements = {})
+                     std::vector<gige_mel::ImageRepresentationAgreement> agreements = {},
+                     double pitch = 0.001)
         : recording(std::move(r)), manager(gige_mel::make_api_manager(
-              {.instance = "routing", .device_id = recording ? "recording" : "synthetic-multi-0"},
+              {.instance = "routing", .device_id = recording ? "recording" : "synthetic-multi-0",
+               .horizontal_radians_per_pixel = pitch},
               recording ? std::shared_ptr<b::ICameraBackend>(std::make_shared<rm::Backend>(recording))
                         : b::make_synthetic_multi_stream_backend(), std::move(agreements))),
               control(ir::getControl("routing", manager)) {
@@ -654,9 +659,150 @@ void callback_fault_and_final_owner() {
         CHECK(again->enable() == ir::Return::Success && again->disable() == ir::Return::Success);
     }
 }
+struct CallbackFovMismatch : std::runtime_error { using std::runtime_error::runtime_error; };
+
+void product_optics(bool geometry_only = false) {
+    namespace fx = profile_fov_fixture;
+    auto r = std::make_shared<rm::Recording>();
+    auto loaded = gige_mel::selection::load_profile_module(GIGE_MEL_TEST_PRODUCT_OPTICS_MODULE);
+    if (!loaded) throw std::runtime_error(loaded.error().message);
+    auto native = fx::features();
+    auto opened = loaded.value().profile->open(native);
+    CHECK(opened && native.writes().empty());
+    auto model = fx::p::retain_product_image_field_of_view(opened.value());
+    CHECK(model);
+    opened.value().reset();
+    loaded.value().profile.reset();
+    for (auto& p : r->declaration.products) {
+        p.configuration = fx::initial;
+        p.representation = b::mono16;
+        p.row_stride_bytes = 160;
+        p.span_bytes = 9600;
+    }
+    // Additional routed products exercise explicit absence, unknown and missing.
+    for (unsigned id : {400u, 500u, 999u}) {
+        auto p = r->declaration.products.back();
+        p.id = {id}; p.source = {0};
+        r->declaration.products.push_back(p);
+    }
+    using Resolution = b::Result<std::optional<b::ImageFieldOfView>>;
+    std::function<Resolution()> fail;
+    unsigned generation{};
+    std::vector<unsigned> requests;
+    r->product_optics = [&](b::ImageProductId id, const b::CameraConfiguration& c) -> Resolution {
+        CHECK(c == fx::initial);
+        requests.push_back(id.value);
+        if (id.value != 100 && fail) return fail();
+        // Negative control: product 200 shares the full configuration of 100.
+        // Replace its model by the geometry-only choice without changing routing.
+        const auto model_id = geometry_only && id.value == 200 ? b::ImageProductId{100} : id;
+        auto result = model->product_image_field_of_view(model_id, c);
+        if (result && result.value() && id.value == 300 && generation)
+            result.value()->vertical_radians += 0.125; // Test-only next-generation input.
+        return result;
+    };
+    Session s(r);
+    CHECK(s.control->init("") == ir::Return::Success && r->opens == 1);
+    auto c2 = s.c2();
+    CHECK(c2 && !s.c2());
+    auto a = std::make_shared<Listener>(), z = std::make_shared<Listener>(), x = std::make_shared<Listener>();
+    auto f = std::make_shared<Listener>();
+    a->retain = true;
+    auto gate = std::make_shared<Gate>();
+    struct OpenOnExit { Gate& gate; ~OpenOnExit() { gate.open(); } } cleanup{*gate};
+    a->hook = [gate, first = true]() mutable { if (std::exchange(first, false)) gate->block(); };
+    auto ca = s.image(100, a), cz = s.image(200, z), cx = s.image(300, x, false), cf = s.image(400, f);
+    CHECK(cx->enable() == ir::Return::Fail && requests.empty());
+    CHECK(cx->registerBuffer(s.buffer(9600)) == ir::Return::Success);
+    CHECK(ca->enable() == ir::Return::Success);
+    rm::deliver(r, {100}, 1); gate->wait(); a->wait(1);
+    const auto saved = a->at(0);
+    const auto validate = [&](const Frame& frame, unsigned id, double h, double v) {
+        check_pixels(frame, 80, 60, 2, [id](auto col, auto row, auto n) { return rm::sample({id}, n, col, row); });
+        if (!(std::abs(frame.header.getHorizontalFieldOfView() - h) < 1e-12 &&
+              std::abs(frame.header.getVerticalFieldOfView() - v) < 1e-12))
+            throw CallbackFovMismatch("unexpected callback FOV for product " + std::to_string(id));
+    };
+    // Independent atan2(cross, dot) edge-vector oracle for all three lenses.
+    validate(saved, 100, 0.27363323832149694, 0.33096297879202810);
+    const auto reject = [&](const auto& ch, std::string_view diagnostic) {
+        CHECK(ch->enable() == ir::Return::Fail);
+        CHECK(s.stats().last_error.find(diagnostic) != std::string::npos);
+        CHECK(ownership(s, 0).live && ownership(s, 0).starts == 1 && !ownership(s, 0).retirements);
+        CHECK(!ownership(s, 1).live && !ownership(s, 1).starts);
+    };
+    reject(s.image(500, std::make_shared<Listener>()), "Required virtual optical model missing");
+    reject(s.image(999, std::make_shared<Listener>()), "Unknown virtual optics product");
+    fail = [] { return b::Error{b::ErrorCode::io_error, "scripted error"}; };
+    reject(cx, "scripted error");
+    reject(cz, "scripted error");
+    fail = []() -> Resolution { throw std::runtime_error("scripted exception"); };
+    reject(cz, "scripted exception");
+    fail = []() -> Resolution { throw 42; };
+    reject(cx, "unknown exception");
+    for (double bad : {0., -1., std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+        fail = [bad] { return std::optional{b::ImageFieldOfView{bad, 1.}}; };
+        reject(cx, "horizontal angle must be finite and positive");
+        fail = [bad] { return std::optional{b::ImageFieldOfView{1., bad}}; };
+        reject(cz, "vertical angle must be finite and positive");
+    }
+    fail = {};
+    CHECK(cx->enable() == ir::Return::Success); // Join while the sibling callback is still active.
+    gate->open();
+    CHECK(saved.held->release() == ir::Return::Success);
+    rm::deliver(r, {100}, 2); a->wait(2); // Same sibling, no restart after failures.
+    const auto retained = a->at(1);
+    CHECK(cz->enable() == ir::Return::Success && cf->enable() == ir::Return::Success);
+    CHECK(ownership(s, 0).starts == 1 && ownership(s, 1).starts == 1);
+    auto count = requests.size();
+    CHECK(cx->enable() == ir::Return::Success && requests.size() == count);
+    generation = 1;
+    rm::deliver(r, {300}, 1); rm::deliver(r, {200}, 1); rm::deliver(r, {400}, 1);
+    x->wait(1); z->wait(1); f->wait(1);
+    const auto original = x->at(0);
+    validate(original, 300, 0.29953176373852824, 0.33455705395770174);
+    validate(z->at(0), 200, 0.32055249558880955, 0.35747380168564996);
+    validate(f->at(0), 400, 0.08, 0.06);
+    CHECK(retained.worker == original.worker && original.worker != z->at(0).worker);
+    CHECK(requests.size() == count && cx->disable() == ir::Return::Success && cx->enable() == ir::Return::Success);
+    CHECK(requests.size() == ++count && requests.back() == 300);
+    rm::deliver(r, {300}, 2); x->wait(2);
+    validate(x->at(1), 300, 0.29953176373852824, 0.45955705395770174);
+    validate(original, 300, 0.29953176373852824, 0.33455705395770174);
+    CHECK(c2->send(mode(false)).get());
+    CHECK(s.control->detachChannel(cx) == ir::Return::Success);
+    c2.reset(); ca.reset(); cz.reset(); cx.reset(); cf.reset(); s.control.reset(); s.manager.reset();
+    CHECK(r->closes == 1 && r->legacy_optics_calls == 0 && requests.size() == count);
+    CHECK(std::equal(retained.bytes.begin(), retained.bytes.end(),
+                     static_cast<const std::byte*>(retained.held->getImageAddress())));
+    CHECK(retained.held->release() == ir::Return::Success);
+    validate(retained, 100, 0.27363323832149694, 0.33096297879202810);
+    std::cout << "Virtual callback radians 100=(0.27363323832149694,0.33096297879202810) "
+                 "300=(0.29953176373852824,0.33455705395770174) 200=(0.32055249558880955,0.35747380168564996) "
+                 "400=(0.08,0.06)\n";
+
+    Session overflow(r, {}, std::numeric_limits<double>::max());
+    CHECK(overflow.control->init("") == ir::Return::Success);
+    CHECK(overflow.image(400, std::make_shared<Listener>())->enable() == ir::Return::Fail);
+    CHECK(overflow.stats().last_error.find("session pitch: horizontal angle") != std::string::npos);
+    CHECK(ownership(overflow, 0).starts == 1 && r->legacy_optics_calls == 0);
+}
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "optics") {
+        try { product_optics(); return 0; }
+        catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "optics-geometry-only") {
+        try { product_optics(true); }
+        catch (const CallbackFovMismatch& e) {
+            std::cout << "Expected negative control: " << e.what() << '\n';
+            return std::string_view(e.what()) == "unexpected callback FOV for product 200" ? 0 : 1;
+        } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
+        std::cerr << "Geometry-only optics unexpectedly passed the product callback oracle\n";
+        return 1;
+    }
     const std::pair<const char*, void (*)()> tests[]{
         {"synthetic MEL delivery, Mono8/Mono12 bytes and cadence", synthetic_delivery},
         {"atomic product discovery, UUIDs and attachment admission", discovery},

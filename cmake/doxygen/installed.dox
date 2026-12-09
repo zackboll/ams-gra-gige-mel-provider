@@ -17,7 +17,7 @@ Header | Entry points
 @ref include/gige_mel/backend.hpp "backend.hpp" | @ref installed_backend_contracts
 @ref include/gige_mel/navigation.hpp "navigation.hpp" | @ref gige_mel::backend::NavigationReport
 @ref include/gige_mel/line_of_sight.hpp "line_of_sight.hpp" | @ref gige_mel::backend::LosSupport and @ref gige_mel::backend::LosObservation
-@ref include/gige_mel/image_field_of_view.hpp "image_field_of_view.hpp" | @ref gige_mel::backend::ImageFieldOfView and @ref gige_mel::backend::IImageFieldOfViewSource
+@ref include/gige_mel/image_field_of_view.hpp "image_field_of_view.hpp" | @ref gige_mel::backend::ImageFieldOfView, @ref gige_mel::backend::IImageFieldOfViewSource and @ref gige_mel::backend::IProductImageFieldOfViewSource
 @ref include/gige_mel/task_execution.hpp "task_execution.hpp" | @ref gige_mel::backend::ITaskExecutionSource and @ref gige_mel::backend::ITaskExecutionSession
 
 @section installed_backend_contracts Backend Contracts

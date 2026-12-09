@@ -79,14 +79,18 @@ and module rebuild from matching inputs. See
 
 @subsection extension_image_fov Optional profile Image field of view
 
-@ref gige_mel::backend::profiles::IProfileImageFieldOfView interprets the complete
-actual configuration against an immutable deployment model. Device composition
-can use @ref gige_mel::backend::profiles::retain_image_field_of_view to forward
-through the selected state, including an independently pinned module state.
+@ref gige_mel::backend::profiles::IProfileProductImageFieldOfView interprets a
+logical product and complete actual configuration against an immutable model.
+Device composition can use @ref gige_mel::backend::profiles::retain_product_image_field_of_view
+to forward through the selected state, including an independently pinned module state.
+@ref gige_mel::backend::profiles::IProfileImageFieldOfView remains available
+when product optics is absent, with @ref gige_mel::backend::profiles::retain_image_field_of_view
+for legacy forwarding.
 The operation is bounded, synchronous, and non-reentrant, with no feature I/O.
-The common provider validates and freezes the owned radians before acquisition.
-The module loader preserves FOV and navigation independently; neither companion
-changes base vtables or the descriptor. See
+The provider validates and freezes owned radians per subscription before acquisition.
+Explicit product absence permits pitch fallback; explicit errors do not.
+The module loader preserves all combinations of legacy optics, product optics
+and navigation without changing base vtables or the descriptor. See
 @ref md_docs_2camera-profile-examples "the inherited virtual-optics example".
 
 @section extension_registers Register and transport boundaries

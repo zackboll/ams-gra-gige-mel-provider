@@ -176,9 +176,10 @@ auto session = gige_mel::selection::select_session(catalog.value(), {
 ```
 
 **Optional capabilities survive wrapping.** The host wraps each module state
-with exactly the companions it implements: neither, navigation only, Image FOV
-only, or both. See [`IProfileNavigationHandler`](../src/profiles/navigation_handler.hpp)
-and [`IProfileImageFieldOfView`](../src/profiles/image_field_of_view.hpp).
+with exactly the companions it implements, in any of the eight combinations of
+navigation, legacy Image FOV and product-aware Image FOV. See
+[`IProfileNavigationHandler`](../src/profiles/navigation_handler.hpp) and the
+[Image FOV companions](../src/profiles/image_field_of_view.hpp).
 The forwarders borrow from the retained module state; the module-side state,
 control block and deleter retire before the final module pin. A returned FOV
 value has no module dependency. The descriptor, discovery symbol and interface

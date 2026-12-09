@@ -6,6 +6,7 @@
 // feature I/O per device. It cannot make unrelated application calls into
 // Aravis thread-safe. Ownership: one logically open device per (interface,
 // device ID) per process, across adapter instances; a second open is `busy`.
+#include "profiles/device_image_field_of_view.hpp"
 #include "aravis_private.hpp"
 #include "aravis_selected_time_probe.hpp"
 #include "aravis_features.hpp"
@@ -234,7 +235,7 @@ private:
     DeviceCore& core_;
 };
 
-class AravisDevice final : public ICameraDevice, public device_registers::IRegisterDevice {
+class AravisDevice : public ICameraDevice, public device_registers::IRegisterDevice {
 public:
     AravisDevice(NativeOpen native, CameraCapabilities caps, std::shared_ptr<const profiles::ICameraProfileState> policy,
                  std::shared_ptr<const profiles::ICameraProfile> owner, std::shared_ptr<const TestHooks> hooks)
@@ -544,7 +545,8 @@ public:
         // A current configuration that is not representable (e.g. a fractional
         // rate) does not prevent open: configuration() reports it explicitly
         // and apply() can recover with an exactly representable request.
-        auto device = std::make_shared<AravisDevice>(std::move(native).value(), caps, std::move(policy).value(), profile_, hooks_);
+        auto device = profiles::make_device_with_profile_optics<AravisDevice>(
+            policy.value(), std::move(native).value(), caps, std::move(policy).value(), profile_, hooks_);
         if (auto status = device->discover_native_images(); !status) return status.error();
         return std::shared_ptr<ICameraDevice>(std::move(device));
     }
