@@ -121,7 +121,9 @@ if(BUILD_TESTING)
   add_test(NAME aravis_multistream_contract COMMAND aravis_multistream_contract_tests)
   target_include_directories(aravis_multistream_contract_tests SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/nlohmann-json/include)
-  add_test(NAME aravis_selected_timing COMMAND aravis_multistream_contract_tests timing)
+  add_test(NAME aravis_selected_timing COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/aravis_selected_timing_compatibility.py
+    $<TARGET_FILE:aravis_multistream_contract_tests>)
   set_tests_properties(aravis_selected_timing PROPERTIES TIMEOUT 45 RESOURCE_LOCK gige_gvcp_loopback_3956)
   add_test(NAME aravis_auxiliary_payload COMMAND aravis_multistream_contract_tests auxiliary)
   add_test(NAME aravis_product_image_fov COMMAND aravis_multistream_contract_tests optics)

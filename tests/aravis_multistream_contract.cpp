@@ -798,11 +798,12 @@ void selected_timing_failures(const std::string& path) {
     CHECK(commands(camera).size() == count + 2); // one start plus the coordinator's one compensation
 }
 
-void selected_timing() {
+void selected_timing(const std::filesystem::path* evidence = nullptr) {
     TimingDirectory output;
-    selected_timing_success((output.path / "selected.jsonl").string());
-    selected_timing_fallback((output.path / "zero.jsonl").string(), false);
-    selected_timing_fallback((output.path / "missing.jsonl").string(), true);
+    const auto& reports = evidence ? *evidence : output.path;
+    selected_timing_success((reports / "selected.jsonl").string());
+    selected_timing_fallback((reports / "zero.jsonl").string(), false);
+    selected_timing_fallback((reports / "missing.jsonl").string(), true);
     selected_timing_failures((output.path / "failed.jsonl").string());
     observed_receiver_stop();
 }
@@ -964,6 +965,10 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "concurrency") concurrency(true);
         else if (argc == 2 && std::string_view(argv[1]) == "mel") mel_delivery(true);
         else if (argc == 2 && std::string_view(argv[1]) == "timing") selected_timing();
+        else if (argc == 3 && std::string_view(argv[1]) == "timing") {
+            const std::filesystem::path evidence(argv[2]);
+            selected_timing(&evidence);
+        }
         else if (argc == 2 && std::string_view(argv[1]) == "optics") auxiliary_mel(true);
         else if (argc == 2 && std::string_view(argv[1]) == "auxiliary") {
             auxiliary_ownership(); auxiliary_negatives(); auxiliary_mel();
