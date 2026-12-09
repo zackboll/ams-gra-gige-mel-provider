@@ -119,3 +119,8 @@ three pending leases add bounded metadata, not additional payload copies.
 non-draft and requests independent technical review in its description. The
 combined-suite intermittent failure remains visible; no readiness marker or
 approval is recorded. Hosted C++ checks are separate from these local results.
+
+The [PAYLOAD-001-R1 follow-up](GIGE-MEL-PAYLOAD-001-R1-validation.md) reproduces
+the assertion on the exact base, identifies the post-join Linux task visibility
+gap, and qualifies a test-only correction separately. The original 145/146
+campaign above is unchanged.
