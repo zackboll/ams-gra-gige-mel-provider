@@ -27,6 +27,11 @@ Three logical images can share two Aravis receivers under one MEL Control with
 the test clock. Physical payload interpretation, integration time and eBUS
 multipart wire admission remain unqualified.
 
+The intended dual-spectrum detector is **not supported**. Its
+[profile evidence audit](tasks/GIGE-MEL-PROFILE-001-design.md) is
+`BLOCKED_SENSOR_INTERFACE_EVIDENCE`; the controlled auxiliary fixture does not
+identify the detector or establish its payload, sequencing or timing contract.
+
 ## Backend and camera-profile matrix
 
 | Backend / profile | Implemented path and availability | Evidence and important limits |

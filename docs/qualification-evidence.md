@@ -201,6 +201,7 @@ production Aravis or Pleora acquisition.
 
 | Gate | Recommended next action (not authorization) |
 | --- | --- |
+| Dual-spectrum detector profile | `BLOCKED_SENSOR_INTERFACE_EVIDENCE`. See the [evidence audit](tasks/GIGE-MEL-PROFILE-001-design.md), [authorized-session checklist](tasks/GIGE-MEL-PROFILE-001-camera-integration-checklist.md) and [regressions](tasks/GIGE-MEL-PROFILE-001-validation.md). Obtain exact identity, firmware/XML, payload and timing evidence; controlled multipart results do not qualify the detector. |
 | Production timestamps and calibration | Define an integration-start mapping and independently validate exposure/event reference, epoch, conversions, reset/wrap, uncertainty and UTC/PTP; qualify optics/calibration and navigation-to-image association separately. Use the [timing checklist](aravis-integration.md#camera-timing-qualification-checklist). |
 | Cognex/profile/firmware support | Qualify the actual selected module, firmware and native endian/readback on a dedicated authorized setup. Establish production reliability acceptance criteria before testing sustained load, host/network faults and disconnect/recovery. No recommended new camera setting follows from the buffer/pacing studies. |
 | Pleora entitlement, ownership and lifetime | Resolve developer/receiver licenses and the vendor sanitizer reports; use the controlled veth/genuine simulated setup to qualify licensed pixels, resend state, concurrent owner and passive-receiver boundaries before proposing a hardware trial. |
