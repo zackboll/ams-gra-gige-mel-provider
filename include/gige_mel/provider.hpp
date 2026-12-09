@@ -24,13 +24,12 @@ struct ProviderSettings {
     /// Per-channel registration limit, inclusive range [1, 256]. Not the
     /// number of native acquisition buffers.
     std::size_t maximum_registered_buffers{16};
-    /// Finite positive horizontal radians per pixel. Without an explicit
-    /// Image FOV source, multiplied by frozen image width on enable. Default
-    /// is virtual optics, not a measurement.
+    /// Finite positive horizontal radians per pixel. Multiplied by frozen
+    /// width if optional optics are absent or the product source explicitly
+    /// permits fallback. A configured approximation, not qualified optics.
     double horizontal_radians_per_pixel{0.001};
-    /// Finite positive vertical radians per pixel; multiplied by frozen image
-    /// height if no explicit Image FOV source. Use independently characterized
-    /// values for physical optics.
+    /// Finite positive vertical radians per pixel; multiplied by frozen height
+    /// under the same fallback policy as the horizontal pitch.
     double vertical_radians_per_pixel{0.001};
     /// Required clock label on accepted Image frames. Must not be unspecified;
     /// matching it does not convert clocks or qualify integration-start timing.

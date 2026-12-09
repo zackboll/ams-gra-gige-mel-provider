@@ -2,7 +2,10 @@
 
 // Shared camera semantics. No SDK selectors or native handles here.
 #include "profiles/mono_free_running.hpp"
+#include "profiles/image_field_of_view.hpp"
+#include "../../examples/profile_module/virtual_optics_model.hpp"
 #include "aravis_multistream_wire.hpp"
+#include <atomic>
 
 namespace native_image_test_profile {
 namespace b = gige_mel::backend;
@@ -10,7 +13,7 @@ namespace p = b::profiles;
 namespace wire = aravis_multistream_wire;
 using namespace std::chrono_literals;
 
-class State final : public p::ICameraProfileState {
+class State : public p::ICameraProfileState {
 public:
     explicit State(p::NativeImagePlan plan) : plan_(std::move(plan)) {}
     b::CameraCapabilities capabilities() const override { return {}; }
@@ -62,11 +65,27 @@ private:
     const p::NativeImagePlan plan_;
 };
 
+class OpticsState final : public State, public p::IProfileProductImageFieldOfView {
+public:
+    OpticsState(p::NativeImagePlan plan, std::shared_ptr<std::atomic<unsigned>> calls)
+        : State(std::move(plan)), calls_(std::move(calls)) {}
+    b::Result<std::optional<b::ImageFieldOfView>> product_image_field_of_view(
+        b::ImageProductId product, const b::CameraConfiguration& c) const override {
+        ++*calls_;
+        return models_.resolve(product, c);
+    }
+private:
+    const std::shared_ptr<std::atomic<unsigned>> calls_;
+    const virtual_optics_model::Products models_;
+};
+
 class Profile final : public p::ICameraProfile {
 public:
     explicit Profile(p::NativeImagePlan plan, std::string_view model = "TwoGvsp",
-                     std::string_view id = "controlled_two_gvsp_v1") : plan_(std::move(plan)), model_(model), id_(id) {}
-    Profile(const std::array<wire::Image, 2>& images, bool live_join, bool invalid = false) {
+                     std::string_view id = "controlled_two_gvsp_v1", std::shared_ptr<std::atomic<unsigned>> optics = {})
+        : plan_(std::move(plan)), model_(model), id_(id), optics_(std::move(optics)) {}
+    Profile(const std::array<wire::Image, 2>& images, bool live_join, bool invalid = false,
+            std::shared_ptr<std::atomic<unsigned>> optics = {}) : optics_(std::move(optics)) {
         plan_.select_while_acquiring = plan_.retire_while_acquiring = true;
         plan_.join_while_acquiring = live_join;
         for (unsigned i = 0; i < images.size(); ++i) {
@@ -85,12 +104,14 @@ public:
             if (!got) return got.error();
             if (got.value() != expected) return b::Error{b::ErrorCode::unsupported, "Not the controlled camera model"};
         }
+        if (optics_) return std::shared_ptr<const p::ICameraProfileState>(std::make_shared<OpticsState>(plan_, optics_));
         return std::shared_ptr<const p::ICameraProfileState>(std::make_shared<State>(plan_));
     }
 private:
     p::NativeImagePlan plan_;
     const std::string model_{"TwoGvsp"};
     const std::string id_{"controlled_two_gvsp_v1"};
+    const std::shared_ptr<std::atomic<unsigned>> optics_;
 };
 
 inline p::NativeImagePlan auxiliary_plan() {

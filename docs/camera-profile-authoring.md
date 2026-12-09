@@ -86,22 +86,31 @@ unsupported MEL operations.
 ### Optional Image field of view
 
 A state with an explicitly supplied immutable model can implement
-[`IProfileImageFieldOfView`](../src/profiles/image_field_of_view.hpp). Its input
-is the complete borrowed actual configuration, including ROI dimensions and
-offsets. Return two owned radians or an owned error. The operation must be
+[`IProfileProductImageFieldOfView`](../src/profiles/image_field_of_view.hpp).
+Resolve by the stable logical `ImageProductId` (zero for a singleton), not by
+transport, representation, or geometry. The other input is the complete borrowed
+actual configuration, including ROI dimensions and offsets. Return two owned
+radian extents, explicit absence (allows the session-pitch approximation for
+this product), or an owned error. Unknown identity, a missing required model or
+a malformed model is an error, not absence. The operation must be
 bounded, deterministic, synchronous and non-reentrant: no native feature access,
 transport, waits, acquisition, callbacks or retained configuration/service
-references. Default monochrome and Cognex states do not implement it.
+references. `IProfileImageFieldOfView` remains available for configuration-only
+optics and is used only when the product companion is absent. Default monochrome
+and Cognex states implement neither.
 
 The **deployment** selects the actual lens/model and owns its provenance; the
 **profile** interprets it. Do not derive physical optics from camera identity,
 dimensions, or pixel pitch. The unchanged module factory takes no deployment
 argument. The [virtual example](camera-profile-examples.md#inherited-virtual-optics)
 uses explicit fixture constants, not a calibration input mechanism.
-**Device composition** exposes the optional backend interface only when the
-selected state supplies it. The **common provider** validates the returned value,
-freezes it with the run's actual configuration and publishes the two existing
-MEL fields. See [backend authoring](backend-authoring.md#optional-image-field-of-view).
+**Device composition** in Aravis and Pleora exposes only companions supplied
+by the selected state. The **common provider** validates and freezes the owned
+scalars per subscription and publishes two existing MEL fields. The v1 discovery
+descriptor and profile revision 3 are unchanged; both FOV headers are hashed, so
+older modules must be rebuilt, including ones without optics. See
+[backend authoring](backend-authoring.md#optional-image-field-of-view) and
+[module wrapping](runtime-selection.md#explicit-module-loading).
 
 `IDeviceFeatures` in `src/device_features.hpp` supplies project-owned typed
 scalar values, fresh numeric bounds/increments/units, implementation queries,

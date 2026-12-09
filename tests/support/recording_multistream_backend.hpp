@@ -53,6 +53,8 @@ struct Recording {
     std::array<Source, 2> sources;
     std::atomic<unsigned> opens{0}, closes{0}, reads{0}, applies{0}, stack_opens{0}, task_opens{0};
     bool refuse_join{false}; // caller changes only between enable calls
+    std::function<b::Result<std::optional<b::ImageFieldOfView>>(b::ImageProductId, const b::CameraConfiguration&)> product_optics;
+    mutable unsigned legacy_optics_calls{}; // operations thread only
 };
 
 class Stream final : public b::IFrameStream {
@@ -100,7 +102,7 @@ private:
     bool owns_{false}; // source mutex after publication
 };
 
-class Device final : public b::ICameraDevice, public b::IImageFieldOfViewSource,
+class Device : public b::ICameraDevice, public b::IImageFieldOfViewSource,
                      public b::IStackedImageSource, public b::ITaskExecutionSource {
 public:
     explicit Device(std::shared_ptr<Recording> r) : r_(std::move(r)) {}
@@ -115,6 +117,7 @@ public:
     b::Status close() override { ++r_->closes; return {}; }
     b::Result<b::StreamTopology> stream_topology() const override { return r_->declaration; }
     b::Result<b::ImageFieldOfView> image_field_of_view(const b::CameraConfiguration& c) const override {
+        ++r_->legacy_optics_calls;
         return b::ImageFieldOfView{c.offset_x / 100., c.offset_y / 100.};
     }
     b::StackSupport stacked_image_support() const override { return recording_stack::support(); }
@@ -153,6 +156,17 @@ private:
     std::shared_ptr<Recording> r_;
 };
 
+class ProductDevice final : public Device, public b::IProductImageFieldOfViewSource {
+public:
+    explicit ProductDevice(std::shared_ptr<Recording> r) : Device(r), recording_(std::move(r)) {}
+    b::Result<std::optional<b::ImageFieldOfView>> product_image_field_of_view(
+        b::ImageProductId id, const b::CameraConfiguration& c) const override {
+        return recording_->product_optics(id, c);
+    }
+private:
+    const std::shared_ptr<Recording> recording_;
+};
+
 class Backend final : public b::ICameraBackend {
 public:
     explicit Backend(std::shared_ptr<Recording> r) : r_(std::move(r)) {}
@@ -160,6 +174,7 @@ public:
     b::Result<std::vector<b::DeviceInfo>> enumerate() override { return std::vector<b::DeviceInfo>{}; }
     b::Result<std::shared_ptr<b::ICameraDevice>> open(std::string_view) override {
         ++r_->opens;
+        if (r_->product_optics) return std::shared_ptr<b::ICameraDevice>(std::make_shared<ProductDevice>(r_));
         return std::shared_ptr<b::ICameraDevice>(std::make_shared<Device>(r_));
     }
 private:

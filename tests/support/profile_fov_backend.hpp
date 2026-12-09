@@ -98,6 +98,20 @@ private:
     const std::shared_ptr<const p::IProfileImageFieldOfView> handler_;
 };
 
+class ProductFovDevice final : public Device, public b::IProductImageFieldOfViewSource {
+public:
+    ProductFovDevice(rf::RecordingFeatures f, std::shared_ptr<const p::ICameraProfileState> state,
+                     std::shared_ptr<Observation> observed, std::shared_ptr<const p::IProfileProductImageFieldOfView> handler)
+        : Device(std::move(f), std::move(state), std::move(observed)), handler_(std::move(handler)) {}
+    b::Result<std::optional<b::ImageFieldOfView>> product_image_field_of_view(
+        b::ImageProductId id, const b::CameraConfiguration& c) const override {
+        observed_->record(c);
+        return handler_->product_image_field_of_view(id, c);
+    }
+private:
+    const std::shared_ptr<const p::IProfileProductImageFieldOfView> handler_;
+};
+
 class Backend final : public b::ICameraBackend {
 public:
     Backend(std::shared_ptr<const p::ICameraProfile> profile, std::shared_ptr<Observation> observed)
@@ -112,6 +126,9 @@ public:
         auto opened = profile_->open(f);
         if (!opened) return opened.error();
         auto state = std::move(opened).value();
+        if (auto handler = p::retain_product_image_field_of_view(state))
+            return std::shared_ptr<b::ICameraDevice>(std::make_shared<ProductFovDevice>(
+                std::move(f), std::move(state), observed_, std::move(handler)));
         if (auto handler = p::retain_image_field_of_view(state))
             return std::shared_ptr<b::ICameraDevice>(std::make_shared<FovDevice>(
                 std::move(f), std::move(state), observed_, std::move(handler)));

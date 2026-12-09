@@ -46,10 +46,15 @@ The same standalone build produces `libvirtual_optics_profile.so`
 (`test_virtual_optics_v1`). Its `open()` explicitly constructs an inherited
 monochrome state with immutable **virtual** lens constants and an optional Image
 FOV operation. See the [pixel-edge model and fixture bounds](../../docs/camera-profile-examples.md#inherited-virtual-optics).
-With `GIGE_MEL_MODULE_NEGATIVE_TESTS=ON`, it also builds a test variant exposing
-both FOV and the fictional navigation handler. Both use the unchanged discovery
-entry point and have no SDK/provider dependency. These optics are exercised
-only in the SDK-free Image fixture, not by any production adapter.
+It also produces `libvirtual_product_optics_profile.so`
+(`test_virtual_product_optics_v1`), with independent fictional lenses for
+products 100, 200 and 300. Product 400 explicitly permits session-pitch fallback;
+500 requires a missing model and reports an error. Other unknown IDs are errors
+(zero is the explicit singleton model). `GIGE_MEL_MODULE_NEGATIVE_TESTS=ON`
+builds combinations with legacy optics and fictional navigation so all eight
+loader combinations can be checked. The unchanged discovery entry point has
+no SDK/provider dependency. The native fixtures reuse the same fictional model;
+this is forwarding and callback evidence, not physical optics qualification.
 
 Required headers: `profiles/profile_module.hpp` and its generated
 `profile_build_identity.hpp`, plus the SDK-free transitive headers in this

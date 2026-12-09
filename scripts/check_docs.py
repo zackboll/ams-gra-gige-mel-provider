@@ -78,12 +78,14 @@ SECTIONS = {
         "CameraCapabilities", "NavigationReport", "INavigationSink", "ILineOfSightSource",
         "ILineOfSightStream", "IStackedImageSource", "IStackedImageStream", "StackLease",
         "ITaskExecutionSource", "ITaskExecutionSession", "ImageFieldOfView", "IImageFieldOfViewSource",
+        "IProductImageFieldOfViewSource",
     )),
     "api_extensions.html": ("Internal, uninstalled extension interfaces", (
         "ICameraProfile", "ICameraProfileState", "IDeviceFeatures", "BackendCatalog",
         "Descriptor", "load_profile_module", "select_session", "validate_frame", "apply_configuration",
         "IProfileNavigationHandler", "navigation_handler", "ProfileNavigationBridge",
         "IProfileImageFieldOfView", "retain_image_field_of_view",
+        "IProfileProductImageFieldOfView", "retain_product_image_field_of_view",
     )),
     "api_core.html": ("Core implementation reference", (
         "provider.cpp", "runtime.cpp", "control.cpp", "callback_context.cpp", "channel_core.cpp",

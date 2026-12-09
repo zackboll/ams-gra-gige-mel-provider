@@ -33,8 +33,12 @@ and the same size ROI centered on the principal point produce different values
 on both axes. This model is not an assumption about other profiles or lenses.
 
 Build [the standalone project](../examples/profile_module/README.md) with the
-host's matched C++ and build settings. It produces `libvirtual_optics_profile.so`.
-With the module contract fixtures enabled, it also builds a variant combining
-FOV and the fictional navigation record. The SDK-free FOV tests use the
-ordinary module loader and public MEL Image delivery. The module has no SDK
-or provider dependency. No production adapter forwards this extension.
+host's matched C++ and build settings. It produces the legacy
+`libvirtual_optics_profile.so` and the product-aware `libvirtual_product_optics_profile.so`.
+The latter selects an immutable fictional lens for each of products 100, 200
+and 300. Product 400 explicitly permits pitch fallback; unknown products and
+missing required models return errors. With module contract fixtures enabled,
+the build also combines these companions with fictional navigation. The modules
+have no SDK or provider dependency. SDK-free tests use the ordinary module loader;
+controlled Aravis and Pleora fixtures use the same fictional model with a test
+clock. See the [callback evidence](tasks/GIGE-MEL-FOV-002-validation.md).

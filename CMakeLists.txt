@@ -404,6 +404,13 @@ if(BUILD_TESTING)
     BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --parallel 2
     BUILD_ALWAYS TRUE INSTALL_COMMAND "")
   set(profile_test_module "${CMAKE_CURRENT_BINARY_DIR}/external-profile/librate_limited_profile.so")
+  target_link_libraries(provider_multistream_tests PRIVATE gige_mel_selection)
+  target_compile_definitions(provider_multistream_tests PRIVATE
+    GIGE_MEL_TEST_PRODUCT_OPTICS_MODULE="${CMAKE_CURRENT_BINARY_DIR}/external-profile/libvirtual_product_optics_profile.so")
+  add_dependencies(provider_multistream_tests gige_mel_external_test_profile)
+  add_test(NAME provider_product_image_fov COMMAND provider_multistream_tests optics)
+  add_test(NAME provider_product_image_fov_geometry_negative COMMAND provider_multistream_tests optics-geometry-only)
+  set_tests_properties(provider_product_image_fov provider_product_image_fov_geometry_negative PROPERTIES TIMEOUT 30)
   ExternalProject_Add(gige_mel_cognex_profile
     SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/camera_profiles/cognex_cic_5000r
     BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/cognex-profile
@@ -463,7 +470,7 @@ if(BUILD_TESTING)
   target_link_libraries(profile_image_fov_tests PRIVATE gige_mel_selection gige_mel_provider
     gige_mel_build_options Threads::Threads)
   add_dependencies(profile_image_fov_tests gige_mel_external_test_profile gige_mel_cognex_profile)
-  foreach(scenario module_and_bridge image_delivery enable_failures)
+  foreach(scenario module_and_bridge image_delivery product_readback enable_failures)
     add_test(NAME profile_image_fov_${scenario} COMMAND profile_image_fov_tests ${scenario})
     set_tests_properties(profile_image_fov_${scenario} PROPERTIES TIMEOUT 30)
   endforeach()

@@ -4,6 +4,8 @@
 #include "profiles/mono_free_running.hpp"
 #include "support/aravis_multistream_wire.hpp"
 #include "support/native_image_test_profile.hpp"
+#include "support/native_optics_oracle.hpp"
+#include "device_registers.hpp"
 
 #include <gige_mel/provider.hpp>
 #include <irmel/library/c2/C2Channel.h>
@@ -461,9 +463,11 @@ void mel_delivery(bool virtual_time) {
 }
 
 constexpr std::string_view auxiliary_device_id = "ProjectFixture-AuxGvsp-MSTREAM003";
-auto auxiliary_backend(ar::TestHooks hooks = {}, std::string_view id = "controlled_two_gvsp_v1") {
+auto auxiliary_backend(ar::TestHooks hooks = {}, std::string_view id = "controlled_two_gvsp_v1",
+                       std::shared_ptr<std::atomic<unsigned>> optics = {}) {
     return ar::make_backend_for_interface({"GigEVision", []() -> ArvInterface* { return arv_gv_interface_get_instance(); }},
-        std::move(hooks), std::make_shared<native_image_test_profile::Profile>(native_image_test_profile::auxiliary_plan(), "AuxGvsp", id));
+        std::move(hooks), std::make_shared<native_image_test_profile::Profile>(
+            native_image_test_profile::auxiliary_plan(), "AuxGvsp", id, std::move(optics)));
 }
 
 void auxiliary_bytes(std::span<const std::byte> bytes, bool aux, std::uint32_t id, std::size_t stride) {
@@ -804,13 +808,15 @@ void selected_timing() {
 }
 
 struct AuxiliaryListener final : ir::ImageListener {
-    AuxiliaryListener(unsigned p, std::shared_ptr<vc::Ledger> ledger) : product(p), evidence(std::move(ledger)) {}
+    AuxiliaryListener(unsigned p, std::shared_ptr<vc::Ledger> ledger, bool check_optics)
+        : product(p), evidence(std::move(ledger)), optics(check_optics) {}
     void onImage(const ir::Channel&, const ir::FrameHeader& h, std::shared_ptr<ir::Buffer> buffer) override {
         try {
             const bool aux = product == 300;
             CHECK(buffer->getImageAddress() == destination && h.getNumBands() == 1 && h.getFormat() == ir::PixelFormat::Mono);
             CHECK(h.getWidth() == (aux ? 5 : 13) && h.getHeight() == (aux ? 2 : 3));
             CHECK(h.getBitsPerPixel() == (aux ? 16u : 32u) && h.getIntegrationTime() == 1ms && h.getSystemTime() > 0ns);
+            if (optics) CHECK(native_optics_oracle::matches(product, h.getHorizontalFieldOfView(), h.getVerticalFieldOfView()));
             const auto source = evidence->by_frame_id(h.getFrameID());
             CHECK(source && source->retired && source->substituted && !source->original.timestamp.valid);
             CHECK(source->original.product.value == product && source->original.source == both[product == 200 ? 1 : 0]);
@@ -818,7 +824,7 @@ struct AuxiliaryListener final : ir::ImageListener {
             const auto bytes = std::span(static_cast<const std::byte*>(buffer->getImageAddress()), aux ? 20u : 156u);
             if (product == 200) check_bytes(bytes, 1, h.getFrameID(), wire::auxiliary_images[1]);
             else auxiliary_bytes(bytes, aux, h.getFrameID(), aux ? 10u : 52u);
-        } catch (...) { correct = false; }
+        } catch (const std::exception& e) { std::cerr << e.what() << '\n'; correct = false; }
         // Bounded gate so test failures cannot strand the worker in teardown.
         if (slow.exchange(false)) {
             blocked = true;
@@ -830,25 +836,37 @@ struct AuxiliaryListener final : ir::ImageListener {
     }
     const unsigned product;
     const std::shared_ptr<vc::Ledger> evidence;
+    const bool optics;
     const void* destination{};
     std::atomic<unsigned> seen{};
     std::atomic<bool> correct{true}, hold{}, slow{}, blocked{}, resume{};
 };
 
-void auxiliary_mel() {
+void auxiliary_mel(bool optics = false) {
     wire::Camera camera(wire::auxiliary_images, true);
     auto ledger = std::make_shared<vc::Ledger>();
-    auto decorated = std::make_shared<vc::Backend>(auxiliary_backend(), std::make_shared<vc::Clock>(), ledger);
+    auto calls = optics ? std::make_shared<std::atomic<unsigned>>() : nullptr;
+    auto decorated = std::make_shared<vc::Backend>(auxiliary_backend({}, "controlled_two_gvsp_v1", calls),
+                                                    std::make_shared<vc::Clock>(), ledger);
     const gige_mel::ProviderSettings settings{.instance = "auxiliary", .device_id = std::string(auxiliary_device_id),
         .timestamp_domain = b::ClockDomain::device};
     std::array<std::array<std::byte, 156>, 3> memory{};
     auto manager = gige_mel::make_api_manager(settings, decorated, {{{100}, b::float32}, {{200}, b::float32}});
     auto control = ir::getControl(settings.instance, manager);
     CHECK(control && control->init("") == ir::Return::Success);
+    {
+        auto native = decorated->last_opened_inner();
+        CHECK(native && dynamic_cast<b::device_registers::IRegisterDevice*>(native.get()));
+        CHECK((dynamic_cast<b::IProductImageFieldOfViewSource*>(native.get()) != nullptr) == optics);
+        CHECK(!dynamic_cast<b::IImageFieldOfViewSource*>(native.get()));
+        CHECK(ar::with_native_device_for_testing(*native, [](ArvDevice* d) { CHECK(ARV_IS_GV_DEVICE(d)); }));
+        CHECK(ar::read_timing_context(*native));
+        if (optics) CHECK(ar::detail::read_selected_timing_context(*native));
+    }
     std::array<std::shared_ptr<ir::ImageChannel>, 3> channels;
     std::array<std::shared_ptr<ir::Buffer>, 3> buffers;
-    std::array listeners{std::make_shared<AuxiliaryListener>(100, ledger), std::make_shared<AuxiliaryListener>(200, ledger),
-                         std::make_shared<AuxiliaryListener>(300, ledger)};
+    std::array listeners{std::make_shared<AuxiliaryListener>(100, ledger, optics), std::make_shared<AuxiliaryListener>(200, ledger, optics),
+                         std::make_shared<AuxiliaryListener>(300, ledger, optics)};
     std::set<std::array<std::uint8_t, 16>> ids;
     for (const auto& cap : control->getCapabilities()) {
         if (cap.getChannelTypes() != std::vector{ir::ChannelType::IRSTImage}) continue;
@@ -874,6 +892,7 @@ void auxiliary_mel() {
     for (const auto& c : channels) CHECK(c->enable() == ir::Return::Success);
     auto& a = *listeners[0]; auto& z = *listeners[1]; auto& aux = *listeners[2];
     eventually([&] { return a.seen >= 2 && z.seen >= 2 && aux.seen >= 2; });
+    if (optics) CHECK(*calls == 3 && ledger->runs() == 2);
     CHECK(camera.reg(wire::port(0)) && camera.reg(wire::port(1)) && commands(camera) == std::vector<unsigned>{1});
     a.slow = true;
     eventually([&] { return a.blocked.load(); });
@@ -907,6 +926,7 @@ void auxiliary_mel() {
     CHECK(channels[1]->disable() == ir::Return::Success && a.correct && z.correct && aux.correct);
     CHECK((commands(camera) == std::vector<unsigned>{1, 0})); idle(camera);
     CHECK(ledger->outstanding() == 0);
+    if (optics) CHECK(*calls == 4);
 }
 
 void auxiliary_paced_measurement() {
@@ -944,6 +964,7 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "concurrency") concurrency(true);
         else if (argc == 2 && std::string_view(argv[1]) == "mel") mel_delivery(true);
         else if (argc == 2 && std::string_view(argv[1]) == "timing") selected_timing();
+        else if (argc == 2 && std::string_view(argv[1]) == "optics") auxiliary_mel(true);
         else if (argc == 2 && std::string_view(argv[1]) == "auxiliary") {
             auxiliary_ownership(); auxiliary_negatives(); auxiliary_mel();
         } else if (argc == 2 && std::string_view(argv[1]) == "auxiliary-measure") auxiliary_paced_measurement();

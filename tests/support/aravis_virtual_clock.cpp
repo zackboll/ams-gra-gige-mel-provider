@@ -1,6 +1,7 @@
 // TEST-ONLY virtual integration-start clock decorator (GIGE-MEL-010). See the
 // header: these timestamps are TEST MODEL values, never camera time.
 #include "aravis_virtual_clock.hpp"
+#include <gige_mel/image_field_of_view.hpp>
 
 #include <algorithm>
 #include <limits>
@@ -89,7 +90,7 @@ private:
     std::uint64_t sequence_{0}; // receive() runs on one thread at a time
 };
 
-class Device final : public backend::ICameraDevice {
+class Device : public backend::ICameraDevice {
 public:
     Device(std::shared_ptr<backend::ICameraDevice> inner, std::shared_ptr<const Clock> clock, std::shared_ptr<Ledger> ledger)
         : inner_(std::move(inner)), clock_(std::move(clock)), ledger_(std::move(ledger)) {}
@@ -119,6 +120,21 @@ private:
     std::shared_ptr<backend::ICameraDevice> inner_;
     std::shared_ptr<const Clock> clock_;
     std::shared_ptr<Ledger> ledger_;
+};
+
+// Preserve product optics for the native MEL fixture without inventing support
+// on devices lacking the companion. The wrapped native device owns the source.
+class ProductOpticsDevice final : public Device, public backend::IProductImageFieldOfViewSource {
+public:
+    ProductOpticsDevice(std::shared_ptr<backend::ICameraDevice> inner, std::shared_ptr<const Clock> clock,
+                        std::shared_ptr<Ledger> ledger, const backend::IProductImageFieldOfViewSource& optics)
+        : Device(std::move(inner), std::move(clock), std::move(ledger)), optics_(optics) {}
+    backend::Result<std::optional<backend::ImageFieldOfView>> product_image_field_of_view(
+        backend::ImageProductId product, const backend::CameraConfiguration& configuration) const override {
+        return optics_.product_image_field_of_view(product, configuration);
+    }
+private:
+    const backend::IProductImageFieldOfViewSource& optics_;
 };
 
 } // namespace
@@ -227,6 +243,9 @@ backend::Result<std::shared_ptr<backend::ICameraDevice>> Backend::open(std::stri
     if (!opened) return opened.error();
     auto inner = std::move(opened).value();
     { std::lock_guard lock(mutex_); last_ = inner; }
+    if (const auto* optics = dynamic_cast<const backend::IProductImageFieldOfViewSource*>(inner.get()))
+        return std::shared_ptr<backend::ICameraDevice>(
+            std::make_shared<ProductOpticsDevice>(std::move(inner), clock_, ledger_, *optics));
     return std::shared_ptr<backend::ICameraDevice>(std::make_shared<Device>(std::move(inner), clock_, ledger_));
 }
 std::shared_ptr<backend::ICameraDevice> Backend::last_opened_inner() const {
