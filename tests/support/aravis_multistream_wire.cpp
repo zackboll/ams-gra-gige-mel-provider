@@ -94,7 +94,10 @@ void Camera::Socket::bind(std::uint32_t ip, std::uint16_t port) {
         throw std::runtime_error("Cannot bind controlled multi-stream GVCP/GVSP socket");
 }
 
-Camera::Camera(std::array<Image, 2> images, bool multipart) : images_(images), multipart_(multipart), memory_(32768) {
+Camera::Camera(std::array<Image, 2> images, bool multipart) : Camera(images, multipart, Timing{}) {}
+
+Camera::Camera(std::array<Image, 2> images, bool multipart, Timing timing)
+    : images_(images), multipart_(multipart), timing_(timing), memory_(32768) {
     const auto text = [&](std::size_t address, std::string_view value) {
         std::transform(value.begin(), value.end(), memory_.begin() + static_cast<std::ptrdiff_t>(address),
                        [](char c) { return static_cast<std::byte>(c); });
@@ -179,6 +182,7 @@ void Camera::handle(int fd) {
         std::copy_n(memory_.begin(), bytes, response.begin() + 8);
     } else if (type == 0x80 && length == 4 && address <= memory_.size() - 4) {
         bytes = 4;
+        if (address == 0x93c && deny_frequency_.load()) put(std::span(response), 0, std::uint16_t{0x8006});
         put(std::span(response), 8, reg(address));
     } else if (type == 0x84 && length == 8) {
         const auto count = get<std::uint16_t>(request, 14);
@@ -216,7 +220,7 @@ void Camera::emit(unsigned ch, std::uint16_t frame) {
     };
     std::array<std::byte, 44> leader{};
     put(std::span(leader), 10, std::uint16_t{1}); // plain image
-    put(std::span(leader), 16, static_cast<std::uint32_t>(frame) * 10000);
+    put(std::span(leader), 12, timing_.leader_ticks ? timing_.leader_ticks(ch, frame) : std::uint64_t{frame} * 10000);
     put(std::span(leader), 20, mode == Traffic::wrong_format ? std::uint32_t{0x01080001} : g.format);
     put(std::span(leader), 24, g.width);
     put(std::span(leader), 28, g.height);
@@ -255,7 +259,7 @@ void Camera::emit_multipart(std::uint16_t frame, Traffic mode, std::uint32_t add
     };
     std::array<std::byte, 128> leader{};
     put(std::span(leader), 22, std::uint16_t{10});
-    put(std::span(leader), 28, static_cast<std::uint32_t>(frame) * 10000);
+    put(std::span(leader), 24, timing_.leader_ticks ? timing_.leader_ticks(0, frame) : std::uint64_t{frame} * 10000);
     const auto describe = [&](std::size_t i, std::uint32_t bytes, std::uint32_t format, std::uint16_t purpose,
                               std::uint32_t width, std::uint32_t height, std::uint16_t pad) {
         auto part = std::span(leader).subspan(32 + i * 48, 48);
@@ -302,7 +306,7 @@ void Camera::serve(std::stop_token stop) {
     using Clock = std::chrono::steady_clock;
     std::array<pollfd, 2> fds{{{control_.fd, POLLIN, 0}, {discovery_.fd, POLLIN, 0}}};
     std::array next{Clock::now(), Clock::now() + 7ms};
-    std::array<std::uint16_t, 2> frame{101, 1001};
+    auto frame = timing_.initial_block;
     while (!stop.stop_requested()) {
         if (::poll(fds.data(), fds.size(), 2) > 0)
             for (const auto& fd : fds) if ((fd.revents & POLLIN) != 0) handle(fd.fd);

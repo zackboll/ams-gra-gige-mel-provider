@@ -32,6 +32,7 @@ add_library(gige_mel_aravis STATIC
   src/backends/aravis/aravis_capture.cpp
   src/backends/aravis/aravis_time_probe.cpp)
 target_include_directories(gige_mel_aravis PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/backends/aravis)
+target_compile_definitions(gige_mel_aravis PRIVATE GIGE_MEL_ARAVIS_PROVIDER_VERSION="${PROJECT_VERSION}")
 target_link_libraries(gige_mel_aravis PUBLIC gige_mel_backend gige_mel_camera_profiles PkgConfig::GIGE_MEL_ARAVIS
   PRIVATE gige_mel_build_options)
 
@@ -118,6 +119,10 @@ if(BUILD_TESTING)
   target_link_libraries(aravis_multistream_contract_tests PRIVATE gige_mel_provider gige_mel_aravis_test_support
     gige_mel_build_options Threads::Threads)
   add_test(NAME aravis_multistream_contract COMMAND aravis_multistream_contract_tests)
+  target_include_directories(aravis_multistream_contract_tests SYSTEM PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/nlohmann-json/include)
+  add_test(NAME aravis_selected_timing COMMAND aravis_multistream_contract_tests timing)
+  set_tests_properties(aravis_selected_timing PROPERTIES TIMEOUT 45 RESOURCE_LOCK gige_gvcp_loopback_3956)
   add_test(NAME aravis_auxiliary_payload COMMAND aravis_multistream_contract_tests auxiliary)
   set_tests_properties(aravis_auxiliary_payload PROPERTIES TIMEOUT 45 RESOURCE_LOCK gige_gvcp_loopback_3956)
   set_tests_properties(aravis_multistream_contract PROPERTIES TIMEOUT 90 RESOURCE_LOCK gige_gvcp_loopback_3956)

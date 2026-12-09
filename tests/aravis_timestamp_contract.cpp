@@ -485,22 +485,24 @@ void native_observation() {
     const auto wall_after = static_cast<std::uint64_t>(g_get_real_time()) * 1000u;
     for (std::size_t i = 0; i < held.size(); ++i) {
         const auto& d = held[i].frame.descriptor();
-        const auto& n = held[i].native;
+        const auto& observation = held[i].native;
+        const auto& n = observation.payload;
         CHECK(unqualified(d.timestamp)); // observation never qualifies the descriptor
         CHECK(n.native_frame_id == d.native_frame_id && n.stream_generation == d.stream_generation);
-        CHECK(n.width == gen1.width && n.height == gen1.height && n.offset_x == gen1.offset_x && n.offset_y == gen1.offset_y);
+        CHECK(observation.configuration == gen1 && observation.configuration_generation == 51);
+        CHECK(n.path == aravis::TimestampPath::pinned_fake_fill_host_wall_clock && !n.native_channel);
         // Consistent with the pinned source (src/arvfakecamera.c:786-787): one
         // host wall-clock sample stored in both fields during the fill. The
         // provenance claim rests on that source, not on these numbers.
-        CHECK(n.sdk_buffer_timestamp_ns == n.sdk_system_timestamp_ns);
+        CHECK(n.sdk_buffer_timestamp_ns && n.sdk_buffer_timestamp_ns == n.sdk_system_timestamp_ns);
         CHECK(n.sdk_buffer_timestamp_ns >= wall_before && n.sdk_buffer_timestamp_ns <= wall_after);
-        if (i) CHECK(n.native_frame_id == next_fake_id(held[i - 1].native.native_frame_id));
+        if (i) CHECK(n.native_frame_id == next_fake_id(held[i - 1].native.payload.native_frame_id));
         for (std::uint32_t y = 0; y < d.height; ++y)
             for (std::uint32_t x = 0; x < d.width; ++x)
                 CHECK(std::to_integer<unsigned>(held[i].frame.bytes()[std::size_t{y} * d.row_stride_bytes + x]) ==
                       expected_pixel(x, y, d.native_frame_id, gen1.exposure));
         std::cout << "  frame " << n.native_frame_id << " gen " << n.stream_generation << ": sdk_buffer_timestamp_ns "
-                  << n.sdk_buffer_timestamp_ns << ", sdk_system_timestamp_ns " << n.sdk_system_timestamp_ns
+                  << *n.sdk_buffer_timestamp_ns << ", sdk_system_timestamp_ns " << *n.sdk_system_timestamp_ns
                   << ", descriptor timestamp valid=false\n";
     }
     // Ownership and queue order unchanged: the 4 observed leases hold the
@@ -509,7 +511,7 @@ void native_observation() {
     const auto starved = aravis::receive_with_native_timestamps(*stream, 50ms);
     CHECK(!starved && starved.error().code == backend::ErrorCode::timeout);
     CHECK(stream->statistics().pool_starvation_events >= 1);
-    const auto last_id = held.back().native.native_frame_id;
+    const auto last_id = held.back().native.payload.native_frame_id;
     held.erase(held.begin());
     auto plain = stream->receive(2000ms);
     CHECK(plain && unqualified(plain.value().descriptor().timestamp));
@@ -636,7 +638,7 @@ void time_probe_fake() {
         const auto ts = f.at("sdk_buffer_timestamp_ns").get<std::uint64_t>(); // unsigned, unconverted
         CHECK(ts == f.at("sdk_system_timestamp_ns").get<std::uint64_t>());
         CHECK(ts >= wall_before && ts <= wall_after);
-        CHECK(id == r.frames[i - 1].native.native_frame_id && ts == r.frames[i - 1].native.sdk_buffer_timestamp_ns);
+        CHECK(id == r.frames[i - 1].native.payload.native_frame_id && ts == r.frames[i - 1].native.payload.sdk_buffer_timestamp_ns);
         if (i == 1) {
             generation = f.at("stream_generation").get<std::uint64_t>();
         } else {
@@ -674,7 +676,11 @@ aravis::TimeProbeReport synthetic_report(aravis::TimingContext context, std::str
     r.context = std::move(context);
     r.configuration = gen1;
     aravis::TimeProbeFrame frame;
-    frame.native = {1, 7, gen1.width, gen1.height, gen1.offset_x, gen1.offset_y, 1000000000123ull, 1793501463400067000ull};
+    frame.native.configuration = gen1;
+    frame.native.payload.stream_generation = 1;
+    frame.native.payload.native_frame_id = 7;
+    frame.native.payload.sdk_buffer_timestamp_ns = 1000000000123ull;
+    frame.native.payload.sdk_system_timestamp_ns = 1793501463400067000ull;
     r.frames = {frame, frame};
     r.statistics.delivered_frames = 2;
     return r;

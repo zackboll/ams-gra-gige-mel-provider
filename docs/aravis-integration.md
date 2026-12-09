@@ -1305,7 +1305,7 @@ time. Provenance claims come from the source above, never from comparing two
 observed numbers. Equal values on the Fake are *consistent with* lines
 786-787, but they are not the evidence.
 
-### Read-only observation path
+### Observation metadata from a native receive
 
 `aravis::receive_with_native_timestamps(stream, timeout)` (in
 `aravis_backend.hpp`) is **exactly** `IFrameStream::receive()`. The deadline,
@@ -1313,8 +1313,8 @@ validation, pool accounting, lease owner and queue/release order are all the
 same. It also returns a `NativeTimestampObservation` for the buffer behind the
 returned lease:
 
-- the SDK frame ID, stream generation, and image region (width, height,
-  offset X/Y);
+- the SDK frame ID, stream generation, transport, product, effective configuration,
+  actual image geometry and stride;
 - `arv_buffer_get_timestamp()` and `arv_buffer_get_system_timestamp()`,
   copied as unconverted `uint64_t`. No signed-nanosecond conversion is done,
   so no overflow can occur.
@@ -1324,9 +1324,12 @@ Design constraints:
 - The observation is read on the **receiving thread**, never on the SDK
   receiver thread. It is read after the production validator accepted the
   buffer and before ownership moves to the lease.
-- It uses four constant-time public getters, and only when requested.
-- No callback, hook, global state or allocation is involved. The values
-  travel only in the call's return value.
+- For plain images the extra SDK getters run only when requested. For multipart,
+  payload values already read by the validator are retained with the pending
+  component leases; no SDK calls are needed to retrieve pending observations.
+- There is no diagnostic callback, new pixel storage or new receiver. The
+  receiver-local occurrence counter changes once per admitted payload, not
+  once per logical lease.
 - It does not use `TestHooks`, so it cannot be confused with the test-only
   fault seams. The decoded-facts seam cannot alter the observation, which is
   read from the SDK buffer directly.
@@ -1370,10 +1373,10 @@ build/aravis-dev/gige_mel_aravis_diagnostic time-probe DEVICE_ID COUNT OUTPUT.js
 - **Bounds:** one overall receive deadline of **10 s** for all frames, which
   is also the maximum the routine accepts. Each JSONL line is at most 4096
   bytes, so the file holds at most 34 lines.
-- **Read-only:**
-  - it uses the current supported configuration and writes no feature;
-  - it changes no trigger, PTP, network or packet setting;
-  - it issues only `AcquisitionStart`/`AcquisitionStop`;
+- **Active acquisition, not passive inspection:**
+  - it does not apply a new image configuration, trigger or PTP setting;
+  - opening can claim control, and SDK setup can program transport settings;
+  - it issues `AcquisitionStart`/`AcquisitionStop`;
   - each lease is released immediately.
 
   Constructing a GigE stream still runs the SDK's own transport setup, which
@@ -1596,6 +1599,67 @@ accepts `FILTER [REPEAT]` for focused repetitions.
 
 The negative `aravis_mel_embedding` probe is unchanged and still passes. It
 exercises the production adapter without any decorator.
+
+### Selected multi-stream timing observation (TIME-001A)
+
+`aravis::observe_selected_timing()` in `aravis_selected_time_probe.hpp` is an
+**uninstalled** active acquisition entry point for an explicitly composed Aravis
+backend/profile, exact device ID and ordered transport selection. It opens once
+and starts the entire selection through `ICameraDevice::start_acquisition()`;
+it does not require live join. No selected hardware CLI is added. Qualification
+here is loopback only; separate authorization is required before a physical
+session. Read-only timing metadata calls are not equivalent to a read-only open
+or an acquisition: SDK ownership, selector/destination programming and native
+commands can have side effects.
+
+Schema **`gige-mel.aravis-selected-timing` v1**, distinct from the unchanged
+singleton `gige-mel.aravis-time-probe` v2:
+
+| Record | Contents |
+| --- | --- |
+| `session` | Provider build version and optional caller-supplied `provider_source_revision` from the run manifest, compiled/runtime SDK versions, exact selected device/profile, allowlisted vendor/model/version/firmware and XML size/digest when available, selected transports, requested count/deadline, configuration token, limits and qualification denial. The build version is not a commit ID. |
+| `product` | Declared product/transport, effective configuration and representation (including numeric PFNC), optional declared source stride and span. |
+| `payload` | Parent key `(transport_id, receiver_generation, payload_occurrence)`, exact SDK native block ID, native channel when verified, payload category, associated products, SDK buffer/system values and actual timestamp path. |
+| `component` | Parent key and logical product, native identity (`gvsp_data_purpose_id` or synthetic `plain_image_field` singleton key, not a device component ID), configuration generation, geometry/stride/representation and `descriptor_timestamp_valid=false`. Timing provenance points to the parent, not a component exposure observation. |
+| `summary` | Per-transport native payload counts, SDK timestamp missing counts, existing receiver statistics, per-product logical image counts, missing payload/image counts, deadline/cleanup results and `timestamp_qualified=false`. |
+
+The parent key is only report-local; occurrences are diagnostic counters, not
+native block IDs. Equal block IDs across receivers and common payload provenance
+within a transport imply neither equal integration times nor synchronization.
+For example, ten two-component payloads give ten `payload` records and twenty
+`component` records. No pixel, network endpoint or arbitrary memory dumps are
+included. Supply an approved device ID and treat device identity as evidence
+metadata. The representation numeric enums follow `pixel_representation.hpp`;
+SDK timestamp numbers are exact unsigned decimal nanoseconds, not JSON floating
+point. `null` is absent, distinct from an observed zero; a failed diagnostic
+frequency read has status `read_failed`. The separate pre-stream frequency
+read cannot identify the SDK's per-receiver branch. GVSP always reports
+`actual_stream_timestamp_path=unverified` and `raw_device_ticks=null`; the
+in-process Fake host-fill path is established from pinned source only.
+
+Limits: 8 transports, 32 requested payloads per transport, 4 products per
+payload and 1,024 total logical observations; 256-byte identity values, 4,096
+bytes per line and 2 MiB per report. The one overall steady-clock receive
+deadline (at most 10 s) covers bounded, round-robin polls of at most 5 ms per
+receiver; native setup and teardown have separate SDK latency. This is not a
+hard-real-time contract. Pending metadata follows existing bounded sibling
+leases; no full-frame copy, retained report pixels, or extra receiver.
+
+No existing output is overwritten. The coordinator retires the selected set and
+closes the device before any report data is written. Acquisition or mandatory
+cleanup failure removes incomplete output; primary and cleanup errors are
+separate, including uncertain native command outcomes without diagnostic
+replay. Deadline failure reports missing transports/products in the error, not
+a partially successful report. Use a trusted output directory. A completed
+artifact has a final summary; this is not a crash-durable atomic publication.
+
+For an offline evidence-gap review, run `python3 scripts/aravis_timing_analysis.py`
+with one or more completed JSONL reports in recorded order. It describes exact
+integer intervals, missing fields, repetitions, discontinuities and parent
+associations. It does not compare epochs across reports or receivers, unwrap
+counters, or convert reception time to exposure time. See the
+[design audit](tasks/GIGE-MEL-TIME-001A-design.md) and
+[validation](tasks/GIGE-MEL-TIME-001A-validation.md).
 
 ### Camera-timing qualification checklist
 

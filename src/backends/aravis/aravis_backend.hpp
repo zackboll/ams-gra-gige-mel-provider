@@ -149,16 +149,31 @@ CaptureOutcome capture_one(ICameraBackend& backend, std::string_view device_id, 
 // SDK's own unsigned 64-bit results, copied without any signed conversion,
 // arithmetic, relabelling or mutation of the ArvBuffer.
 
-// SDK facts for ONE successfully received and validated buffer. Read on the
-// thread that called receive (never on the SDK receiver thread), after the
-// production validator accepted the buffer and before its lease is returned.
+enum class TimestampPath { unverified, pinned_fake_fill_host_wall_clock };
+
+struct NativePayloadTimestampObservation {
+    StreamId source;
+    std::uint64_t stream_generation{};
+    std::uint64_t native_frame_id{}; // exact SDK identity, not a sequence guarantee
+    std::uint64_t occurrence{};     // receiver-local, diagnostic only, independent of block ID
+    std::optional<std::uint32_t> native_channel;
+    profiles::NativePayload category{profiles::NativePayload::other};
+    std::optional<std::uint64_t> sdk_buffer_timestamp_ns;
+    std::optional<std::uint64_t> sdk_system_timestamp_ns;
+    TimestampPath path{TimestampPath::unverified};
+    bool operator==(const NativePayloadTimestampObservation&) const = default;
+};
+
+// Owned facts for one admitted component, captured while the receiver owns the
+// popped buffer. Siblings share the same payload facts, not integration times.
 struct NativeTimestampObservation {
-    std::uint64_t stream_generation{0};
-    std::uint64_t native_frame_id{0};          // arv_buffer_get_frame_id()
-    std::uint32_t width{0}, height{0};         // arv_buffer_get_image_region() (validated == frozen ROI)
-    std::uint32_t offset_x{0}, offset_y{0};
-    std::uint64_t sdk_buffer_timestamp_ns{0};  // arv_buffer_get_timestamp()
-    std::uint64_t sdk_system_timestamp_ns{0};  // arv_buffer_get_system_timestamp()
+    NativePayloadTimestampObservation payload;
+    ImageProductId product;
+    profiles::NativeComponentIdentity native_component;
+    std::uint64_t configuration_generation{};
+    CameraConfiguration configuration;
+    PixelRepresentation representation;
+    std::size_t source_row_stride{};
 };
 struct ObservedFrame {
     FrameLease frame;                    // the ordinary lease (same owner, same release/requeue)
@@ -167,8 +182,8 @@ struct ObservedFrame {
 // Exactly stream.receive(timeout) (same deadline, validation, pool accounting,
 // lease ownership and queue/release order), additionally returning the
 // observation for the buffer behind the returned lease. The stream must come
-// from this adapter. No callback is installed and no state is shared: the
-// observation travels only in this call's result.
+// from this adapter. No callback is installed. Pending sibling leases and
+// their observations retire together, including on cancellation.
 Result<ObservedFrame> receive_with_native_timestamps(IFrameStream& stream, std::chrono::milliseconds timeout);
 
 // Native device kind, from the GObject type of the open native device (not
@@ -191,7 +206,7 @@ struct TimingContext {
 };
 Result<TimingContext> read_timing_context(ICameraDevice& device);
 
-// Bounded, read-only timestamp investigation used by the diagnostic
+// Bounded timestamp investigation via ACTIVE acquisition used by the diagnostic
 // `time-probe` command and, with the private Fake backend, by tests (the SAME
 // routine). Validates every argument and creates output_path EXCLUSIVELY (an
 // existing file is never overwritten) before any device I/O. Then opens

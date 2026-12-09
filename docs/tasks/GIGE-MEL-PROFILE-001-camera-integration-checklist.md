@@ -62,6 +62,17 @@ configuration or destination changes; none was authorized or executed here.
 | Exposure/timestamp semantics | Clock and exposure ICD plus attributable time observations and independent exposure/event reference. Per product: raw counter domain, unit, width, epoch, rollover, reset/discontinuity and what event is stamped; compare across components/transports. | Demonstrate integration-start and duration mapping with documented uncertainty and handling of discontinuities. Host arrival and matching block IDs are not substitutes. Keep timestamps invalid until separate qualification passes. | Dedicated clock/exposure follow-up; adapter maps only qualified time. | No target timing evidence; active independent measurements needed for production qualification. |
 | eBUS capabilities (separate gate) | Licensed, pinned SDK evidence for actual wire reception on both destinations, readable multipart provenance, live join, independent retirement and restoration. | Native SDK/wire evidence per operation; attached memory is not wire evidence. Do not enable production admission as part of this task. | Pleora adapter, same camera profile policy. | Not qualified; separate authorization and hardware plan. |
 
+The [TIME-001A selected observer](../aravis-integration.md#selected-multi-stream-timing-observation-time-001a)
+is a fixture-qualified evidence tool, not a detector profile. If separately
+authorized, record each receiver's payload occurrence, native block ID and
+generation, and each product's parent association. A common payload stamp does
+not establish a per-product integration event; a matching block ID on another
+transport does not establish correspondence. Keep absent/ambiguous SDK clock
+evidence explicit. The selected probe is **active** (control, destinations,
+acquisition commands); the detector remains blocked and all items in the
+[camera-timing qualification checklist](../aravis-integration.md#camera-timing-qualification-checklist)
+still apply.
+
 ## Consumer composition acceptance example (not runnable on the detector)
 
 Combine the existing [explicit module composition example](../runtime-selection.md#explicit-module-loading)

@@ -1,6 +1,8 @@
 #include "aravis_features.hpp"
 #include "aravis_native.hpp"
 
+#include <cstring>
+
 namespace gige_mel::backend::aravis::detail {
 namespace {
 
@@ -145,8 +147,9 @@ Result<std::int64_t> AravisDeviceFeatures::read_enum_value(std::string_view name
     return value;
 }
 
-Result<std::string> AravisDeviceFeatures::read_string_or_enum(std::string_view name) {
-    const auto node = feature_node(device_, name, false);
+namespace {
+Result<std::string> read_string_or_enum_bounded(ArvDevice* device, std::string_view name, std::size_t max_bytes) {
+    const auto node = feature_node(device, name, false);
     if (!node) return node.error();
     ErrorSlot error;
     const char* value = nullptr;
@@ -157,7 +160,14 @@ Result<std::string> AravisDeviceFeatures::read_string_or_enum(std::string_view n
     else
         return fail(ErrorCode::unsupported, "feature '" + std::string(name) + "' is not an enumeration or string");
     if (error.failed()) return translate("read", name, *error.take());
+    if (value && max_bytes != std::string::npos && strnlen(value, max_bytes + 1) > max_bytes)
+        return fail(ErrorCode::resource_exhausted, "Identity exceeds diagnostic metadata limit");
     return copy(value); // copied before any later SDK call can invalidate it
+}
+} // namespace
+
+Result<std::string> AravisDeviceFeatures::read_string_or_enum(std::string_view name) {
+    return read_string_or_enum_bounded(device_, name, std::string::npos);
 }
 
 Result<bool> AravisDeviceFeatures::read_boolean(std::string_view name) {
@@ -225,7 +235,7 @@ Result<std::optional<std::string>> read_optional_string(ArvDevice* device, std::
 // DeviceSerialNumber as an Integer SwissKnife) gives its exact decimal
 // readback, labelled with its node type so it is never mistaken for a string
 // identity. Absence and query failures follow read_optional_string().
-Result<std::optional<std::string>> read_optional_identity(ArvDevice* device, std::string_view name) {
+Result<std::optional<std::string>> read_optional_identity(ArvDevice* device, std::string_view name, std::size_t max_bytes) {
     AravisDeviceFeatures features(device);
     const auto exists = features.implemented(name);
     if (!exists) return exists.error();
@@ -236,7 +246,10 @@ Result<std::optional<std::string>> read_optional_identity(ArvDevice* device, std
         if (!value) return value.error();
         return std::optional<std::string>{std::to_string(value.value()) + " (GenICam Integer node)"};
     }
-    return read_optional_string(device, name);
+    if (max_bytes == std::string::npos) return read_optional_string(device, name);
+    auto value = read_string_or_enum_bounded(device, name, max_bytes);
+    if (!value) return value.error();
+    return std::optional<std::string>{std::move(value).value()};
 }
 
 } // namespace gige_mel::backend::aravis::detail

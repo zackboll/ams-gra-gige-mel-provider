@@ -7,6 +7,7 @@
 // Aravis thread-safe. Ownership: one logically open device per (interface,
 // device ID) per process, across adapter instances; a second open is `busy`.
 #include "aravis_private.hpp"
+#include "aravis_selected_time_probe.hpp"
 #include "aravis_features.hpp"
 #include "aravis_stream.hpp"
 #include "device_registers.hpp"
@@ -238,7 +239,11 @@ public:
     AravisDevice(NativeOpen native, CameraCapabilities caps, std::shared_ptr<const profiles::ICameraProfileState> policy,
                  std::shared_ptr<const profiles::ICameraProfile> owner, std::shared_ptr<const TestHooks> hooks)
         : core_(std::make_shared<DeviceCore>(std::move(native), caps, std::move(policy), std::move(owner), std::move(hooks))) {}
-    ~AravisDevice() override { (void)close(); }
+    ~AravisDevice() override {
+        // Logical close retires native ownership before rendering diagnostics.
+        // Destruction (including failed-open unwinding) cannot report those.
+        try { (void)close(); } catch (...) {}
+    }
     AravisDevice(const AravisDevice&) = delete;
     AravisDevice& operator=(const AravisDevice&) = delete;
 
@@ -339,7 +344,9 @@ public:
     // a later stop succeeded - and/or this close's own stop failure, stating
     // that the camera outcome remains uncertain. A repeated close performs no
     // device I/O. Close is not proof the camera stopped. Never arv_shutdown().
-    Status close() override {
+    Status close() override { return close_impl(true); }
+
+    Status close_impl(bool recover_uncertain) {
         GObjectPtr<ArvDevice> retired;
         std::unique_ptr<Reservation> released;
         std::optional<DeviceCore::Fault> history;
@@ -347,6 +354,9 @@ public:
         std::optional<Error> setup;
         bool unresolved = false;
         bool had_device = false;
+        bool unverified_setup_cleanup = false;
+        const char* attempted = nullptr;
+        std::uint64_t attempted_generation = 0;
         {
             std::lock_guard lock(core_->mutex);
             DeviceCore& core = *core_;
@@ -354,7 +364,7 @@ public:
                 had_device = true;
                 if (!core.active.empty()) {
                     retire_locked(core, true, &now);
-                } else if (!core.lost() && core.acquisition != Acquisition::none) {
+                } else if (recover_uncertain && !core.lost() && core.acquisition != Acquisition::none) {
                     try {
                         if (auto stopped = stop_command_locked(core, "AcquisitionStop during close()"); !stopped)
                             now = stopped.error();
@@ -363,12 +373,15 @@ public:
                     }
                 }
                 unresolved = core.acquisition != Acquisition::none;
+                attempted = core.attempted;
+                attempted_generation = core.attempted_generation;
                 core.disconnect_loss(); // no DeviceCore pointer is exposed to the SDK
             }
             retired = std::move(core.device);
             released = std::move(core.reservation);
             history = std::exchange(core.fault, std::nullopt);
             setup = std::exchange(core.setup_fault, std::nullopt);
+            unverified_setup_cleanup = had_device && !recover_uncertain && core.setup_fenced && !setup;
             core.acquisition = Acquisition::none; // logically closed: no further device I/O
             core.owner = 0;
         }
@@ -393,7 +406,7 @@ public:
             if (setup) error.message += "; native setup: " + setup->message;
             return error;
         }
-        if (!history && !now && !unresolved && !setup) return {};
+        if (!history && !now && !unresolved && !setup && !unverified_setup_cleanup) return {};
         const ErrorCode code = history ? history->error.code : now ? now->code : setup ? setup->code : ErrorCode::io_error;
         try {
             std::string message;
@@ -403,10 +416,16 @@ public:
             }
             if (now) message += (message.empty() ? "" : "; ") + std::string("close(): ") + now->message;
             if (setup) message += (message.empty() ? "" : "; ") + std::string("native setup: ") + setup->message;
-            if (unresolved)
+            if (unverified_setup_cleanup)
+                message += (message.empty() ? "" : "; ") + std::string("native selector/destination cleanup was not verified");
+            if (unresolved) {
                 message += (message.empty() ? "" : "; ") +
                            std::string("the camera acquisition outcome remains uncertain (the camera may still be "
                                        "acquiring); the device was closed and its native resources released");
+                if (!recover_uncertain && attempted)
+                    message += "; unresolved " + std::string(attempted) + " (stream generation " +
+                               std::to_string(attempted_generation) + "); no diagnostic retry";
+            }
             return fail(code, std::move(message));
         } catch (...) {
             // Out of memory while describing: return what exists (no allocation).
@@ -424,9 +443,16 @@ public:
     }
 
     // GIGE-MEL-010: read-only timing context (device lock held; no write).
-    Result<TimingContext> timing_context() {
+    Result<TimingContext> timing_context(SelectedTimingContext* selected = nullptr) {
         std::lock_guard lock(core_->mutex);
+        if (selected && core_->lost()) return control_loss_error();
         if (!core_->device) return fail(ErrorCode::disconnected, "Aravis device is logically closed");
+        if (selected) {
+            const auto id = core_->profile_owner->id();
+            if (id.empty() || id.size() > selected_probe_max_identity_bytes)
+                return fail(ErrorCode::invalid_argument, "Invalid selected profile ID length");
+            selected->profile_id = id;
+        }
         ArvDevice* device = core_->device.get();
         TimingContext context;
         context.native_device_type = copy(G_OBJECT_TYPE_NAME(device));
@@ -435,9 +461,12 @@ public:
                                                                 : NativeInterface::other;
         for (const char* name : {"DeviceVendorName", "DeviceModelName", "DeviceSerialNumber", "DeviceVersion",
                                  "DeviceFirmwareVersion", "DeviceManufacturerInfo", "DeviceID"}) {
-            auto value = read_optional_identity(device, name);
-            if (!value) return fail(value.error().code, "timing context: " + value.error().message);
-            if (value.value()) context.identity.emplace_back(name, *value.value());
+            const std::string_view field{name};
+            if (selected && (field == "DeviceSerialNumber" || field == "DeviceID" || field == "DeviceManufacturerInfo")) continue;
+            auto value = read_optional_identity(device, name, selected ? selected_probe_max_identity_bytes : std::string::npos);
+            if (!value && !selected) return fail(value.error().code, "timing context: " + value.error().message);
+            if (value && value.value()) context.identity.emplace_back(name, std::move(*value.value()));
+            else if (selected) selected->unavailable_identity_fields.emplace_back(name);
         }
         // GenICam XML identity: size and SHA-256 of the description the SDK
         // actually loaded (device-owned memory; read, never modified).
@@ -448,15 +477,18 @@ public:
                 g_compute_checksum_for_data(G_CHECKSUM_SHA256, reinterpret_cast<const guchar*>(xml), xml_size), &g_free);
             context.identity.emplace_back("GenICamXmlBytes", std::to_string(xml_size));
             if (digest) context.identity.emplace_back("GenICamXmlSha256", digest.get());
-        }
+        } else if (selected) selected->unavailable_identity_fields.emplace_back("GenICamXml");
         // Tick frequency only through the supported GigE Vision accessor. The
         // Fake device is not an ArvGvDevice, so none is reported for it.
         if (context.native_interface == NativeInterface::gige_vision) {
             ErrorSlot error;
             const guint64 frequency = arv_gv_device_get_timestamp_tick_frequency(ARV_GV_DEVICE(device), error.out());
-            if (error.failed()) return translate("read timestamp tick frequency of", "", *error.take());
-            context.tick_frequency_hz = static_cast<std::uint64_t>(frequency);
+            if (error.failed()) {
+                if (!selected) return translate("read timestamp tick frequency of", "", *error.take());
+                selected->frequency_read_failed = true;
+            } else context.tick_frequency_hz = frequency;
         }
+        if (selected && core_->lost()) return control_loss_error();
         return context;
     }
 
@@ -619,6 +651,21 @@ Result<TimingContext> read_timing_context(ICameraDevice& device) {
     auto* concrete = dynamic_cast<AravisDevice*>(&device);
     if (!concrete) return fail(ErrorCode::invalid_argument, "timing context requires a device opened by the Aravis adapter");
     return concrete->timing_context();
+}
+
+Result<SelectedTimingContext> detail::read_selected_timing_context(ICameraDevice& device) {
+    auto* concrete = dynamic_cast<AravisDevice*>(&device);
+    if (!concrete) return fail(ErrorCode::invalid_argument, "selected timing requires an Aravis device");
+    SelectedTimingContext selected;
+    auto timing = concrete->timing_context(&selected);
+    if (!timing) return timing.error();
+    selected.timing = std::move(timing).value();
+    return selected;
+}
+
+Status detail::close_timing_session(ICameraDevice& device) {
+    auto* concrete = dynamic_cast<AravisDevice*>(&device);
+    return concrete ? concrete->close_impl(false) : device.close();
 }
 
 Result<Inspection> inspect(ICameraBackend& backend, std::string_view device_id) {
