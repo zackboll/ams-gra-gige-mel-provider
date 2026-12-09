@@ -2,6 +2,7 @@
 #include "pleora_cleanup.hpp"
 #include "pleora_features.hpp"
 #include "profiles/mono_free_running.hpp"
+#include <PvMultiPartContainer.h>
 
 #include <algorithm>
 #include <array>
@@ -19,9 +20,11 @@ using FrameValidator = std::function<profiles::FrameDecision(const profiles::Nat
 class Stream final : public IFrameStream {
 public:
     Stream(std::shared_ptr<NativeSource> source, FrameValidator validate, std::shared_ptr<HostPool> pool = {},
-           std::optional<RunConfiguration> prepared = {}, std::uint64_t generation = 0)
+           std::optional<RunConfiguration> prepared = {}, std::uint64_t generation = 0,
+           std::optional<profiles::NativeImageTransport> multipart = {})
         : source_(std::move(source)), validate_(std::move(validate)),
-          pool_(pool ? std::move(pool) : std::make_shared<HostPool>()), fixed_(prepared.has_value()) {
+          pool_(pool ? std::move(pool) : std::make_shared<HostPool>()), fixed_(prepared.has_value()),
+          multipart_(std::move(multipart)) {
         if (prepared) ready(*prepared, generation);
     }
     ~Stream() override { stop(); }
@@ -47,6 +50,12 @@ public:
             if (auto status = source_->receive_status(); !status) return status.error();
             if (terminal_) return *terminal_;
             if (!running_ || cancelled_.load()) return Error{ErrorCode::stopped, "eBUS stream stopped"};
+            if (multipart_) for (auto& pending : pending_) if (pending) {
+                auto result = std::move(*pending);
+                pending.reset();
+                ++statistics_.delivered_frames;
+                return result;
+            }
             const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
             const auto slice = std::clamp(remaining, 0ms, 10ms);
             auto native = source_->next(static_cast<std::uint32_t>(slice.count()));
@@ -66,7 +75,10 @@ public:
                         if (buffer) { try { (void)source.release(buffer); } catch (...) {} }
                     }
                 } returned{*source_, buffer};
-                auto result = copy(*buffer, native.value().operation);
+                // Stage leases locally; no sibling is dispatchable unless the
+                // original payload is successfully returned to its source.
+                Pending siblings;
+                auto result = multipart_ ? copy_multipart(native.value(), siblings) : copy(*buffer, native.value().operation);
                 returned.buffer = nullptr;
                 auto released = source_->release(buffer);
                 if (!released) {
@@ -74,6 +86,8 @@ public:
                     return *terminal_;
                 }
                 if (auto status = source_->receive_status(); !status) return status.error();
+                if (multipart_ && cancelled_.load()) return Error{ErrorCode::stopped, "eBUS receive cancelled"};
+                if (result && multipart_) pending_ = std::move(siblings);
                 if (result) ++statistics_.delivered_frames;
                 if (result || result.error().code != ErrorCode::timeout) return result;
             }
@@ -84,7 +98,13 @@ public:
         ++statistics_.timeout_count;
         return Error{ErrorCode::timeout, "eBUS receive deadline expired"};
     }
-    void request_stop() noexcept override { cancelled_.store(true); }
+    void request_stop() noexcept override {
+        cancelled_.store(true);
+        if (multipart_) {
+            std::lock_guard lock(mutex_);
+            pending_ = {};
+        }
+    }
     void stop() noexcept override {
         request_stop();
         std::lock_guard lock(mutex_);
@@ -100,6 +120,75 @@ public:
         return statistics_;
     }
 private:
+    using Pending = std::array<std::optional<FrameLease>, profiles::max_native_image_components - 1>;
+
+    Result<FrameLease> copy_multipart(const NativeBuffer& native, Pending& siblings) {
+        auto& buffer = *native.buffer;
+        const auto reject = [](const char* message) -> Result<FrameLease> { return Error{ErrorCode::io_error, message}; };
+        if (!native.operation.IsOK() || buffer.GetPayloadType() != PvPayloadTypeMultiPart || buffer.HasChunks())
+            return reject("Unqualified or incomplete controlled eBUS multipart buffer");
+        const auto storage = native.controlled_storage;
+        if (storage.empty() || native.controlled_received > storage.size())
+            return reject("No bounded controlled eBUS multipart backing");
+        auto* container = buffer.GetMultiPartContainer();
+        if (!container) return reject("Missing eBUS multipart container");
+        const auto n = container->GetPartCount();
+        std::array<profiles::NativeComponentFacts, profiles::max_native_image_components> parts;
+        if (n != multipart_->components.size() || n > parts.size()) return reject("Unexpected eBUS part count");
+        for (std::uint32_t i = 0; i < n; ++i) {
+            auto* p = container->GetPart(i);
+            if (!p || p->GetDataType() != PvMultiPart2DImage) return reject("Not an eBUS multipart 2-D image");
+            const auto* image = p->GetImage();
+            if (!image || image->GetPaddingY() != 0) return reject("Invalid eBUS multipart image or padding");
+            auto& part = parts[i];
+            part.identity = {profiles::ComponentIdentityKind::data_purpose, p->GetDataPurposeID()};
+            part.image_2d = true;
+            part.format = {static_cast<std::uint32_t>(image->GetPixelType())};
+            // Explicit little-endian contract of the controlled attached bytes.
+            part.word_order = part.format.code == profiles::pfnc_mono8 ? ByteOrder::not_applicable : ByteOrder::little_endian;
+            const auto representation = profiles::unpacked_pfnc(part.format, part.word_order);
+            const auto layout = image_layout(representation, image->GetWidth(), image->GetHeight());
+            const auto stride = layout ? checked_size_sum(layout->row_bytes, image->GetPaddingX()) : std::nullopt;
+            part.length = p->GetEffectiveSize();
+            const auto origin = reinterpret_cast<std::uintptr_t>(storage.data());
+            const auto address = reinterpret_cast<std::uintptr_t>(p->GetDataPointer());
+            if (!stride || image->GetDataPointer() != p->GetDataPointer() ||
+                representation.sample.storage_bits != image->GetBitsPerPixel() ||
+                part.length != image->GetImageSize() || part.length > p->GetSize() ||
+                address < origin || address - origin > storage.size() || address == 0 ||
+                p->GetSize() > storage.size() - (address - origin))
+                return reject("Invalid eBUS component extent, pointer or pixel format");
+            part.offset = address - origin;
+            part.stride = *stride;
+            part.width = image->GetWidth(); part.height = image->GetHeight();
+            part.x = image->GetOffsetX(); part.y = image->GetOffsetY();
+        }
+        const profiles::NativePayloadFacts facts{profiles::NativePayload::multipart, profiles::NativeStatus::success,
+            false, storage.size(), native.controlled_received, run_.source, buffer.GetBlockID(), stream_generation_,
+            configuration_generation_, buffer.GetTimestamp(), {}, std::span(parts).first(n)};
+        auto validated = profiles::validate_native_payload(*multipart_, facts, stream_generation_, configuration_generation_);
+        if (!validated) return validated.error();
+        const auto views = std::span(validated.value().slices).first(validated.value().count);
+        for (const auto& v : views)
+            if (v.descriptor.representation == mono12 && !profiles::mono12_unused_bits_zero(
+                storage.subspan(v.offset, v.length), v.descriptor.row_stride_bytes, v.descriptor.configuration))
+                return reject("eBUS multipart Mono12 sample has nonzero unused bits");
+        std::lock_guard pool_lock(pool_->mutex);
+        for (const auto& slot : pool_->slots) {
+            if (!slot || slot.use_count() != 1) continue;
+            if (slot->bytes.size() != storage.size()) return reject("eBUS multipart copy capacity mismatch");
+            for (const auto& v : views)
+                std::memcpy(slot->bytes.data() + v.offset, storage.data() + v.offset, v.length);
+            const auto lease = [&](const auto& v) noexcept {
+                return FrameLease{v.descriptor, {slot->bytes.data() + v.offset, v.length}, slot};
+            };
+            for (std::size_t i = 1; i < views.size(); ++i) siblings[i - 1].emplace(lease(views[i]));
+            return lease(views.front());
+        }
+        ++statistics_.pool_starvation_events;
+        return Error{ErrorCode::resource_exhausted, "eBUS host lease pool full"};
+    }
+
     void ready(RunConfiguration run, std::uint64_t generation) {
         run_ = run;
         configuration_generation_ = generation;
@@ -194,6 +283,8 @@ private:
     const FrameValidator validate_;
     const std::shared_ptr<HostPool> pool_;
     const bool fixed_;
+    const std::optional<profiles::NativeImageTransport> multipart_;
+    Pending pending_;
     mutable std::mutex mutex_;
     std::atomic<bool> cancelled_{true};
     bool running_{false};
@@ -255,6 +346,18 @@ Result<RunConfiguration> NativeSource::start_with_pool(const std::shared_ptr<Hos
 
 std::unique_ptr<IFrameStream> make_stream(std::shared_ptr<NativeSource> source) {
     return std::make_unique<Stream>(std::move(source), profiles::mono_free_running::validate_frame);
+}
+std::unique_ptr<IFrameStream> make_controlled_multipart_stream(std::shared_ptr<NativeSource> source,
+    profiles::NativeImageTransport plan, std::uint64_t stream_generation, std::uint64_t configuration_generation) {
+    if (plan.category != profiles::NativePayload::multipart || !profiles::validate_native_transport(plan))
+        throw std::invalid_argument("Invalid controlled eBUS multipart plan");
+    const auto& first = plan.components.front().image;
+    RunConfiguration config{first.configuration, first.representation, static_cast<std::size_t>(plan.payload_bytes),
+                            plan.source, first.id, stream_generation};
+    auto pool = std::make_shared<HostPool>();
+    if (auto prepared = pool->prepare(config); !prepared) throw std::runtime_error(prepared.error().message);
+    return std::make_unique<Stream>(std::move(source), profiles::mono_free_running::validate_frame,
+        std::move(pool), config, configuration_generation, std::move(plan));
 }
 std::unique_ptr<IFrameStream> make_stream(std::shared_ptr<NativeSource> source,
     std::shared_ptr<const profiles::ICameraProfileState> policy, std::shared_ptr<HostPool> pool,

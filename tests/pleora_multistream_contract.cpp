@@ -1,5 +1,6 @@
 #include "support/pleora_multistream_fixture.hpp"
 #include "support/aravis_virtual_clock.hpp"
+#include <PvMultiPartContainer.h>
 #ifdef GIGE_MEL_CROSS_BACKEND
 #include "backends/aravis/aravis_private.hpp"
 #endif
@@ -89,8 +90,8 @@ void admission() {
         r = std::make_shared<Recording>();
         switch (i) {
         case 0: bad.transports[1].channel = 0; break;
-        case 1: bad.transports[1].image.source = both[0]; break;
-        case 2: bad.transports[1].image.id = bad.transports[0].image.id; break;
+        case 1: bad.transports[1].source = both[0]; break;
+        case 2: bad.transports[1].components[0].image.id = bad.transports[0].components[0].image.id; break;
         case 3: r->count = 1; break;
         case 4: ++r->images[1].payload; break;
         case 5: r->images[1].endian = 1; break;
@@ -621,6 +622,89 @@ void mel_delivery(const std::array<wire::Image, 2>& images, bool virtual_time) {
     CHECK(calls(*r, "Start") == 1 && calls(*r, "Stop") == 1);
     idle(*r);
 }
+
+struct MultipartSource final : p::NativeSource {
+    MultipartSource() {
+        auto* writer = buffer.GetMultiPartContainer();
+        CHECK(writer);
+        // Reversed table order, independent attachments in one known backing.
+        CHECK(writer->AddImagePart(PvMultiPart2DImage, 5, 2, PvPixelMono16, 0, 0, 4).IsOK());
+        CHECK(writer->AddImagePart(PvMultiPart2DImage, 13, 3, static_cast<PvPixelType>(0x0120012f), 0, 0, 4).IsOK());
+        CHECK(writer->AttachPart(0, storage.data() + 196, 28).IsOK());
+        CHECK(writer->AttachPart(1, storage.data() + 16, 168).IsOK());
+        CHECK(writer->SetPartIDs(0, 9, 47, 2).IsOK() && writer->SetPartIDs(1, 9, 21, 2).IsOK());
+        CHECK(writer->SetPartFinalImageHeight(0, 2).IsOK() && writer->SetPartFinalImageHeight(1, 3).IsOK());
+        CHECK(writer->Validate().IsOK());
+        CHECK(buffer.GetDataPointer() == nullptr && buffer.GetAcquiredSize() == 0);
+        CHECK(writer->GetPart(0)->GetSourceID() == 9 && writer->GetPart(1)->GetRegionID() == 2);
+    }
+    b::Result<p::RunConfiguration> start() override { return b::Error{Codes::unsupported, "controlled fixed receiver"}; }
+    b::Result<p::NativeBuffer> next(std::uint32_t) override {
+        CHECK(!borrowed);
+        borrowed = true;
+        ++retrieved;
+        for (std::size_t i = 0; i < storage.size(); ++i) storage[i] = static_cast<std::uint8_t>(i);
+        return p::NativeBuffer{&buffer, PvResult(PvResult::Code::OK), std::as_bytes(std::span(storage)), received};
+    }
+    b::Status release(PvBuffer* got) override {
+        CHECK(got == &buffer && borrowed);
+        borrowed = false;
+        ++released;
+        storage.fill(0);
+        if (fail_return) return b::Error{Codes::io_error, "controlled multipart release failed"};
+        return {};
+    }
+    b::Status stop() override { CHECK(!borrowed); ++stops; return {}; }
+    std::array<std::uint8_t, 256> storage{};
+    PvBuffer buffer{PvPayloadTypeMultiPart};
+    std::size_t received{232};
+    unsigned retrieved{}, released{}, stops{};
+    bool borrowed{}, fail_return{};
+};
+
+void multipart_memory() {
+    auto plan = native_image_test_profile::auxiliary_plan().transports.front();
+    plan.payload_bytes = 256;
+    plan.received_bytes = 232;
+    plan.components[0].offset = 16;
+    plan.components[1].offset = 196;
+    auto native = std::make_shared<MultipartSource>();
+    auto stream = p::make_controlled_multipart_stream(native, plan, 7, 21);
+    auto primary = take(stream->receive(0ms));
+    CHECK(native->released == 1 && !native->borrowed);
+    auto aux = take(stream->receive(0ms));
+    CHECK(native->released == 1 && native->retrieved == 1);
+    CHECK(primary.descriptor().product.value == 100 && aux.descriptor().product.value == 300);
+    CHECK(aux.descriptor().representation == b::mono16 && primary.descriptor().representation == b::float32);
+    CHECK(aux.descriptor().stream_generation == 7 && aux.descriptor().configuration_generation == 21);
+    CHECK(primary.bytes().size() == 164 && aux.bytes().size() == 24);
+    CHECK(aux.bytes().data() == primary.bytes().data() + 180);
+    auto pending = take(stream->receive(0ms));
+    stream->request_stop();
+    expect(stream->receive(0ms), Codes::stopped);
+    stream.reset();
+    CHECK(native->retrieved == 2 && native->released == 2 && native->stops == 1);
+    native.reset();
+    for (std::size_t i = 0; i < primary.bytes().size(); ++i) CHECK(primary.bytes()[i] == static_cast<std::byte>(16 + i));
+    primary = b::FrameLease({}, {}, {});
+    for (std::size_t i = 0; i < aux.bytes().size(); ++i) CHECK(aux.bytes()[i] == static_cast<std::byte>(196 + i));
+
+    for (unsigned i = 0; i < 4; ++i) {
+        auto bad = std::make_shared<MultipartSource>();
+        auto* writer = bad->buffer.GetMultiPartContainer();
+        if (i == 0) --bad->received;
+        if (i == 1) CHECK(writer->SetPartIDs(0, 9, 21, 2).IsOK());
+        if (i == 2) CHECK(writer->AttachPart(0, bad->storage.data() + 12, 28).IsOK());
+        if (i == 3) bad->fail_return = true;
+        auto s = p::make_controlled_multipart_stream(bad, plan, 8, 22);
+        expect(s->receive(0ms), Codes::io_error);
+        CHECK(bad->released == 1 && !bad->borrowed && s->statistics().delivered_frames == 0);
+        if (i == 3) {
+            expect(s->receive(0ms), Codes::io_error, "release failed");
+            CHECK(bad->released == 1 && bad->retrieved == 1);
+        }
+    }
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -629,6 +713,7 @@ int main(int argc, char** argv) {
         else if (argc == 2 && std::string_view(argv[1]) == "close-negative") retirement_negative_controls(false);
         else if (argc == 2 && std::string_view(argv[1]) == "exceptions") exception_contracts();
         else if (argc == 2 && std::string_view(argv[1]) == "concurrency") concurrency();
+        else if (argc == 2 && std::string_view(argv[1]) == "auxiliary") multipart_memory();
         else {
             admission(); batch_leases(); retained_budget(); failures(); concurrency();
             mel_delivery(identical, true); mel_delivery(mixed, true); mel_delivery(identical, false);

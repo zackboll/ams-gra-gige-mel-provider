@@ -98,8 +98,9 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME pleora_multistream_contract COMMAND pleora_multistream_contract)
   add_test(NAME pleora_retirement_contract COMMAND pleora_multistream_contract exceptions)
+  add_test(NAME pleora_auxiliary_payload COMMAND pleora_multistream_contract auxiliary)
   set_tests_properties(pleora_multistream_contract PROPERTIES RESOURCE_LOCK gige_gvcp_loopback_3956)
-  set_tests_properties(pleora_multistream_contract pleora_retirement_contract PROPERTIES TIMEOUT 60
+  set_tests_properties(pleora_multistream_contract pleora_retirement_contract pleora_auxiliary_payload PROPERTIES TIMEOUT 60
     ENVIRONMENT "LD_LIBRARY_PATH=${pleora_runtime};GENICAM_ROOT_V3_4=${pleora_root}/lib/genicam;GENICAM_CACHE_V3_4=${CMAKE_CURRENT_BINARY_DIR}/genicam-cache")
   add_executable(pleora_register_tests tests/pleora_register_tests.cpp)
   target_include_directories(pleora_register_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")

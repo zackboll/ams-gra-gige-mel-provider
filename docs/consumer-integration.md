@@ -92,6 +92,14 @@ Treat timestamps as product observations, not synchronized exposures. A slow
 listener can delay other products sharing its transport; defer slow work or
 retain only as many destinations as your pool can afford.
 
+When a qualified transport yields multiple logical images, the channel UUIDs,
+registered pools and listeners still belong to the products. A slow callback
+can delay its siblings and keep their shared source payload in use; it does
+not serialize callbacks for another receiver. By callback entry the delivered
+source **component** has retired, not necessarily the entire SDK buffer. Release
+the separate registered MEL destination as usual. A shared block ID is not
+evidence of simultaneous exposures. See the [three-product fixture](tasks/GIGE-MEL-PAYLOAD-001-validation.md).
+
 ### Load the shared provider at runtime
 
 The complete [dynamic capture example](../examples/capture.cpp) uses only the

@@ -1,8 +1,10 @@
 #include "transport/gvcp_control_owner.hpp"
 
+#include <algorithm>
 #include <array>
 #include <arpa/inet.h>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <poll.h>
@@ -49,6 +51,7 @@ struct Device {
     gv::Clock::time_point expires{}, last_activity{};
     std::chrono::milliseconds lease;
     std::atomic<unsigned> claims{}, releases{}, losses{}, writes{}, refused{}, refreshes{};
+    std::atomic<pid_t> worker_tid{};
     std::exception_ptr error;
     std::jthread worker;
 
@@ -60,6 +63,7 @@ struct Device {
         socklen_t size = sizeof(address); CHECK(getsockname(fd, reinterpret_cast<sockaddr*>(&address), &size) == 0);
         port = ntohs(address.sin_port);
         worker = std::jthread([this](std::stop_token stop) {
+            worker_tid = gettid();
             try { run(stop); } catch (...) { std::lock_guard lock(mutex); error = std::current_exception(); changed.notify_all(); }
         });
     }
@@ -357,35 +361,125 @@ void termination_and_hostile() {
 std::size_t entries(const char* p) {
     return static_cast<std::size_t>(std::distance(std::filesystem::directory_iterator(p), std::filesystem::directory_iterator{}));
 }
-void resources_and_exhaustion() {
-    const auto fds = entries("/proc/self/fd"), threads = entries("/proc/self/task");
-    for (int i = 0; i < 12; ++i) {
-        Device d; const auto before = entries("/proc/self/fd");
-        auto c = owner(d); CHECK(entries("/proc/self/fd") == before + 1);
-        CHECK(c->acquire(budget())); CHECK(c->shutdown() == gv::CloseOutcome::released);
-        CHECK(entries("/proc/self/fd") == before); retired(*c, d);
+
+using TaskIds = std::set<pid_t>;
+constexpr auto task_dir = "/proc/self/task";
+
+TaskIds task_ids() {
+    TaskIds ids;
+    for (const auto& entry : std::filesystem::directory_iterator(task_dir))
+        ids.insert(std::stoi(entry.path().filename().string()));
+    return ids;
+}
+
+TaskIds observe_retirement(const TaskIds& expected, gv::Clock::time_point retired_at) {
+    // Linux wakes pthread_join at clear_child_tid, before unlinking the task
+    // from /proc. The test budget covers that observation gap, not worker I/O
+    // or cleanup. See GIGE-MEL-PAYLOAD-001-R1 validation for the measurements.
+    const auto deadline = retired_at + 20ms;
+    for (;;) {
+        auto actual = task_ids();
+        const auto now = gv::Clock::now();
+        if (actual == expected || now >= deadline) return actual;
+        std::this_thread::sleep_until(std::min(now + 100us, deadline));
     }
-    CHECK(entries("/proc/self/fd") == fds); CHECK(entries("/proc/self/task") == threads);
-    Device d({}, 5s); auto c = owner(d, {5s, 1s, 500ms, 100ms}); CHECK(c->acquire(budget()));
-    // Exhaust the actual client's allocator over real UDP, including any scheduler IDs.
-    bool exhausted = false;
-    const auto end = gv::Clock::now() + 45s;
-    while (gv::Clock::now() < end) {
-        auto r = c->read_register(0x100, budget());
-        if (!r && r.error().code == gv::ErrorCode::busy) { std::this_thread::yield(); continue; }
-        if (!r) { CHECK(r.error().code == gv::ErrorCode::id_exhausted || c->state() == gv::OwnerState::OutcomeUnresolved); exhausted = true; break; }
+}
+
+void require_retirement(const TaskIds& expected, std::size_t fds, const char* boundary,
+                        int iteration, gv::Clock::time_point retired_at) {
+    const auto actual_fds = entries("/proc/self/fd"); // Never wait for descriptor closure.
+    const auto actual = observe_retirement(expected, retired_at);
+    if (actual == expected && actual_fds == fds) return;
+
+    std::cerr << boundary << " iteration=" << iteration << " elapsed-us="
+              << std::chrono::duration_cast<std::chrono::microseconds>(gv::Clock::now() - retired_at).count()
+              << " fds(expected/actual)=" << fds << '/' << actual_fds << " expected task IDs:";
+    for (const auto id : expected) std::cerr << ' ' << id;
+    std::cerr << "; observed task IDs:";
+    for (const auto id : actual) std::cerr << ' ' << id;
+    std::cerr << '\n';
+    for (const auto id : actual) {
+        if (expected.contains(id)) continue;
+        const auto path = std::filesystem::path(task_dir) / std::to_string(id);
+        std::string comm, state, line;
+        std::ifstream name(path / "comm"), status(path / "status");
+        std::getline(name, comm);
+        while (std::getline(status, line)) {
+            if (line.starts_with("State:")) { state = line; break; }
+        }
+        std::cerr << "unexpected task " << id << " comm=" << (comm.empty() ? "<unavailable>" : comm)
+                  << ' ' << (state.empty() ? "State: <unavailable; task may have exited>" : state) << '\n';
     }
-    CHECK(exhausted); CHECK(c->shutdown() == gv::CloseOutcome::unresolved);
-    auto events = d.snapshot(); CHECK(events.size() == 65535);
-    for (std::size_t i = 0; i < events.size(); ++i) {
-        CHECK(events[i].id == i + 1 && events[i].port == events[0].port);
+    throw std::runtime_error("GVCP resource retirement mismatch");
+}
+
+TaskIds runtime_tasks() {
+    // Start the thread runtime before any test creates an owner or a fixture.
+    // In particular, TSan may start its own persistent helper on first use.
+    const auto fds = entries("/proc/self/fd");
+    pid_t warmup_tid{};
+    std::thread warmup([&] { warmup_tid = gettid(); });
+    warmup.join();
+    const auto joined_at = gv::Clock::now();
+    auto baseline = task_ids();
+    baseline.erase(warmup_tid); // Never admit the joined warm-up task to the baseline.
+    CHECK(baseline.contains(gettid()));
+    require_retirement(baseline, fds, "runtime warm-up joined", 0, joined_at);
+    return baseline;
+}
+
+void resources(const TaskIds& baseline, std::size_t fds) {
+    require_retirement(baseline, fds, "preceding fixtures destroyed", 0, gv::Clock::now());
+    for (int i = 1; i <= 12; ++i) {
+        {
+            Device d; const auto before = entries("/proc/self/fd");
+            auto c = owner(d); CHECK(entries("/proc/self/fd") == before + 1);
+            CHECK(c->acquire(budget())); CHECK(c->shutdown() == gv::CloseOutcome::released);
+            const auto shutdown_at = gv::Clock::now();
+            const auto fixture_tid = d.worker_tid.load();
+            auto with_fixture = baseline;
+            CHECK(fixture_tid > 0 && with_fixture.insert(fixture_tid).second);
+            require_retirement(with_fixture, before, "owner shutdown returned", i, shutdown_at);
+            retired(*c, d);
+            if (i == 1) {
+                // Negative control: the actual UDP fixture is still live and is
+                // not stopped until the scope ends, even if this check throws.
+                const auto observed = observe_retirement(baseline, gv::Clock::now());
+                CHECK(observed == with_fixture);
+                CHECK(entries("/proc/self/fd") == fds + 1);
+            }
+        }
+        require_retirement(baseline, fds, "owner and fixture destroyed", i, gv::Clock::now());
     }
-    retired(*c, d);
-    std::cout << "12 socket/worker lifetimes: fd/thread delta=0; real owned session 65535 commands IDs 1..65535, no reset/socket recreation PASS\n";
+}
+
+void exhaustion(const TaskIds& baseline, std::size_t fds) {
+    {
+        Device d({}, 5s); auto c = owner(d, {5s, 1s, 500ms, 100ms}); CHECK(c->acquire(budget()));
+        // Exhaust the actual client's allocator over real UDP, including any scheduler IDs.
+        bool exhausted = false;
+        const auto end = gv::Clock::now() + 45s;
+        while (gv::Clock::now() < end) {
+            auto r = c->read_register(0x100, budget());
+            if (!r && r.error().code == gv::ErrorCode::busy) { std::this_thread::yield(); continue; }
+            if (!r) { CHECK(r.error().code == gv::ErrorCode::id_exhausted || c->state() == gv::OwnerState::OutcomeUnresolved); exhausted = true; break; }
+        }
+        CHECK(exhausted); CHECK(c->shutdown() == gv::CloseOutcome::unresolved);
+        auto events = d.snapshot(); CHECK(events.size() == 65535);
+        for (std::size_t i = 0; i < events.size(); ++i) {
+            CHECK(events[i].id == i + 1 && events[i].port == events[0].port);
+        }
+        retired(*c, d);
+    }
+    require_retirement(baseline, fds, "exhaustion owner and fixture destroyed", 0, gv::Clock::now());
+    std::cout << "12 socket/worker lifetimes: baseline FDs and TIDs restored; retained fixture thread/socket detected; "
+                 "real owned session 65535 commands IDs 1..65535, no reset/socket recreation PASS\n";
 }
 int main() {
     try {
+        const auto baseline = runtime_tasks();
+        const auto fds = entries("/proc/self/fd");
         success(); competition(); transitions(); heartbeat_faults(); negative_acknowledgements(); scheduling(); concurrency();
-        termination_and_hostile(); resources_and_exhaustion(); return 0;
+        termination_and_hostile(); resources(baseline, fds); exhaustion(baseline, fds); return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

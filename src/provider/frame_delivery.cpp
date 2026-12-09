@@ -240,7 +240,9 @@ void ChannelCore::deliver_image(const std::shared_ptr<Runtime>& runtime, ImageTr
     for (std::size_t row = 0; row < d.height; ++row)
         std::memcpy(destination + row * layout.row_bytes,
                     frame.bytes().data() + row * d.row_stride_bytes, layout.row_bytes);
-    frame = backend::FrameLease({}, {}, {}); // release source before consumer code
+    // Retire this logical source view before consumer code. A pending sibling
+    // may still pin its backing payload; target is separate registered storage.
+    frame = backend::FrameLease({}, {}, {});
 
     ir::FrameHeader header;
     header.setSystemTime(d.timestamp.value);

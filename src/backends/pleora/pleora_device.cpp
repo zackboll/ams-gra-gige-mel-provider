@@ -140,21 +140,27 @@ struct State {
                 std::count_if(declared->transports.begin(), declared->transports.end(),
                     [&](const auto& other) { return entry.channel == other.channel; }) != 1)
                 return Error{ErrorCode::invalid_argument, "Invalid or duplicate eBUS native stream channel"};
-            const auto format = entry.image.representation;
+            if (entry.category != profiles::NativePayload::image || entry.components.size() != 1)
+                return Error{ErrorCode::unsupported, "eBUS fixed plans currently require one plain image per receiver"};
+            const auto& image = entry.components.front().image;
+            const auto format = image.representation;
             if (format != mono8 && format != mono12 && format != mono16 && format != float32)
                 return Error{ErrorCode::unsupported, "Unqualified eBUS native pixel representation"};
-            candidate.streams.push_back({entry.image.source});
-            candidate.products.push_back(entry.image);
+            if (entry.source != image.source)
+                return Error{ErrorCode::invalid_argument, "Incorrect eBUS image source association"};
+            candidate.streams.push_back({entry.source});
+            candidate.products.push_back(image);
         }
         if (auto s = validate_stream_topology(candidate); !s) return s;
         for (const auto& entry : declared->transports) {
-            auto layout = image_layout(entry.image.representation, entry.image.configuration.width,
-                                       entry.image.configuration.height);
-            auto extent = minimum_source_span(*layout, entry.image.configuration.height,
-                entry.image.row_stride_bytes.value_or(layout->row_bytes));
+            const auto& image = entry.components.front().image;
+            auto layout = image_layout(image.representation, image.configuration.width, image.configuration.height);
+            auto extent = minimum_source_span(*layout, image.configuration.height,
+                image.row_stride_bytes.value_or(layout->row_bytes));
             if (entry.payload_bytes <= 0 || static_cast<std::uint64_t>(entry.payload_bytes) <
-                    entry.image.span_bytes.value_or(*extent))
+                    image.span_bytes.value_or(*extent))
                 return Error{ErrorCode::unsupported, "Invalid eBUS declared image extent"};
+            if (auto s = profiles::validate_native_transport(entry); !s) return s;
             if (auto s = verify(entry); !s) return s;
         }
         topology = std::move(candidate);
@@ -475,7 +481,7 @@ public:
         try {
             std::array<const profiles::NativeImageTransport*, max_transports> entries{};
             for (std::size_t i = 0; i < selected.size(); ++i) {
-                const auto entry = std::ranges::find_if(transports, [&](const auto& e) { return e.image.source == selected[i]; });
+                const auto entry = std::ranges::find(transports, selected[i], &profiles::NativeImageTransport::source);
                 if (entry == transports.end()) return Error{ErrorCode::invalid_argument, "Unknown selected eBUS transport"};
                 if (std::ranges::any_of(state.active, [&](const auto& r) { return r->config.source == selected[i]; }))
                     return Error{ErrorCode::busy, "Selected eBUS transport already active"};
@@ -491,8 +497,9 @@ public:
                 auto run = std::make_shared<Run>();
                 run->host = std::make_shared<HostPool>();
                 run->channel = entry.channel;
-                auto config = state.size_run(*run, entry.image.configuration, entry.image.representation,
-                                             entry.payload_bytes, entry.image.source, entry.image.id);
+                const auto& image = entry.components.front().image;
+                auto config = state.size_run(*run, image.configuration, image.representation,
+                                             entry.payload_bytes, entry.source, image.id);
                 if (!config) return config.error();
                 run->config = config.value();
                 receivers.push_back(make_stream(std::make_shared<Source>(state_, run), state.profile, run->host,

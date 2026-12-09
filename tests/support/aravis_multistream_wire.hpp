@@ -23,14 +23,16 @@ inline constexpr std::uint32_t mono16 = 0x01100007, float32 = 0x0120012f;
 struct Image {
     std::uint32_t width{13}, height{3}, format{float32}, payload{156}, endian{0};
 };
+inline constexpr std::array auxiliary_images{Image{13, 3, float32, 196, 0}, Image{}};
+inline constexpr std::uint16_t primary_purpose = 21, auxiliary_purpose = 47;
 std::uint32_t sample(unsigned channel, std::uint64_t frame, std::size_t pixel, std::uint32_t format);
 
 class Camera {
 public:
     struct Write { std::uint32_t address, value; bool applied; };
     enum class Fault { none, ignore_select_one, ignore_restore_zero, ignore_port_one, ignore_clear_one };
-    enum class Traffic { normal, paused, wrong_format, short_payload, incomplete };
-    explicit Camera(std::array<Image, 2> images = {Image{}, Image{9, 5, mono16, 90, 0}});
+    enum class Traffic { normal, paused, wrong_format, short_payload, incomplete, duplicate_purpose, wrong_purpose };
+    explicit Camera(std::array<Image, 2> images = {Image{}, Image{9, 5, mono16, 90, 0}}, bool multipart = false);
     ~Camera();
     Camera(const Camera&) = delete;
     Camera& operator=(const Camera&) = delete;
@@ -51,8 +53,10 @@ private:
     void serve(std::stop_token stop);
     void handle(int fd);
     void emit(unsigned channel, std::uint16_t frame);
+    void emit_multipart(std::uint16_t frame, Traffic, std::uint32_t address, std::uint16_t port);
     bool write(std::uint32_t address, std::uint32_t value);
     const std::array<Image, 2> images_;
+    const bool multipart_;
     mutable std::mutex mutex_;
     std::vector<std::byte> memory_;
     std::vector<Write> writes_;

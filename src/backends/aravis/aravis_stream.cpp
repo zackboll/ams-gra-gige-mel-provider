@@ -246,6 +246,9 @@ struct Run {
     PixelRepresentation representation{mono8}; // fixed before run publication
     StreamId source{};
     ImageProductId product{};
+    std::optional<profiles::NativeImageTransport> multipart; // immutable after staging
+    using Pending = std::array<std::optional<FrameLease>, profiles::max_native_image_components - 1>;
+    Pending pending; // R; at most one pop, in declaration order
     struct Destination {
         std::uint32_t channel;
         std::int64_t address;
@@ -313,9 +316,20 @@ void record_fault(DeviceCore& core, Error error) {
 namespace {
 void cleanup_destination(DeviceCore&, Run::Destination) noexcept;
 
+void cancel_run(Run& run) noexcept {
+    run.cancel.store(true);
+    if (!run.multipart) return;
+    Run::Pending retired;
+    {
+        std::lock_guard lock(run.mutex);
+        retired.swap(run.pending);
+    }
+    // Lease destruction may take R to return the buffer.
+}
+
 // Retire one receiver without touching camera acquisition commands. D is held.
 void retire_receiver(DeviceCore& core, Run& run) noexcept {
-    run.cancel.store(true);
+    cancel_run(run);
     GObjectPtr<ArvStream> stream;
     {
         std::unique_lock lock(run.mutex);
@@ -439,8 +453,9 @@ Status discover_native_images_locked(DeviceCore& core) {
             std::count_if(plan->transports.begin(), plan->transports.end(),
                           [&](const auto& other) { return other.channel == entry.channel; }) != 1)
             return fail(ErrorCode::invalid_argument, "Invalid or duplicate native stream channel in profile");
-        topology.streams.push_back({entry.image.source});
-        topology.products.push_back(entry.image);
+        if (auto valid = profiles::validate_native_transport(entry); !valid) return valid;
+        topology.streams.push_back({entry.source});
+        for (const auto& c : entry.components) topology.products.push_back(c.image);
     }
     if (auto valid = validate_stream_topology(topology); !valid) return valid;
     for (const auto& entry : plan->transports) {
@@ -477,7 +492,7 @@ void retire_locked(DeviceCore& core, bool closing, std::optional<Error>* close_f
     const auto generation = active_generation_locked(core);
     for (const auto& run : core.active) {
         if (closing) run->closed.store(true);
-        run->cancel.store(true);
+        cancel_run(*run);
     }
     core.acquisition = Acquisition::uncertain;
     core.attempted = "AcquisitionStop";
@@ -526,20 +541,107 @@ std::atomic<std::uint64_t> stream_generations{0};
 //   run still active -> arv_stream_push_buffer() requeues it exactly once;
 //   run retired      -> g_object_unref() frees it exactly once.
 // A retired run has no stream, so the buffer can never enter a later run.
+struct NativePixels {
+    NativePixels(std::shared_ptr<std::atomic<std::size_t>> ledger, std::size_t n)
+        : bytes(n), budget(std::move(ledger)), data(g_try_malloc(n)) {
+        if (data) budget->fetch_add(bytes);
+    }
+    ~NativePixels() {
+        if (!data) return;
+        g_free(data);
+        budget->fetch_sub(bytes);
+    }
+    NativePixels(const NativePixels&) = delete;
+    NativePixels& operator=(const NativePixels&) = delete;
+    const std::size_t bytes;
+    const std::shared_ptr<std::atomic<std::size_t>> budget;
+    void* const data;
+};
+
 struct LeasedBuffer {
     LeasedBuffer(std::shared_ptr<Run> owner, ArvBuffer* leased) noexcept : run(std::move(owner)), buffer(leased) {}
     ~LeasedBuffer() {
-        std::lock_guard lock(run->mutex);
-        if (!run->retired && run->stream) arv_stream_push_buffer(run->stream.get(), buffer);
-        else g_object_unref(buffer);
-        --run->outstanding;
-        run->starved = false;
+        if (auto live = run.lock()) {
+            std::lock_guard lock(live->mutex);
+            if (!live->retired && live->stream && (!live->multipart || !live->cancel.load()))
+                arv_stream_push_buffer(live->stream.get(), buffer);
+            else g_object_unref(buffer);
+            --live->outstanding;
+            live->starved = false;
+        } else g_object_unref(buffer);
     }
     LeasedBuffer(const LeasedBuffer&) = delete;
     LeasedBuffer& operator=(const LeasedBuffer&) = delete;
-    std::shared_ptr<Run> run;
+    // The SDK buffer owns its bytes/budget ticket. Pending sibling leases
+    // cannot keep the run (or its SDK stream/device) alive through a cycle.
+    std::weak_ptr<Run> run;
     ArvBuffer* buffer;
 };
+
+// The SDK gives pointers into its allocation. Use numeric addresses to reject
+// an out-of-range pointer without subtraction on unrelated C++ pointers;
+// construct the final views only from the SDK-owned base after validation.
+Result<profiles::ValidatedImages> decode_multipart(ArvBuffer* buffer, const Run& run,
+                                                  const std::byte*& base) {
+    profiles::NativePayloadFacts f;
+    f.category = arv_buffer_get_payload_type(buffer) == ARV_BUFFER_PAYLOAD_TYPE_MULTIPART
+        ? profiles::NativePayload::multipart : profiles::NativePayload::other;
+    f.status = arv_buffer_get_status(buffer) == ARV_BUFFER_STATUS_SUCCESS
+        ? profiles::NativeStatus::success : profiles::NativeStatus::other;
+    f.capacity = run.buffer_bytes;
+    f.source = run.source;
+    f.stream_generation = run.stream_generation;
+    f.configuration_generation = run.configuration_generation;
+    const auto validate = [&] {
+        return profiles::validate_native_payload(*run.multipart, f, run.stream_generation, run.configuration_generation);
+    };
+    if (f.status != profiles::NativeStatus::success || f.category != profiles::NativePayload::multipart)
+        return fail(ErrorCode::io_error, "Unqualified Aravis multipart buffer (status " +
+            std::to_string(arv_buffer_get_status(buffer)) + ", payload " +
+            std::to_string(arv_buffer_get_payload_type(buffer)) + ")");
+    f.has_chunks = arv_buffer_has_chunks(buffer);
+    base = static_cast<const std::byte*>(arv_buffer_get_data(buffer, &f.received));
+    // Every fixed receiver queues only our arv_buffer_new_full allocations.
+    // Verify the public data getter against that exact original allocation.
+    const auto* allocation = static_cast<const NativePixels*>(arv_buffer_get_user_data(buffer));
+    if (!base || !allocation || base != allocation->data || f.capacity != allocation->bytes ||
+        f.received > f.capacity || f.received != run.multipart->received_bytes || f.has_chunks)
+        return fail(ErrorCode::io_error, "Invalid Aravis multipart backing extent or chunks");
+    f.frame_id = arv_buffer_get_frame_id(buffer);
+    f.sdk_timestamp = arv_buffer_get_timestamp(buffer);
+    f.sdk_system_timestamp = arv_buffer_get_system_timestamp(buffer);
+    const auto n = arv_buffer_get_n_parts(buffer);
+    std::array<profiles::NativeComponentFacts, profiles::max_native_image_components> parts;
+    if (n != run.multipart->components.size() || n > parts.size())
+        return fail(ErrorCode::io_error, "Unexpected Aravis multipart component count");
+    for (guint i = 0; i < n; ++i) {
+        auto& part = parts[i];
+        part.identity = {profiles::ComponentIdentityKind::data_purpose, arv_buffer_get_part_component_id(buffer, i)};
+        part.image_2d = arv_buffer_get_part_data_type(buffer, i) == ARV_BUFFER_PART_DATA_TYPE_2D_IMAGE;
+        if (!part.image_2d) return fail(ErrorCode::unsupported, "Not an Aravis multipart 2-D image");
+        part.format = {arv_buffer_get_part_pixel_format(buffer, i)};
+        // The selected profile verifies the stream-wide word order at open and
+        // start. This contract requires all word images to use that order.
+        part.word_order = part.format.code == profiles::pfnc_mono8 ? ByteOrder::not_applicable : run.representation.sample.byte_order;
+        gint x{}, y{}, w{}, h{}, px{}, py{};
+        arv_buffer_get_part_region(buffer, i, &x, &y, &w, &h);
+        arv_buffer_get_part_padding(buffer, i, &px, &py);
+        part.width = w; part.height = h; part.x = x; part.y = y;
+        if (w <= 0 || h <= 0 || px < 0 || py != 0) return fail(ErrorCode::io_error, "Invalid Aravis multipart geometry or padding");
+        const auto layout = image_layout(profiles::unpacked_pfnc(part.format, part.word_order),
+                                         static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h));
+        const auto stride = layout ? checked_size_sum(layout->row_bytes, static_cast<std::size_t>(px)) : std::nullopt;
+        if (!stride) return fail(ErrorCode::io_error, "Invalid Aravis multipart stride or PFNC");
+        part.stride = *stride;
+        const auto address = reinterpret_cast<std::uintptr_t>(arv_buffer_get_part_data(buffer, i, &part.length));
+        const auto origin = reinterpret_cast<std::uintptr_t>(base);
+        if (address < origin || address - origin > f.received)
+            return fail(ErrorCode::io_error, "Aravis part pointer outside received backing");
+        part.offset = address - origin;
+    }
+    f.components = std::span(parts).first(n);
+    return validate();
+}
 
 // GIGE-MEL-019. Device lock held; the native stream exists and no buffer is
 // queued yet. A non-GigE stream is left completely untouched. For an
@@ -650,7 +752,7 @@ public:
     Result<FrameLease> receive_observed(std::chrono::milliseconds timeout, NativeTimestampObservation* observed);
 
     void request_stop() noexcept override {
-        if (const auto run = current()) run->cancel.store(true);
+        if (const auto run = current()) cancel_run(*run);
     }
 
     // Retire only this run, stopping the camera if it is the last active run.
@@ -667,7 +769,7 @@ private:
         std::lock_guard lock(core_->mutex);
         DeviceCore& core = *core_;
         if (const auto run = current()) {
-            run->cancel.store(true);
+            cancel_run(*run);
             const auto found = std::find(core.active.begin(), core.active.end(), run);
             if (found != core.active.end()) {
                 if (core.active.size() == 1) {
@@ -922,9 +1024,21 @@ Result<FrameLease> AravisStream::receive_observed(std::chrono::milliseconds time
     const auto room = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::time_point::max() - entry);
     const auto deadline = timeout >= room ? Clock::time_point::max() : entry + timeout;
     const auto& hooks = core_->hooks;
+    if (run->multipart) {
+        if (observed) return fail(ErrorCode::unsupported, "Singleton timestamp probe does not describe multipart payloads");
+        std::lock_guard lock(run->mutex);
+        if (!core_->lost() && !run->cancel.load() && !run->retired) {
+            for (auto& pending : run->pending) if (pending) {
+                auto result = std::move(*pending);
+                pending.reset();
+                delivered_.fetch_add(1);
+                return result;
+            }
+        }
+    }
     std::optional<Error> malformed; // last rejected complete buffer, reported on expiry
     for (;;) {
-        if (core_->lost()) return control_loss_error();
+        if (core_->lost()) { cancel_run(*run); return control_loss_error(); }
         if (run->cancel.load()) return ended(*run);
         // Borrowed: retirement waits for waiters == 0 before it drops the
         // run's reference, so the stream outlives this slice. No reference is
@@ -997,6 +1111,39 @@ Result<FrameLease> AravisStream::receive_observed(std::chrono::milliseconds time
         if (starved_now) starvation_.fetch_add(1);
         if (popped) {
             GObjectPtr<ArvBuffer> buffer(popped); // transfer full from the pop
+            if (run->multipart) {
+                const std::byte* base{};
+                auto validated = decode_multipart(popped, *run, base);
+                if (validated) {
+                    const auto& images = validated.value();
+                    const auto lease_check = [&](const auto& image) {
+                        return image.descriptor.representation != mono12 || profiles::mono12_unused_bits_zero(
+                            {base + image.offset, image.length}, image.descriptor.row_stride_bytes, image.descriptor.configuration);
+                    };
+                    if (!std::ranges::all_of(std::span(images.slices).first(images.count), lease_check)) {
+                        malformed = fail(ErrorCode::io_error, "Aravis multipart Mono12 sample has nonzero unused bits");
+                    } else {
+                        std::lock_guard lock(run->mutex);
+                        if (core_->lost()) return control_loss_error();
+                        if (run->cancel.load() || run->retired) return ended(*run);
+                        auto owner = std::make_shared<const LeasedBuffer>(run, popped);
+                        (void)buffer.release();
+                        ++run->outstanding;
+                        const auto lease = [&](const auto& image) noexcept {
+                            return FrameLease{image.descriptor, {base + image.offset, image.length}, owner};
+                        };
+                        for (std::size_t i = 1; i < images.count; ++i) run->pending[i - 1].emplace(lease(images.slices[i]));
+                        delivered_.fetch_add(1);
+                        return lease(images.slices.front());
+                    }
+                } else {
+                    if (arv_buffer_get_status(popped) != ARV_BUFFER_STATUS_SUCCESS) incomplete_.fetch_add(1);
+                    malformed = validated.error();
+                }
+                recycle(*run, buffer.release());
+                if (Clock::now() >= deadline) break;
+                continue;
+            }
             auto facts = decode(buffer.get(), run->buffer_bytes, run->representation.sample.byte_order);
             if (hooks->decoded_facts) {
                 try {
@@ -1092,23 +1239,6 @@ std::unique_ptr<IFrameStream> make_stream(std::shared_ptr<DeviceCore> core) {
 
 namespace {
 
-struct NativePixels {
-    NativePixels(std::shared_ptr<std::atomic<std::size_t>> ledger, std::size_t n)
-        : bytes(n), budget(std::move(ledger)), data(g_try_malloc(n)) {
-        if (data) budget->fetch_add(bytes);
-    }
-    ~NativePixels() {
-        if (!data) return;
-        g_free(data);
-        budget->fetch_sub(bytes);
-    }
-    NativePixels(const NativePixels&) = delete;
-    NativePixels& operator=(const NativePixels&) = delete;
-    const std::size_t bytes;
-    const std::shared_ptr<std::atomic<std::size_t>> budget;
-    void* const data;
-};
-
 Status prepare_receiver(DeviceCore& core, const profiles::NativeImageTransport& entry, Run& run) {
     return with_channel(core, entry.channel, [&](AravisDeviceFeatures& features) -> Status {
         auto packet = features.read_integer("ArvGevSCPSPacketSize");
@@ -1177,7 +1307,7 @@ Result<std::vector<std::unique_ptr<IFrameStream>>> start_native_images_locked(
     const auto& plan = *core.image_plan;
     std::vector<const profiles::NativeImageTransport*> entries;
     for (const auto id : selected) {
-        auto entry = std::find_if(plan.transports.begin(), plan.transports.end(), [&](const auto& t) { return t.image.source == id; });
+        auto entry = std::ranges::find(plan.transports, id, &profiles::NativeImageTransport::source);
         if (entry == plan.transports.end()) return fail(ErrorCode::invalid_argument, "Unknown selected native transport ID " + std::to_string(id.value));
         if (std::any_of(core.active.begin(), core.active.end(), [&](const auto& r) { return r->source == id; }))
             return fail(ErrorCode::busy, "Selected native transport already has a receiver");
@@ -1202,7 +1332,7 @@ Result<std::vector<std::unique_ptr<IFrameStream>>> start_native_images_locked(
     core.active.reserve(core.active.size() + entries.size());
     for (const auto* entry : entries) {
         if (entry->channel >= count.value()) return fail(ErrorCode::unsupported, "Native stream channel count changed since open");
-        const auto& image = entry->image;
+        const auto& image = entry->components.front().image;
         auto pool = profiles::plan_pool(entry->payload_bytes, image.configuration, pool_buffers,
                                         maximum_frame_bytes, maximum_pool_bytes, image.representation);
         if (!pool) return context(pool.error(), "Native channel " + std::to_string(entry->channel));
@@ -1218,6 +1348,7 @@ Result<std::vector<std::unique_ptr<IFrameStream>>> start_native_images_locked(
         run->representation = image.representation;
         run->source = image.source;
         run->product = image.id;
+        if (entry->category == profiles::NativePayload::multipart) run->multipart = *entry;
         staged.push_back(std::move(run));
         receivers.push_back(std::make_unique<AravisStream>(owner, true));
     }

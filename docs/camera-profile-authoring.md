@@ -309,6 +309,18 @@ and permission to select, join and retire during acquisition. The companion
 selected-channel context; it must verify exact PFNC, independent endian evidence,
 and current configuration/payload. Do not infer product facts from channel count.
 
+Declare one entry per receiver, with one or more required components (maximum
+four). The legacy plain-image field is explicit and singleton. The initial
+multipart policy requires an explicitly selected profile, exact received extent,
+stable Data Purpose IDs scoped to a receiver, and exact component offsets and
+lengths. Give every product its own representation, geometry, source stride and
+readable image span. Neither packet part order nor the primary's packed size
+identifies the auxiliary bytes. Unknown, missing, ambiguous or malformed
+components reject the whole payload. See the [payload audit](tasks/GIGE-MEL-PAYLOAD-001-design.md).
+The matched-C++ profile interface revision is now **3**. The changed plan and
+fact headers are in the existing build-identity closure; rebuild modules with
+the matching host. The discovery symbol/descriptor ABI is unchanged.
+
 The declaration is backend-independent. The same test profile is used for Aravis
 wire and Pleora controlled-buffer qualification; selector spelling and GVSP
 destination mechanics are adapter concerns. Only Aravis has demonstrated native
@@ -335,7 +347,7 @@ gige_mel_camera_profile_module_v1() noexcept;
 ```
 
 The static borrowed descriptor contains uint32 API version (1), exact structure
-size, profile-interface version (2), explicit Aravis/Pleora compatibility bits,
+size, profile-interface version (3), explicit Aravis/Pleora compatibility bits,
 bounded NUL-terminated build identity, profile ID, vendor and module version, and
 noexcept create/destroy function pointers. It must remain immutable until unload.
 Unknown versions, sizes, flags, missing metadata or callbacks are rejected before
@@ -344,10 +356,11 @@ returns int32 zero with a nonnull owned profile on success, nonzero on error.
 The host validates `id()` against the descriptor before registration. Destruction
 uses the matching module callback exactly once, including error cleanup.
 
-Revision 2 adds the two native transport state methods above. Defaults preserve
-legacy source behavior, but v1 binaries must be rebuilt against the exact new
-headers and build identity. The descriptor layout, discovery symbol, and
-installed provider/backend headers are unchanged.
+Revision 2 added the two native transport state methods. Revision 3 changes
+the plan values they exchange. Defaults preserve legacy source behavior, but
+older binaries must be rebuilt against the exact matching headers and build
+identity. The descriptor layout, discovery symbol, and installed provider/backend
+headers are unchanged.
 
 Use `guarded_create` to catch standard and unknown factory exceptions in-module;
 neither discovery nor destruction may throw. Violating a noexcept callback is a

@@ -23,14 +23,6 @@ using ConnectionCheck = std::function<Status()>;
 /// rules also apply here.
 using BeforeWrite = std::function<Status(std::string_view)>;
 
-/// A fixed product of one native transport. No SDK nodes, addresses or types.
-/// Adapters must independently verify their native mapping and extent evidence.
-struct NativeImageTransport {
-    std::uint32_t channel;
-    ImageProductDescriptor image;
-    std::int64_t payload_bytes;
-};
-
 struct NativeImagePlan {
     std::vector<NativeImageTransport> transports;
     // A declaration authorizes checked selection at rest. During acquisition,

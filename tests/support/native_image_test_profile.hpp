@@ -25,8 +25,8 @@ public:
     }
     std::optional<p::NativeImagePlan> native_image_plan() const override { return plan_; }
     b::Status verify_native_image(b::device_features::IDeviceFeatures& f, const p::NativeImageTransport& entry) const override {
-        const auto& c = entry.image.configuration;
-        const auto r = entry.image.representation;
+        const auto& c = entry.components.front().image.configuration;
+        const auto r = entry.components.front().image.representation;
         const auto expected_pfnc = r == b::float32 ? p::pfnc_mono32f : p::pfnc_mono16;
         const std::pair<std::string_view, std::int64_t> settings[] = {
             {"Width", c.width}, {"Height", c.height}, {"OffsetX", c.offset_x}, {"OffsetY", c.offset_y},
@@ -64,7 +64,7 @@ private:
 
 class Profile final : public p::ICameraProfile {
 public:
-    explicit Profile(p::NativeImagePlan plan) : plan_(std::move(plan)) {}
+    explicit Profile(p::NativeImagePlan plan, std::string_view model = "TwoGvsp") : plan_(std::move(plan)), model_(model) {}
     Profile(const std::array<wire::Image, 2>& images, bool live_join, bool invalid = false) {
         plan_.select_while_acquiring = plan_.retire_while_acquiring = true;
         plan_.join_while_acquiring = live_join;
@@ -72,14 +72,14 @@ public:
             const auto& g = images[i];
             b::CameraConfiguration c;
             c.width = g.width; c.height = g.height; c.exposure = 1ms; c.frame_rate_hz = 50;
-            plan_.transports.push_back({i, {{invalid ? 100u : 100u + i * 100u}, {i},
-                g.format == wire::float32 ? b::float32 : b::mono16, c, {}, {}}, g.payload});
+            plan_.transports.push_back({i, {i}, {{{{invalid ? 100u : 100u + i * 100u}, {i},
+                g.format == wire::float32 ? b::float32 : b::mono16, c, {}, {}}}}, g.payload});
         }
     }
     std::string_view id() const noexcept override { return "controlled_two_gvsp_v1"; }
     b::Result<std::shared_ptr<const p::ICameraProfileState>> open(b::device_features::IDeviceFeatures& f) const override {
         for (const auto& [feature, expected] : std::array<std::pair<std::string_view, std::string_view>, 2>{{
-                 {"DeviceVendorName", "ProjectFixture"}, {"DeviceModelName", "TwoGvsp"}}}) {
+                 {"DeviceVendorName", "ProjectFixture"}, {"DeviceModelName", model_}}}) {
             auto got = f.read_string_or_enum(feature);
             if (!got) return got.error();
             if (got.value() != expected) return b::Error{b::ErrorCode::unsupported, "Not the controlled camera model"};
@@ -88,6 +88,18 @@ public:
     }
 private:
     p::NativeImagePlan plan_;
+    const std::string model_{"TwoGvsp"};
 };
+
+inline p::NativeImagePlan auxiliary_plan() {
+    using enum p::ComponentIdentityKind;
+    const b::CameraConfiguration primary{13, 3, 0, 0, 50, 1ms};
+    const b::CameraConfiguration auxiliary{5, 2, 0, 0, 50, 1ms};
+    return {{
+        {0, {0}, {{{{100}, {0}, b::float32, primary, 56, 164}, {data_purpose, wire::primary_purpose}, 0, 168},
+                   {{{300}, {0}, b::mono16, auxiliary, 14, 24}, {data_purpose, wire::auxiliary_purpose}, 168, 28}},
+         196, p::NativePayload::multipart, 196},
+        {1, {1}, {{{{200}, {1}, b::float32, primary, {}, {}}}}, 156}}, true, true, true};
+}
 
 } // namespace native_image_test_profile

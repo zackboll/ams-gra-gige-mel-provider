@@ -245,6 +245,16 @@ The initial contract represents host-readable bytes. GPU pointers and RDMA regis
 
 The byte span must cover the valid image layout. Do not claim chunk trailers, compressed payload data, transport headers, or unfilled allocation capacity are image pixels. The shared runtime validates the layout before copying; the adapter must still report it correctly.
 
+For a [qualified multipart payload](tasks/GIGE-MEL-PAYLOAD-001-design.md),
+check actual received length against allocated capacity, then check each
+component's offset and length by subtraction. Check exact identity and
+representation, ROI, stride, final-row extent, reserved regions, and full-range
+disjointness before constructing any view. Return one view per `receive()` and
+drain at most one payload's undispatched siblings before another native read.
+Cancel and discard pending views during retirement; allow only an already
+committed receive to finish. Charge capacity once for shared backing, not once
+per lease. Never hold a device connection just to preserve delivered bytes.
+
 `FrameTimestamp::value` uses nanoseconds. Convert device ticks using a documented frequency and checked arithmetic. `ClockDomain` distinguishes unspecified, host monotonic, device, and UTC; `TimestampEvent` distinguishes unspecified, integration start, and reception. These enums express known facts, not wishes. A synchronized camera must still have its epoch and event meaning established. Increment/track `clock_generation` when continuity is broken by reset or a comparable discontinuity.
 
 The synthetic frame timestamp is valid host-monotonic integration-start time within the synthetic model. That is useful for deterministic interface/lifecycle testing but establishes neither UTC nor physical exposure timing.
