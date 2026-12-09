@@ -46,4 +46,89 @@ in the interface SHA-256 closure. Rebuild all modules against matching host
 headers/toolchain/settings, even modules without optics. The loader still rejects
 identity mismatches before the module factory. The eight-combination test checks
 exact capability exposure, independent companion aliases, final unload and
-owned angles usable after unload.
+owned angles usable after unload. A separate build of the base's legacy example
+module was refused by the new host with `incompatible C++ build identity`. The
+rebuilt product module was accepted for offline selection on both backends
+(without `--inspect`, so no device was opened). The header-closure hash changed
+from `1ddba5212eaa8ac6c5d55ab6eef4d90422e763ab6e8ded8b07594a5273fec724`
+to `a86b1c105c6b56237d032a341eda5869ed3299b96efc2013d577eabe8b163f42`.
+Standalone GCC and Clang optics modules exported only
+`gige_mel_camera_profile_module_v1` and had no SDK/provider dependencies.
+
+## Local qualification
+
+Base: `abb1e3888103abda3e983ce47026ba268e38cdbd`, tree
+`ba1cc9d376963c9f6dc4b4177a70f103666aa5ca`. Executable qualification source:
+`e296280697480fefb176282acc38ab996d471822`, tree
+`b187b1fb3bf1d30431825ced980be99bb43719de`. The subsequent record commit only
+updates documentation and traceability. Debian 13 x86-64, Linux 6.12.121,
+GCC 14.2.0 and Clang 19.1.7, with Aravis 0.8.36, eBUS Pv 6.5.3.7155,
+external GenApi 3.4.1.1 headers and GenTL 1.6. The native SDK libraries were not
+instrumented. Hardware tests were OFF; loopback tests were serialized across
+build directories.
+
+The SDK-free lanes and complete combined GCC Debug lane enable
+`GIGE_MEL_TEST_CONTROL_AUTHORITY`. ASan uses leak detection and halt on error;
+UBSan and TSan use halt on error. Focused native TSan uses existing SDK-boundary
+suppressions, with no new suppression.
+
+| Campaign | Result |
+| --- | --- |
+| SDK-free GCC Debug / Release and Clang Debug | **70/70 each**. |
+| SDK-free GCC ASan/UBSan and TSan | **70/70 each**. |
+| Combined GCC Debug: Aravis, Pleora and GenTL | **153/153** in 196.20 s. Includes production timestamp rejection, native multi-stream and auxiliary payload, Pleora fixed-plan rejection and retirement, selected timing, and corrected GVCP retirement. |
+| Focused native GCC ASan/UBSan | **12/12** in 147.79 s, including both native optics scenarios. |
+| Focused native GCC TSan | **9/9** in 33.73 s: the prior TIME-001A regression selection plus both native optics scenarios. |
+| Pleora-only GCC TSan | **4/4** in 4.82 s: multistream, retirement, auxiliary payload and product optics. |
+| Expanded native GCC TSan | **11/12** in 148.41 s. Both optics scenarios, Aravis multistream/loopback/selected timing, and Pleora retirement and payload passed. The existing combined `pleora_multistream_contract` reported an Aravis/GLib SDK-boundary diagnostic also reproduced on the exact base; see below. |
+| Focused FOV and module contracts | All new and legacy FOV scenarios, the geometry-only negative control, both native callback tests, module compatibility and Cognex passed in the applicable full suites. The two SDK-free product callback cases, module capability/lifetime and product-zero readback passed ten repetitions each. |
+| Installed consumers and isolation | SDK-free Release and combined Debug installs: standalone single, multi and mixed capture, and separate MEL, Stack and Task consumers. No SDK dependency on the installed common provider; Aravis package-isolation verifier passed. |
+| Dependency integrity | 120 pinned MEL files, two JSON files, pinned Aravis/GenApi archives, GenTL header and 1,464 external eBUS file digests verified. |
+| Documentation and traceability | Doxygen 1.14.0/Graphviz site validation with the [existing GenTL warning](../documentation-warnings.md), 125 declaration dispositions and 13 negative controls, 71 evidence entries and five negative controls. Proprietary-content guard and whitespace validation passed. |
+
+The preliminary concurrent SDK-free TSan run failed the existing
+`gvcp_single_owner` write-budget assertion (`tests/gvcp_control_owner_tests.cpp:188`)
+without a sanitizer report. The serial full rerun passed, and no GVCP source,
+test or time budget was changed.
+
+The expanded TSan selection includes the combined-build
+`pleora_multistream_contract`, which was outside the prior TIME-001A focused
+selection. In its existing Aravis comparison, the uninstrumented GLib
+`eventfd` interceptor on the Aravis heartbeat thread was reported against the
+`write` interceptor during Aravis device close on the main thread. This is
+the [already documented SDK-boundary report family](../aravis-integration.md#sdk-versus-project-sanitizer-coverage).
+It reproduced in a separate GCC TSan build from the exact `origin/main` base,
+with the same SDKs and halt-on-error, before the optics change. No new
+suppression, test disablement or native lifecycle change was made. The
+expanded combined TSan campaign is not recorded as clean.
+
+The expanded native sanitizer selection (Aravis and Pleora enabled; tests
+executed serially) is reproducible from the configured sanitizer build directory:
+
+```sh
+ctest --test-dir "$BUILD_DIR" --output-on-failure -j1 -R \
+  '^(aravis_(multistream|timestamp|gige_loopback)_contract|aravis_(auxiliary_payload|selected_timing|product_image_fov)|pleora_(multistream_contract|retirement_contract|auxiliary_payload|product_image_fov)|native_payload_bounds|gvcp_single_owner)$'
+```
+
+The separate nine-test TSan campaign uses the prior
+[TIME-001A selection](GIGE-MEL-TIME-001A-validation.md#local-qualification) plus
+`aravis_product_image_fov` and `pleora_product_image_fov`. The Pleora-only build
+has Aravis disabled and runs the four Pleora multi-stream tests listed above.
+
+## Remaining qualification and review gates
+
+No physical optical calibration, detector model, LOS, distortion correction,
+physical camera operation or production time mapping was qualified. Native
+positive MEL callbacks use the test clock; production timestamps remain invalid.
+The configured pitch is an approximation. Production Pleora fixed-plan
+admission is still disabled. PROFILE-001 remains
+`BLOCKED_SENSOR_INTERFACE_EVIDENCE`.
+
+[PR #77](https://github.com/zackboll/ams-gra-gige-mel-provider/pull/77) is
+non-draft against `main`. Independent technical review is requested in the PR;
+no independent repository collaborator or team is available for assignment.
+Fresh independent review and hosted CI remain mandatory merge gates.
+
+**Local disposition: `READY_FOR_INDEPENDENT_REVIEW — VIRTUAL_OPTICS_SCOPE`.**
+This is not a clean bill for the expanded combined TSan selection; the
+base-reproduced SDK-boundary diagnostic remains visible for independent review.
