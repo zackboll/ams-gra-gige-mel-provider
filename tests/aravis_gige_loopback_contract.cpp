@@ -1197,9 +1197,9 @@ void time_probe_gige() {
         // Raw unsigned SDK values, unconverted, equal to the routine's report.
         CHECK(f.at("sdk_buffer_timestamp_ns").is_number_unsigned() && f.at("sdk_system_timestamp_ns").is_number_unsigned());
         const auto fid = f.at("native_frame_id").get<std::uint64_t>();
-        CHECK(fid == r.frames[i - 1].native.native_frame_id);
-        CHECK(f.at("sdk_buffer_timestamp_ns").get<std::uint64_t>() == r.frames[i - 1].native.sdk_buffer_timestamp_ns);
-        CHECK(f.at("sdk_system_timestamp_ns").get<std::uint64_t>() == r.frames[i - 1].native.sdk_system_timestamp_ns);
+        CHECK(fid == r.frames[i - 1].native.payload.native_frame_id);
+        CHECK(f.at("sdk_buffer_timestamp_ns").get<std::uint64_t>() == r.frames[i - 1].native.payload.sdk_buffer_timestamp_ns);
+        CHECK(f.at("sdk_system_timestamp_ns").get<std::uint64_t>() == r.frames[i - 1].native.payload.sdk_system_timestamp_ns);
         CHECK(!r.frames[i - 1].descriptor_timestamp_valid);
         if (i == 1) generation = f.at("stream_generation").get<std::uint64_t>();
         CHECK(f.at("stream_generation") == generation && generation != 0);

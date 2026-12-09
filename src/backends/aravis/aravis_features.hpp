@@ -29,6 +29,7 @@ private:
     ArvDevice* const device_; // borrowed, never retained beyond the caller's scope
 };
 
-Result<std::optional<std::string>> read_optional_identity(ArvDevice* device, std::string_view name);
+Result<std::optional<std::string>> read_optional_identity(ArvDevice* device, std::string_view name,
+                                                         std::size_t max_bytes = std::string::npos);
 
 } // namespace gige_mel::backend::aravis::detail

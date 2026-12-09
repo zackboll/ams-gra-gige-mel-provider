@@ -32,13 +32,19 @@ public:
     struct Write { std::uint32_t address, value; bool applied; };
     enum class Fault { none, ignore_select_one, ignore_restore_zero, ignore_port_one, ignore_clear_one };
     enum class Traffic { normal, paused, wrong_format, short_payload, incomplete, duplicate_purpose, wrong_purpose };
+    struct Timing {
+        std::array<std::uint16_t, 2> initial_block{101, 1001};
+        std::uint64_t (*leader_ticks)(unsigned channel, std::uint16_t block){};
+    };
     explicit Camera(std::array<Image, 2> images = {Image{}, Image{9, 5, mono16, 90, 0}}, bool multipart = false);
+    Camera(std::array<Image, 2> images, bool multipart, Timing timing);
     ~Camera();
     Camera(const Camera&) = delete;
     Camera& operator=(const Camera&) = delete;
     std::vector<Write> writes() const;
     void fault(Fault f) { fault_.store(f); }
     void traffic(unsigned ch, Traffic t) { traffic_.at(ch).store(t); }
+    void deny_frequency_read() { deny_frequency_.store(true); }
     std::uint32_t reg(std::uint32_t address) const;
     void set(std::uint32_t address, std::uint32_t value);
     std::uint64_t emitted(unsigned ch) const { return emitted_.at(ch).load(); }
@@ -57,10 +63,12 @@ private:
     bool write(std::uint32_t address, std::uint32_t value);
     const std::array<Image, 2> images_;
     const bool multipart_;
+    const Timing timing_;
     mutable std::mutex mutex_;
     std::vector<std::byte> memory_;
     std::vector<Write> writes_;
     std::atomic<Fault> fault_{Fault::none};
+    std::atomic<bool> deny_frequency_{false};
     std::array<std::atomic<Traffic>, 2> traffic_{};
     std::array<std::atomic<std::uint64_t>, 2> emitted_{};
     std::jthread thread_;

@@ -1,4 +1,5 @@
 #include "aravis_private.hpp"
+#include "aravis_selected_time_probe.hpp"
 #include "aravis_virtual_clock.hpp"
 #include "profiles/mono_free_running.hpp"
 #include "support/aravis_multistream_wire.hpp"
@@ -9,8 +10,14 @@
 #include <irmel/library/image/ImageChannel.h>
 #include <irmel/library/irmel-types/FrameHeader.h>
 #include <irmel/library/irmel-types/ImageListener.h>
+#include <nlohmann/json.hpp>
+
+#include <sys/resource.h>
 
 #include <algorithm>
+#include <csignal>
+#include <filesystem>
+#include <fstream>
 #include <future>
 #include <iostream>
 #include <latch>
@@ -454,9 +461,9 @@ void mel_delivery(bool virtual_time) {
 }
 
 constexpr std::string_view auxiliary_device_id = "ProjectFixture-AuxGvsp-MSTREAM003";
-auto auxiliary_backend(ar::TestHooks hooks = {}) {
+auto auxiliary_backend(ar::TestHooks hooks = {}, std::string_view id = "controlled_two_gvsp_v1") {
     return ar::make_backend_for_interface({"GigEVision", []() -> ArvInterface* { return arv_gv_interface_get_instance(); }},
-        std::move(hooks), std::make_shared<native_image_test_profile::Profile>(native_image_test_profile::auxiliary_plan(), "AuxGvsp"));
+        std::move(hooks), std::make_shared<native_image_test_profile::Profile>(native_image_test_profile::auxiliary_plan(), "AuxGvsp", id));
 }
 
 void auxiliary_bytes(std::span<const std::byte> bytes, bool aux, std::uint32_t id, std::size_t stride) {
@@ -485,8 +492,15 @@ void auxiliary_ownership() {
     auto streams = take(dev->start_acquisition(both, 19));
     auto& a = *streams[0]; auto& z = *streams[1];
     for (unsigned i = 0; i < 6; ++i) {
-        auto primary = take(a.receive(1s));
-        auto aux = take(a.receive(0ms));
+        auto primary_seen = take(ar::receive_with_native_timestamps(a, 1s));
+        auto aux_seen = take(ar::receive_with_native_timestamps(a, 0ms));
+        auto& primary = primary_seen.frame;
+        auto& aux = aux_seen.frame;
+        const auto& parent = primary_seen.native.payload;
+        CHECK(parent == aux_seen.native.payload && parent.occurrence == i + 1 && parent.native_channel == 0);
+        CHECK(parent.sdk_buffer_timestamp_ns == parent.native_frame_id * 10000 && parent.sdk_system_timestamp_ns);
+        CHECK(primary_seen.native.native_component.value == wire::primary_purpose && aux_seen.native.native_component.value == wire::auxiliary_purpose);
+        CHECK(primary_seen.native.source_row_stride == 56 && aux_seen.native.source_row_stride == 14);
         const auto& d = primary.descriptor(); const auto& e = aux.descriptor();
         CHECK(d.product.value == 100 && e.product.value == 300 && d.source == e.source && d.source == both[0]);
         CHECK(d.stream_generation == e.stream_generation && d.native_frame_id == e.native_frame_id);
@@ -500,9 +514,15 @@ void auxiliary_ownership() {
         auxiliary_bytes(survivor.bytes(), i % 2 == 0, static_cast<std::uint32_t>(survivor.descriptor().native_frame_id),
                         survivor.descriptor().row_stride_bytes);
     }
-    auto pending = take(a.receive(1s));
+    // A plain receive still stages the same observation for an observed sibling.
+    auto ordinary = take(a.receive(1s));
+    auto sibling = take(ar::receive_with_native_timestamps(a, 0ms));
+    CHECK(sibling.native.payload.native_frame_id == ordinary.descriptor().native_frame_id);
+    ordinary = b::FrameLease({}, {}, {});
+    sibling.frame = b::FrameLease({}, {}, {});
+    auto pending = take(ar::receive_with_native_timestamps(a, 1s)).frame;
     a.request_stop();
-    expect(a.receive(0ms), b::ErrorCode::stopped, "stopped");
+    expect(ar::receive_with_native_timestamps(a, 0ms), b::ErrorCode::stopped, "stopped");
     a.stop();
     CHECK(destroyed == 3 && allocated == 8);
     frame(take(z.receive(1s)), 1, wire::auxiliary_images[1], 19);
@@ -514,7 +534,7 @@ void auxiliary_ownership() {
     // Leave a sibling undispatched on this generation and race close with the
     // single receive owner. An already committed receive may win the race.
     { auto unused = take(restart[0]->receive(1s)); }
-    auto receiving = std::async(std::launch::async, [&] { return restart[0]->receive(1s); });
+    auto receiving = std::async(std::launch::async, [&] { return ar::receive_with_native_timestamps(*restart[0], 1s); });
     check(dev->close());
     { auto result = receiving.get(); if (!result) CHECK(result.error().code == b::ErrorCode::disconnected); }
     expect(restart[0]->receive(0ms), b::ErrorCode::disconnected, "closed");
@@ -531,6 +551,29 @@ void auxiliary_ownership() {
     idle(camera);
 }
 
+void observed_receiver_stop() {
+    wire::Camera camera(mixed);
+    camera.traffic(0, wire::Camera::Traffic::paused);
+    std::latch waiting(1);
+    std::atomic<bool> first_wait{true};
+    ar::TestHooks hooks;
+    hooks.before_native_wait = [&] {
+        if (first_wait.exchange(false)) waiting.count_down();
+    };
+    auto dev = take(backend(mixed, hooks)->open(device_id));
+    auto streams = take(dev->start_acquisition(both, 63));
+    auto receiving = std::async(std::launch::async, [&] { return ar::receive_with_native_timestamps(*streams[0], 2s); });
+    waiting.wait();
+    streams[0]->stop();
+    expect(receiving.get(), b::ErrorCode::stopped, "stopped");
+    CHECK((commands(camera) == std::vector<unsigned>{1}));
+    auto peer = take(ar::receive_with_native_timestamps(*streams[1], 1s));
+    CHECK(peer.native.payload.source == both[1] && peer.native.configuration_generation == 63);
+    check(dev->close());
+    CHECK((commands(camera) == std::vector<unsigned>{1, 0})); idle(camera);
+    frame(peer.frame, 1, mixed[1], 63);
+}
+
 void auxiliary_negatives() {
     wire::Camera camera(wire::auxiliary_images, true);
     auto dev = take(auxiliary_backend()->open(auxiliary_device_id));
@@ -543,6 +586,221 @@ void auxiliary_negatives() {
         CHECK(!streams[0]->statistics().delivered_frames);
     }
     check(dev->close());
+}
+
+using Json = nlohmann::json;
+
+struct TimingDirectory {
+    std::filesystem::path path;
+    TimingDirectory() {
+        auto pattern = (std::filesystem::temp_directory_path() / "gige-selected-timing-XXXXXX").string();
+        if (!mkdtemp(pattern.data())) throw std::runtime_error("mkdtemp failed");
+        path = std::move(pattern);
+    }
+    ~TimingDirectory() { std::error_code ignored; std::filesystem::remove_all(path, ignored); }
+};
+
+std::vector<Json> timing_records(const std::string& path) {
+    std::ifstream input(path, std::ios::binary);
+    CHECK(input);
+    std::vector<Json> records;
+    for (std::string line; std::getline(input, line);) {
+        CHECK(line.size() < ar::time_probe_max_line_bytes);
+        records.push_back(Json::parse(line));
+        if (records.back().contains("timestamp_qualified")) CHECK(records.back().at("timestamp_qualified") == false);
+    }
+    return records;
+}
+
+void selected_timing_success(const std::string& path) {
+    // Channel 1 wraps its independently paced 16-bit ID. Channel 0 repeats
+    // and then decreases its SDK timestamp, starting above INT64_MAX.
+    constexpr auto high = UINT64_MAX - 9;
+    wire::Camera camera(wire::auxiliary_images, true, {{101, 65535}, +[](unsigned ch, std::uint16_t id) -> std::uint64_t {
+        return ch ? std::uint64_t{id} * 73 : id < 103 ? high : 0;
+    }});
+    unsigned allocated{}, opens{};
+    std::atomic<unsigned> retired{};
+    ar::TestHooks hooks;
+    hooks.after_native_open = [&](ArvDevice*) { ++opens; };
+    hooks.after_buffer_allocated = [&](ArvBuffer* buffer) {
+        ++allocated;
+        g_object_weak_ref(G_OBJECT(buffer), [](gpointer data, GObject*) { ++*static_cast<std::atomic<unsigned>*>(data); }, &retired);
+    };
+    auto plan = native_image_test_profile::auxiliary_plan();
+    plan.join_while_acquiring = false;
+    auto source = ar::make_backend_for_interface({"GigEVision", []() -> ArvInterface* { return arv_gv_interface_get_instance(); }},
+        std::move(hooks), std::make_shared<native_image_test_profile::Profile>(plan, "AuxGvsp"));
+    const std::array reversed{both[1], both[0]};
+    const auto result = ar::observe_selected_timing(*source, {auxiliary_device_id, reversed, 3, 2s, 47, "fixture-source"}, path);
+    if (!result.ok()) throw std::runtime_error(result.error ? result.error->message : result.cleanup_error->message);
+    CHECK(opens == 1 && allocated == 8 && retired == allocated);
+    CHECK((commands(camera) == std::vector<unsigned>{1, 0})); idle(camera);
+    CHECK(std::filesystem::file_size(path) == result.output_bytes);
+    const auto records = timing_records(path);
+    CHECK(records.size() == 1 + 3 + 6 + 9 + 1);
+    const auto& session = records.front();
+    CHECK(session.at("schema_version") == 1 && session.at("selected_transports") == Json({1, 0}));
+    CHECK(session.at("device_id") == auxiliary_device_id && session.at("profile_id") == "controlled_two_gvsp_v1");
+    CHECK(session.at("provider_source_revision") == "fixture-source");
+    CHECK(session.at("identity").contains("GenICamXmlSha256") && session.at("diagnostic_tick_frequency_hz") == 1000000000);
+    std::array<std::uint64_t, 2> generation{};
+    std::array<std::vector<Json>, 2> parents;
+    for (const auto& r : records) {
+        if (r.at("record") == "payload") {
+            const auto id = r.at("transport_id").get<unsigned>();
+            CHECK(id < parents.size() && r.at("native_channel") == id);
+            CHECK(r.at("actual_stream_timestamp_path") == "unverified" && r.at("sdk_system_timestamp_ns").is_number_unsigned());
+            CHECK(r.at("product_ids") == (id == 0 ? Json({100, 300}) : Json({200})));
+            generation[id] = r.at("receiver_generation").get<std::uint64_t>();
+            parents[id].push_back(r);
+        } else if (r.at("record") == "component") {
+            const auto id = r.at("transport_id").get<unsigned>();
+            CHECK(id < parents.size() && !parents[id].empty());
+            CHECK(r.at("receiver_generation") == generation[id] && r.at("payload_occurrence") == parents[id].back().at("payload_occurrence"));
+            CHECK(r.at("configuration_generation") == 47 && r.at("descriptor_timestamp_valid") == false);
+            const auto product = r.at("product_id").get<unsigned>();
+            CHECK(r.at("native_component_id") == (product == 100 ? wire::primary_purpose : product == 300 ? wire::auxiliary_purpose : 0));
+            CHECK(r.at("configuration").at("width") == (product == 300 ? 5 : 13));
+            CHECK(r.at("configuration").at("exposure_ns") == 1000000 && r.at("configuration").at("frame_rate_hz") == 50);
+            CHECK(r.at("source_row_stride") == (product == 300 ? 14 : product == 100 ? 56 : 52));
+        }
+    }
+    CHECK(generation[0] && generation[1] && generation[0] != generation[1]);
+    CHECK(parents[0].size() == 3 && parents[1].size() == 3);
+    CHECK(parents[0][0].at("sdk_buffer_timestamp_ns").get<std::uint64_t>() == high);
+    CHECK(parents[0][1].at("sdk_buffer_timestamp_ns").get<std::uint64_t>() == high);
+    CHECK(parents[0][2].at("sdk_buffer_timestamp_ns") == 0);
+    CHECK(parents[1][0].at("native_block_id") == 65535 && parents[1][1].at("native_block_id") == 1);
+    CHECK(parents[1][1].at("sdk_buffer_timestamp_ns") == 73);
+    const auto& summary = records.back();
+    CHECK(summary.at("cleanup_outcome") == "succeeded" && summary.at("deadline_outcome") == "completed");
+    CHECK(summary.at("transports")[1].at("payloads") == 3 && summary.at("transports")[1].at("delivered_frames") == 6);
+    CHECK(summary.at("missing_logical_images") == 0);
+}
+
+void selected_timing_fallback(const std::string& path, bool read_failed) {
+    wire::Camera camera(mixed);
+    if (read_failed) camera.deny_frequency_read();
+    else camera.set(0x940, 0);
+    const auto result = ar::observe_selected_timing(*backend(), {device_id, both, 1, 2s}, path);
+    if (!result.ok()) throw std::runtime_error(result.error ? result.error->message : result.cleanup_error->message);
+    const auto records = timing_records(path);
+    CHECK(records.front().at("diagnostic_tick_frequency_hz") == (read_failed ? Json(nullptr) : Json(0)));
+    CHECK(records.front().at("diagnostic_tick_frequency_status") == (read_failed ? "read_failed" : "observed"));
+    for (const auto& r : records) if (r.at("record") == "payload") {
+        // Independent fixture evidence forces the SDK fallback. The report
+        // itself cannot establish which path the stream took.
+        CHECK(r.at("actual_stream_timestamp_path") == "unverified");
+        CHECK(r.at("sdk_buffer_timestamp_ns") == r.at("sdk_system_timestamp_ns"));
+    }
+    CHECK((commands(camera) == std::vector<unsigned>{1, 0})); idle(camera);
+}
+
+void selected_timing_failures(const std::string& path) {
+    wire::Camera camera(wire::auxiliary_images, true);
+    unsigned opens{}, allocated{}, mode{};
+    std::atomic<unsigned> retired{};
+    ar::TestHooks hooks;
+    hooks.after_native_open = [&](ArvDevice*) { ++opens; };
+    hooks.after_buffer_allocated = [&](ArvBuffer* buffer) {
+        ++allocated;
+        g_object_weak_ref(G_OBJECT(buffer), [](gpointer data, GObject*) { ++*static_cast<std::atomic<unsigned>*>(data); }, &retired);
+    };
+    hooks.before_pool_allocation = [&](unsigned ch, std::size_t index) { return !(mode == 1 && ch == 1 && index == 0); };
+    hooks.command_result = [&](std::string_view command, ArvDevice*) -> std::optional<b::Error> {
+        if ((mode == 2 && command == "AcquisitionStop") || mode == 3)
+            return b::Error{b::ErrorCode::timeout, "fixture uncertain " + std::string(command)};
+        return {};
+    };
+    auto source = auxiliary_backend(hooks);
+    const ar::SelectedTimeProbeRequest req{auxiliary_device_id, both, 2, 250ms};
+    const std::array duplicate{both[0], both[0]};
+    const auto invalid = ar::observe_selected_timing(*source, {auxiliary_device_id, duplicate, 2, 250ms}, path);
+    CHECK(!invalid.ok() && invalid.error->code == b::ErrorCode::invalid_argument && opens == 0);
+    CHECK(!std::filesystem::exists(path));
+    { std::ofstream out(path); out << "keep this file"; }
+    const auto occupied = ar::observe_selected_timing(*source, req, path);
+    CHECK(!occupied.ok() && occupied.error->message.find("exclusively") != std::string::npos && opens == 0);
+    { std::ifstream in(path); std::string text; std::getline(in, text); CHECK(text == "keep this file"); }
+    std::filesystem::remove(path);
+
+    const auto verify_failure = [&](const ar::SelectedTimeProbeOutcome& result) {
+        CHECK(!result.ok() && (result.error || result.cleanup_error));
+        CHECK(!std::filesystem::exists(path) && retired == allocated); idle(camera);
+    };
+    mode = 1;
+    auto failed = ar::observe_selected_timing(*source, req, path);
+    verify_failure(failed);
+    CHECK(failed.error->code == b::ErrorCode::resource_exhausted && !failed.cleanup_error && commands(camera).empty());
+    CHECK(allocated == 4);
+    mode = 0;
+    for (auto traffic : {wire::Camera::Traffic::paused, wire::Camera::Traffic::incomplete, wire::Camera::Traffic::wrong_purpose}) {
+        // The first (stalled) receiver must not prevent the peer from being observed.
+        camera.traffic(0, traffic);
+        const auto before = std::chrono::steady_clock::now();
+        failed = ar::observe_selected_timing(*source, req, path);
+        CHECK(std::chrono::steady_clock::now() - before < 2s);
+        verify_failure(failed);
+        CHECK(failed.error->code == b::ErrorCode::timeout && !failed.cleanup_error);
+        CHECK(failed.error->message.find("product 300 images=2") != std::string::npos);
+        CHECK(failed.error->message.find("transport 1") == std::string::npos && failed.error->message.find("product 200") == std::string::npos);
+    }
+    camera.traffic(0, wire::Camera::Traffic::normal);
+
+    // Exceptions at three ownership phases, including allocation failure while
+    // rendering. The exclusive output must disappear even after a line write.
+    for (std::string_view stage : {"opened", "started", "render", "written"}) {
+        failed = ar::observe_selected_timing_with_faults_for_testing(*source, req, path,
+            {[stage](auto checkpoint) { if (checkpoint == stage) throw std::bad_alloc{}; }});
+        verify_failure(failed);
+        CHECK(failed.error && !failed.cleanup_error);
+    }
+    failed = ar::observe_selected_timing(*auxiliary_backend(hooks, "invalid-\xc0\x80"), req, path);
+    verify_failure(failed);
+    CHECK(failed.error && failed.error->message.find("session.profile_id") != std::string::npos && !failed.cleanup_error);
+    // Real stdio failure on flush/close; no test seam substitutes the write.
+    struct FileLimit {
+        rlimit old{};
+        using Signal = void (*)(int);
+        Signal handler;
+        FileLimit() : handler(std::signal(SIGXFSZ, SIG_IGN)) {
+            CHECK(handler != SIG_ERR && getrlimit(RLIMIT_FSIZE, &old) == 0);
+            const rlimit limit{256, old.rlim_max};
+            CHECK(setrlimit(RLIMIT_FSIZE, &limit) == 0);
+        }
+        ~FileLimit() { (void)setrlimit(RLIMIT_FSIZE, &old); std::signal(SIGXFSZ, handler); }
+    };
+    {
+        FileLimit limit;
+        failed = ar::observe_selected_timing(*source, req, path);
+    }
+    verify_failure(failed);
+    CHECK(failed.error && failed.error->message.find("Writing selected timing report failed") != std::string::npos);
+
+    auto count = commands(camera).size();
+    mode = 2;
+    failed = ar::observe_selected_timing(*source, req, path);
+    verify_failure(failed);
+    CHECK(!failed.error && failed.cleanup_error && failed.cleanup_error->message.find("AcquisitionStop") != std::string::npos);
+    CHECK(commands(camera).size() == count + 2);
+    count += 2;
+    mode = 3;
+    failed = ar::observe_selected_timing(*source, req, path);
+    verify_failure(failed);
+    CHECK(failed.error && failed.cleanup_error);
+    CHECK(failed.error->message.find("compensating AcquisitionStop failed") != std::string::npos);
+    CHECK(failed.cleanup_error->message.find("no diagnostic retry") != std::string::npos);
+    CHECK(commands(camera).size() == count + 2); // one start plus the coordinator's one compensation
+}
+
+void selected_timing() {
+    TimingDirectory output;
+    selected_timing_success((output.path / "selected.jsonl").string());
+    selected_timing_fallback((output.path / "zero.jsonl").string(), false);
+    selected_timing_fallback((output.path / "missing.jsonl").string(), true);
+    selected_timing_failures((output.path / "failed.jsonl").string());
+    observed_receiver_stop();
 }
 
 struct AuxiliaryListener final : ir::ImageListener {
@@ -685,6 +943,7 @@ int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "concurrency") concurrency(true);
         else if (argc == 2 && std::string_view(argv[1]) == "mel") mel_delivery(true);
+        else if (argc == 2 && std::string_view(argv[1]) == "timing") selected_timing();
         else if (argc == 2 && std::string_view(argv[1]) == "auxiliary") {
             auxiliary_ownership(); auxiliary_negatives(); auxiliary_mel();
         } else if (argc == 2 && std::string_view(argv[1]) == "auxiliary-measure") auxiliary_paced_measurement();

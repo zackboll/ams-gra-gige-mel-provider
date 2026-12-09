@@ -1,4 +1,4 @@
-// Bounded, read-only native timestamp investigation (GIGE-MEL-010). Shared by
+// Bounded native timestamp investigation (GIGE-MEL-010 and TIME-001A). Shared by
 // the diagnostic `time-probe` command (production GigE backend) and the tests
 // (private Fake backend): the SAME routine. It OBSERVES SDK timestamp facts
 // and never qualifies them: every record states timestamp_qualified=false,
@@ -13,7 +13,7 @@
 //  - strings are exact well-formed UTF-8; malformed input is an error;
 //  - the exclusive output and the native device/stream are RAII-owned, so
 //    exceptions also clean up.
-#include "aravis_backend.hpp"
+#include "aravis_selected_time_probe.hpp"
 
 #include <cerrno>
 #include <cstdio>
@@ -60,6 +60,7 @@ using Members = std::vector<std::pair<std::string_view, std::string_view>>;
 class Line {
 public:
     explicit Line(std::string_view record) : record_(record) { str("record", record); }
+    Line() = default; // nested object with fixed member keys
     Line& raw(std::string_view key, std::string_view encoded) {
         if (error_) return *this;
         auto name = time_probe_json_string(key);
@@ -74,6 +75,9 @@ public:
         return raw(key, encoded.value());
     }
     Line& u64(std::string_view key, std::uint64_t value) { return raw(key, std::to_string(value)); }
+    Line& optional_u64(std::string_view key, std::optional<std::uint64_t> value) {
+        return value ? u64(key, *value) : null(key);
+    }
     Line& boolean(std::string_view key, bool value) { return raw(key, value ? "true" : "false"); }
     Line& null(std::string_view key) { return raw(key, "null"); }
     // Object of string members; member values are named "key.member".
@@ -93,6 +97,8 @@ public:
         if (error_) return *error_;
         return text_ + "}\n";
     }
+    // Only for nested objects whose members were all encoded without str().
+    std::string numeric_object() const { return text_ + "}"; }
 
 private:
     Line& note(std::string_view key, const Error& error) {
@@ -110,6 +116,13 @@ std::string configuration_object(const CameraConfiguration& c) {
            ",\"offset_x\":" + std::to_string(c.offset_x) + ",\"offset_y\":" + std::to_string(c.offset_y) +
            ",\"frame_rate_hz\":" + std::to_string(c.frame_rate_hz) +
            ",\"exposure_ns\":" + std::to_string(c.exposure.count()) + "}";
+}
+
+std::string representation_object(const PixelRepresentation& p) {
+    return Line{}.u64("pfnc", profiles::native_pfnc(p)).u64("storage_bits", p.sample.storage_bits)
+        .optional_u64("significant_bits", p.sample.significant_bits).u64("components_per_pixel", p.components_per_pixel)
+        .u64("encoding", static_cast<unsigned>(p.sample.encoding)).u64("byte_order", static_cast<unsigned>(p.sample.byte_order))
+        .u64("alignment", static_cast<unsigned>(p.sample.alignment)).u64("layout", static_cast<unsigned>(p.layout)).numeric_object();
 }
 
 // ---- Timestamp provenance, from the pinned SDK source only (never inferred
@@ -402,6 +415,341 @@ TimeProbeOutcome probe(ICameraBackend& backend, std::string_view device_id, std:
     return outcome;
 }
 
+// Use the camera-wide close coordinator directly. Calling stop() on the last
+// wrapper first could cause close() to retry an uncertain AcquisitionStop.
+struct SelectedSession {
+    std::shared_ptr<ICameraDevice> device;
+    std::vector<std::unique_ptr<IFrameStream>> receivers;
+    ~SelectedSession() { std::optional<Error> ignored; finish(ignored); }
+    void finish(std::optional<Error>& cleanup_error) noexcept {
+        if (!device) return;
+        for (const auto& receiver : receivers) if (receiver) receiver->request_stop();
+        const auto owned = std::move(device);
+        try {
+            auto closed = detail::close_timing_session(*owned);
+            if (!closed) {
+                // Set a no-allocation failure sentinel before copying diagnostics.
+                cleanup_error.emplace(Error{closed.error().code, {}});
+                cleanup_error->message = closed.error().message;
+            }
+        } catch (...) {
+            if (!cleanup_error) cleanup_error.emplace(Error{ErrorCode::io_error, {}});
+            try { throw; }
+            catch (const std::exception& e) {
+                try { cleanup_error->message = std::string("selected device cleanup threw: ") + e.what(); } catch (...) {}
+            } catch (...) {}
+        }
+        receivers.clear();
+    }
+};
+
+constexpr auto selected_poll_slice = std::chrono::milliseconds{5};
+
+struct ProductObservations {
+    ImageProductDescriptor declaration;
+    std::size_t count{};
+};
+
+struct ReceiverObservations {
+    StreamId source;
+    std::vector<ProductObservations> products; // bounded by the selected topology
+    std::optional<NativePayloadTimestampObservation> current;
+    std::size_t payload_count{}, missing_buffer{}, missing_system{};
+    std::size_t siblings{};
+    std::size_t product_mask{};
+    StreamStatistics statistics;
+
+    bool complete(std::size_t requested) const noexcept {
+        return payload_count == requested && siblings == products.size();
+    }
+};
+
+Status collect(const SelectedTimeProbeRequest& request, SelectedSession& session,
+               std::vector<ReceiverObservations>& receivers, std::vector<NativeTimestampObservation>& observations) {
+    using Clock = std::chrono::steady_clock;
+    const auto end = Clock::now() + request.receive_deadline;
+    std::size_t remaining = receivers.size();
+    while (remaining && Clock::now() < end) {
+        for (std::size_t i = 0; i < receivers.size(); ++i) {
+            auto& receiver = receivers[i];
+            if (receiver.complete(request.payloads_per_transport)) continue;
+            const auto now = Clock::now();
+            if (now >= end) break;
+            const auto slice = std::min(selected_poll_slice, std::chrono::ceil<std::chrono::milliseconds>(end - now));
+            auto received = receive_with_native_timestamps(*session.receivers[i], slice);
+            if (!received) {
+                if (received.error().code == ErrorCode::timeout) continue;
+                return fail(received.error().code, "Transport " + std::to_string(receiver.source.value) +
+                    ": " + received.error().message);
+            }
+            if (Clock::now() >= end) break; // a late return is not counted
+            const auto& [lease, observation] = received.value();
+            const auto& payload = observation.payload;
+            const auto& d = lease.descriptor();
+            const auto product = std::ranges::find_if(receiver.products, [&](const auto& p) {
+                return p.declaration.id == observation.product;
+            });
+            if (payload.source != receiver.source || d.source != receiver.source ||
+                !payload.stream_generation || payload.stream_generation != d.stream_generation ||
+                payload.native_frame_id != d.native_frame_id || !payload.occurrence || d.timestamp.valid ||
+                observation.configuration_generation != request.configuration_generation ||
+                d.configuration_generation != observation.configuration_generation || d.product != observation.product ||
+                product == receiver.products.end() || observation.configuration != product->declaration.configuration ||
+                observation.representation != product->declaration.representation ||
+                (product->declaration.row_stride_bytes && observation.source_row_stride != *product->declaration.row_stride_bytes))
+                return fail(ErrorCode::io_error, "Timing observation did not match the selected source, generation or product");
+            if (!receiver.current || receiver.current->occurrence != payload.occurrence) {
+                if ((receiver.current && (receiver.siblings != receiver.products.size() ||
+                     payload.stream_generation != receiver.current->stream_generation ||
+                     payload.occurrence <= receiver.current->occurrence)) ||
+                    receiver.payload_count >= request.payloads_per_transport)
+                    return fail(ErrorCode::io_error, "Unexpected payload boundary or missing declared sibling observations");
+                receiver.current = payload;
+                ++receiver.payload_count;
+                receiver.missing_buffer += !payload.sdk_buffer_timestamp_ns;
+                receiver.missing_system += !payload.sdk_system_timestamp_ns;
+                receiver.siblings = receiver.product_mask = 0;
+            } else if (*receiver.current != payload) {
+                return fail(ErrorCode::io_error, "Sibling payload observations differ");
+            }
+            const auto bit = std::size_t{1} << (product - receiver.products.begin());
+            if (receiver.product_mask & bit || observations.size() == selected_probe_max_components)
+                return fail(ErrorCode::io_error, "Duplicate product observation or component limit reached");
+            receiver.product_mask |= bit;
+            ++receiver.siblings;
+            ++product->count;
+            observations.push_back(observation); // never retain lease or bytes in the report
+            if (receiver.complete(request.payloads_per_transport)) --remaining;
+        }
+    }
+    if (remaining) {
+        std::string message = "Overall receive deadline expired; missing observations:";
+        for (const auto& r : receivers) {
+            const auto missing = request.payloads_per_transport - r.payload_count;
+            if (missing) message += " transport " + std::to_string(r.source.value) + " payloads=" + std::to_string(missing) + ";";
+            for (const auto& p : r.products) if (p.count != request.payloads_per_transport)
+                message += " product " + std::to_string(p.declaration.id.value) + " images=" +
+                           std::to_string(request.payloads_per_transport - p.count) + ";";
+        }
+        return fail(ErrorCode::timeout, std::move(message));
+    }
+    for (std::size_t i = 0; i < receivers.size(); ++i) receivers[i].statistics = session.receivers[i]->statistics();
+    return {};
+}
+
+void append_json(std::string& array, std::string_view encoded) {
+    if (array.size() > 1) array += ',';
+    array += encoded;
+}
+
+Line& parent_key(Line& line, const NativePayloadTimestampObservation& p) {
+    return line.u64("transport_id", p.source.value).u64("receiver_generation", p.stream_generation)
+        .u64("payload_occurrence", p.occurrence);
+}
+
+Status write_selected(ExclusiveOutput& output, const SelectedTimeProbeRequest& request,
+                      const SelectedTimingContext& context, const std::vector<ReceiverObservations>& receivers,
+                      const std::vector<NativeTimestampObservation>& observations, std::size_t& bytes,
+                      const TimeProbeTestFaults* faults) {
+    const auto write = [&](const Line& line) -> Status {
+        auto text = line.done();
+        if (!text) return text.error();
+        const auto len = text.value().size();
+        if (len > time_probe_max_line_bytes || len > selected_probe_max_report_bytes - bytes)
+            return fail(ErrorCode::resource_exhausted, "Selected timing report exceeds a line or report byte limit");
+        output.write(text.value());
+        bytes += len;
+        return {};
+    };
+    const auto& timing = context.timing;
+    std::string selected = "[", unavailable = "[";
+    for (const auto& r : receivers) append_json(selected, std::to_string(r.source.value));
+    for (auto field : context.unavailable_identity_fields) {
+        auto encoded = time_probe_json_string(field);
+        if (!encoded) return encoded.error();
+        append_json(unavailable, encoded.value());
+    }
+    Line header("session");
+    header.str("schema", "gige-mel.aravis-selected-timing").u64("schema_version", 1)
+        .str("provider_version", GIGE_MEL_ARAVIS_PROVIDER_VERSION)
+        .str("backend", backend_id).str("device_id", request.device_id).str("profile_id", context.profile_id)
+        .str("compiled_sdk_version", compiled_version()).str("runtime_sdk_version", runtime_version())
+        .str("interface", interface_name(timing.native_interface)).str("native_device_type", timing.native_device_type)
+        .strings("identity", timing.identity).raw("unavailable_identity_fields", unavailable + "]")
+        .optional_u64("diagnostic_tick_frequency_hz", timing.tick_frequency_hz)
+        .str("diagnostic_tick_frequency_status", context.frequency_read_failed ? "read_failed" :
+             timing.tick_frequency_hz ? "observed" : "not_available")
+        .str("diagnostic_tick_frequency_read", diagnostic_tick_frequency_read(timing.native_interface))
+        .str("sdk_system_timestamp_source", system_timestamp_source(timing.native_interface))
+        .str("sdk_buffer_timestamp_source", buffer_timestamp_source(timing.native_interface))
+        .raw("selected_transports", selected + "]").u64("configuration_generation", request.configuration_generation)
+        .u64("requested_payloads_per_transport", request.payloads_per_transport)
+        .u64("receive_deadline_ms", static_cast<std::uint64_t>(request.receive_deadline.count()))
+        .u64("max_transports", maximum_image_transports).u64("max_payloads_per_transport", time_probe_max_frames)
+        .u64("max_components_per_payload", profiles::max_native_image_components).u64("max_components", selected_probe_max_components)
+        .u64("max_line_bytes", time_probe_max_line_bytes).u64("max_report_bytes", selected_probe_max_report_bytes)
+        .u64("max_identity_bytes", selected_probe_max_identity_bytes)
+        .boolean("timestamp_qualified", false).str("qualification_reason", timestamp_qualification_reason());
+    if (request.provider_source_revision.empty()) header.null("provider_source_revision");
+    else header.str("provider_source_revision", request.provider_source_revision);
+    if (auto status = write(header); !status) return status;
+    if (faults && faults->checkpoint) faults->checkpoint("written");
+    for (const auto& r : receivers) for (const auto& p : r.products) {
+        const auto& d = p.declaration;
+        Line line("product");
+        line.u64("transport_id", r.source.value).u64("product_id", d.id.value)
+            .raw("configuration", configuration_object(d.configuration)).raw("representation", representation_object(d.representation))
+            .optional_u64("declared_source_stride", d.row_stride_bytes).optional_u64("declared_source_span", d.span_bytes);
+        if (auto status = write(line); !status) return status;
+    }
+    // A receiver's observations may interleave with peers. Keep one last
+    // emitted occurrence per receiver, never associate via native block ID.
+    std::array<std::uint64_t, maximum_image_transports> emitted{};
+    for (const auto& o : observations) {
+        const auto& p = o.payload;
+        const auto receiver = std::ranges::find(receivers, p.source, &ReceiverObservations::source);
+        auto& last = emitted[static_cast<std::size_t>(receiver - receivers.begin())];
+        const auto path = p.path == TimestampPath::unverified ? unverified_path : "pinned_fake_fill_host_wall_clock";
+        if (last != p.occurrence) {
+            last = p.occurrence;
+            std::string products = "[";
+            for (const auto& declared : receiver->products) append_json(products, std::to_string(declared.declaration.id.value));
+            Line line("payload");
+            parent_key(line, p).u64("native_block_id", p.native_frame_id).optional_u64("native_channel", p.native_channel)
+                .str("payload_category", p.category == profiles::NativePayload::multipart ? "multipart" : "image")
+                .optional_u64("sdk_buffer_timestamp_ns", p.sdk_buffer_timestamp_ns)
+                .optional_u64("sdk_system_timestamp_ns", p.sdk_system_timestamp_ns)
+                .null("raw_device_ticks")
+                .str("actual_stream_timestamp_path", path).raw("product_ids", products + "]")
+                .boolean("timestamp_qualified", false);
+            if (auto status = write(line); !status) return status;
+        }
+        Line line("component");
+        parent_key(line, p).u64("product_id", o.product.value).u64("native_component_id", o.native_component.value)
+            .str("native_component_namespace", o.native_component.kind == profiles::ComponentIdentityKind::data_purpose ?
+                 "gvsp_data_purpose_id" : "plain_image_field")
+            .u64("configuration_generation", o.configuration_generation).raw("configuration", configuration_object(o.configuration))
+            .u64("source_row_stride", o.source_row_stride).raw("representation", representation_object(o.representation))
+            .str("timestamp_provenance", "parent SDK payload only; no component timing established")
+            .boolean("descriptor_timestamp_valid", false).boolean("timestamp_qualified", false);
+        if (auto status = write(line); !status) return status;
+    }
+    std::string transport_counts = "[", product_counts = "[";
+    for (const auto& r : receivers) {
+        append_json(transport_counts, Line{}.u64("transport_id", r.source.value).u64("payloads", r.payload_count)
+            .u64("missing_sdk_buffer_timestamp", r.missing_buffer).u64("missing_sdk_system_timestamp", r.missing_system)
+            .u64("delivered_frames", r.statistics.delivered_frames).u64("incomplete_frames", r.statistics.incomplete_frames)
+            .u64("timeout_count", r.statistics.timeout_count).u64("pool_starvation_events", r.statistics.pool_starvation_events).numeric_object());
+        for (const auto& p : r.products) append_json(product_counts,
+            Line{}.u64("product_id", p.declaration.id.value).u64("images", p.count).numeric_object());
+    }
+    return write(Line("summary").raw("transports", transport_counts + "]").raw("products", product_counts + "]")
+        .u64("missing_payloads", 0).u64("missing_logical_images", 0)
+        .str("deadline_outcome", "completed").str("cleanup_outcome", "succeeded").boolean("timestamp_qualified", false));
+}
+
+SelectedTimeProbeOutcome selected_probe(ICameraBackend& backend, const SelectedTimeProbeRequest& request,
+                                        const std::string& output_path, const TimeProbeTestFaults* faults) {
+    SelectedTimeProbeOutcome outcome;
+    try {
+        if (backend.id() != backend_id || request.device_id.empty() ||
+            request.device_id.size() > selected_probe_max_identity_bytes || request.device_id.find('\0') != std::string_view::npos ||
+            request.provider_source_revision.size() > selected_probe_max_identity_bytes ||
+            output_path.empty() || output_path.size() >= 4096 || output_path.find('\0') != std::string::npos ||
+            request.transports.size() > maximum_image_transports || !request.payloads_per_transport ||
+            request.payloads_per_transport > time_probe_max_frames || request.receive_deadline.count() <= 0 ||
+            request.receive_deadline > time_probe_max_deadline || !request.configuration_generation) {
+            outcome.error = fail(ErrorCode::invalid_argument, "Invalid selected timing arguments or limits");
+            return outcome;
+        }
+        if (auto valid = validate_stream_selection(request.transports); !valid) { outcome.error = valid.error(); return outcome; }
+        if (auto valid = time_probe_json_string(request.device_id); !valid) {
+            outcome.error = fail(ErrorCode::invalid_argument, "DEVICE_ID must be exact UTF-8: " + valid.error().message);
+            return outcome;
+        }
+        if (auto valid = time_probe_json_string(request.provider_source_revision); !valid) {
+            outcome.error = fail(ErrorCode::invalid_argument, "Source revision must be exact UTF-8: " + valid.error().message);
+            return outcome;
+        }
+        ExclusiveOutput output(output_path);
+        if (!output.owned()) {
+            outcome.error = fail(ErrorCode::io_error, "Cannot create timing output exclusively: " +
+                std::string(std::strerror(output.error_number())) + "; no device I/O performed");
+            return outcome;
+        }
+        SelectedSession session;
+        const auto checkpoint = [faults](std::string_view stage) {
+            if (faults && faults->checkpoint) faults->checkpoint(stage);
+        };
+        try {
+            SelectedTimingContext context;
+            std::vector<ReceiverObservations> receivers;
+            std::vector<NativeTimestampObservation> observations;
+            const auto acquire = [&]() -> Status {
+                auto opened = backend.open(request.device_id);
+                if (!opened) return opened.error();
+                session.device = std::move(opened).value();
+                if (!session.device) return fail(ErrorCode::io_error, "Aravis returned no open device");
+                checkpoint("opened");
+                auto topology = session.device->stream_topology();
+                if (!topology) return topology.error();
+                const auto& t = topology.value();
+                if (t.streams.size() > maximum_image_transports ||
+                    t.products.size() > maximum_image_transports * profiles::max_native_image_components)
+                    return fail(ErrorCode::resource_exhausted, "Timing topology exceeds diagnostic limits");
+                if (auto valid = validate_stream_topology(t); !valid) return valid.error();
+                auto timing = detail::read_selected_timing_context(*session.device);
+                if (!timing) return timing.error();
+                context = std::move(timing).value();
+                receivers.reserve(request.transports.size());
+                std::size_t products = 0;
+                for (auto id : request.transports) {
+                    if (std::ranges::find(t.streams, id, &TransportStreamDescriptor::id) == t.streams.end())
+                        return fail(ErrorCode::invalid_argument, "Unknown selected timing transport " + std::to_string(id.value));
+                    auto& r = receivers.emplace_back();
+                    r.source = id;
+                    for (const auto& p : t.products) if (p.source == id) r.products.push_back({p});
+                    if (r.products.size() > profiles::max_native_image_components)
+                        return fail(ErrorCode::resource_exhausted, "Timing transport has too many image products");
+                    products += r.products.size();
+                }
+                const auto capacity = products * request.payloads_per_transport;
+                if (capacity > selected_probe_max_components)
+                    return fail(ErrorCode::resource_exhausted, "Too many requested component observations");
+                observations.reserve(capacity);
+                auto started = session.device->start_acquisition(request.transports, request.configuration_generation);
+                if (!started) return started.error();
+                session.receivers = std::move(started).value();
+                if (session.receivers.size() != receivers.size() ||
+                    std::ranges::any_of(session.receivers, [](const auto& r) { return !r; }))
+                    return fail(ErrorCode::io_error, "Selected start returned an invalid receiver set");
+                checkpoint("started");
+                return collect(request, session, receivers, observations);
+            };
+            if (auto acquired = acquire(); !acquired) outcome.error = acquired.error();
+            session.finish(outcome.cleanup_error);
+            if (outcome.error || outcome.cleanup_error) return outcome;
+            checkpoint("render");
+            std::size_t bytes = 0;
+            if (auto written = write_selected(output, request, context, receivers, observations, bytes, faults); !written)
+                outcome.error = written.error();
+            else if (!output.commit()) outcome.error = fail(ErrorCode::io_error, "Writing selected timing report failed");
+            else outcome.output_bytes = bytes;
+        } catch (...) {
+            session.finish(outcome.cleanup_error);
+            throw;
+        }
+    } catch (...) {
+        if (outcome.error) return outcome;
+        outcome.error.emplace(Error{ErrorCode::io_error, {}});
+        try { throw; }
+        catch (const std::exception& e) {
+            try { outcome.error->message = std::string("Selected timing observation failed: ") + e.what(); } catch (...) {}
+        } catch (...) {}
+    }
+    return outcome;
+}
+
 } // namespace
 
 Result<std::string> time_probe_json_string(std::string_view text) {
@@ -511,11 +859,15 @@ Result<std::vector<std::string>> render_time_probe_report(const TimeProbeReport&
         line.u64("index", index++);
         line.str("device_id", r.device_id).str("interface", iface);
         line.str("compiled_sdk_version", r.compiled_sdk_version).str("runtime_sdk_version", r.runtime_sdk_version);
-        line.u64("stream_generation", f.native.stream_generation).u64("native_frame_id", f.native.native_frame_id);
-        line.u64("width", f.native.width).u64("height", f.native.height);
-        line.u64("offset_x", f.native.offset_x).u64("offset_y", f.native.offset_y);
-        line.u64("sdk_buffer_timestamp_ns", f.native.sdk_buffer_timestamp_ns);
-        line.u64("sdk_system_timestamp_ns", f.native.sdk_system_timestamp_ns);
+        const auto& payload = f.native.payload;
+        const auto& c = f.native.configuration;
+        if (!payload.sdk_buffer_timestamp_ns || !payload.sdk_system_timestamp_ns)
+            return fail(ErrorCode::invalid_state, "Legacy time-probe requires both SDK timestamp observations");
+        line.u64("stream_generation", payload.stream_generation).u64("native_frame_id", payload.native_frame_id);
+        line.u64("width", c.width).u64("height", c.height);
+        line.u64("offset_x", c.offset_x).u64("offset_y", c.offset_y);
+        line.u64("sdk_buffer_timestamp_ns", *payload.sdk_buffer_timestamp_ns);
+        line.u64("sdk_system_timestamp_ns", *payload.sdk_system_timestamp_ns);
         line.str("actual_stream_timestamp_path", path);
         line.boolean("descriptor_timestamp_valid", f.descriptor_timestamp_valid);
         line.boolean("timestamp_qualified", false).str("qualification_reason", timestamp_qualification_reason());
@@ -559,6 +911,16 @@ TimeProbeOutcome time_probe_with_faults_for_testing(ICameraBackend& backend, std
                                                     std::chrono::milliseconds deadline,
                                                     const TimeProbeTestFaults& faults) {
     return probe(backend, device_id, frames, output_path, deadline, &faults);
+}
+
+SelectedTimeProbeOutcome observe_selected_timing(ICameraBackend& backend, const SelectedTimeProbeRequest& request,
+                                                 const std::string& output_path) {
+    return selected_probe(backend, request, output_path, nullptr);
+}
+
+SelectedTimeProbeOutcome observe_selected_timing_with_faults_for_testing(ICameraBackend& backend,
+    const SelectedTimeProbeRequest& request, const std::string& output_path, const TimeProbeTestFaults& faults) {
+    return selected_probe(backend, request, output_path, &faults);
 }
 
 } // namespace gige_mel::backend::aravis

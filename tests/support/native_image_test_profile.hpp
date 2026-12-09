@@ -64,7 +64,8 @@ private:
 
 class Profile final : public p::ICameraProfile {
 public:
-    explicit Profile(p::NativeImagePlan plan, std::string_view model = "TwoGvsp") : plan_(std::move(plan)), model_(model) {}
+    explicit Profile(p::NativeImagePlan plan, std::string_view model = "TwoGvsp",
+                     std::string_view id = "controlled_two_gvsp_v1") : plan_(std::move(plan)), model_(model), id_(id) {}
     Profile(const std::array<wire::Image, 2>& images, bool live_join, bool invalid = false) {
         plan_.select_while_acquiring = plan_.retire_while_acquiring = true;
         plan_.join_while_acquiring = live_join;
@@ -76,7 +77,7 @@ public:
                 g.format == wire::float32 ? b::float32 : b::mono16, c, {}, {}}}}, g.payload});
         }
     }
-    std::string_view id() const noexcept override { return "controlled_two_gvsp_v1"; }
+    std::string_view id() const noexcept override { return id_; }
     b::Result<std::shared_ptr<const p::ICameraProfileState>> open(b::device_features::IDeviceFeatures& f) const override {
         for (const auto& [feature, expected] : std::array<std::pair<std::string_view, std::string_view>, 2>{{
                  {"DeviceVendorName", "ProjectFixture"}, {"DeviceModelName", model_}}}) {
@@ -89,6 +90,7 @@ public:
 private:
     p::NativeImagePlan plan_;
     const std::string model_{"TwoGvsp"};
+    const std::string id_{"controlled_two_gvsp_v1"};
 };
 
 inline p::NativeImagePlan auxiliary_plan() {

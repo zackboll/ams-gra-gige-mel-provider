@@ -1,5 +1,14 @@
 # Experimental image-stream profile, version 0.1
 
+## Selected Aravis timing observations (GIGE-MEL-TIME-001A)
+
+An explicitly composed internal diagnostic records one batch of Aravis GVSP
+payloads and their logical component observations without copying pixels.
+The report is evidence only: the SDK's actual GVSP timestamp path is unverified,
+and neither payload association nor matching native IDs qualifies a clock or
+integration event. Singleton reporting and MEL timestamp rejection are unchanged.
+See [schema and limits](aravis-integration.md#selected-multi-stream-timing-observation-time-001a).
+
 ## Bounded auxiliary Image payloads (GIGE-MEL-PAYLOAD-001)
 
 One fixed native transport can deliver multiple admitted scalar images. The

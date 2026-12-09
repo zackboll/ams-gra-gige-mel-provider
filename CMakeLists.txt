@@ -313,6 +313,8 @@ if(BUILD_TESTING)
   add_test(NAME native_loader_c2_unsupported COMMAND loader_tests $<TARGET_FILE:gige_mel_provider> --c2-unsupported-only)
   add_test(NAME upstream_integrity COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/vendor_upstream.py --verify)
   add_test(NAME json_integrity COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/verify_json.py)
+  add_test(NAME aravis_timing_analysis COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/aravis_timing_analysis_test.py)
   # Fixture-based regressions for the package-isolation verifier (no SDK needed).
   add_test(NAME package_isolation_verifier
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/verify_package_isolation_tests.py)

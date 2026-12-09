@@ -247,7 +247,10 @@ struct Run {
     StreamId source{};
     ImageProductId product{};
     std::optional<profiles::NativeImageTransport> multipart; // immutable after staging
-    using Pending = std::array<std::optional<FrameLease>, profiles::max_native_image_components - 1>;
+    std::optional<std::uint32_t> native_channel;
+    TimestampPath timestamp_path{TimestampPath::unverified};
+    std::uint64_t payload_occurrence{}; // single receive owner, reset on each run
+    using Pending = std::array<std::optional<ObservedFrame>, profiles::max_native_image_components - 1>;
     Pending pending; // R; at most one pop, in declaration order
     struct Destination {
         std::uint32_t channel;
@@ -582,7 +585,7 @@ struct LeasedBuffer {
 // an out-of-range pointer without subtraction on unrelated C++ pointers;
 // construct the final views only from the SDK-owned base after validation.
 Result<profiles::ValidatedImages> decode_multipart(ArvBuffer* buffer, const Run& run,
-                                                  const std::byte*& base) {
+                                                  const std::byte*& base, NativePayloadTimestampObservation& timing) {
     profiles::NativePayloadFacts f;
     f.category = arv_buffer_get_payload_type(buffer) == ARV_BUFFER_PAYLOAD_TYPE_MULTIPART
         ? profiles::NativePayload::multipart : profiles::NativePayload::other;
@@ -640,7 +643,15 @@ Result<profiles::ValidatedImages> decode_multipart(ArvBuffer* buffer, const Run&
         part.offset = address - origin;
     }
     f.components = std::span(parts).first(n);
-    return validate();
+    auto admitted = validate();
+    if (admitted) timing = {run.source, run.stream_generation, f.frame_id, 0, run.native_channel,
+                            f.category, f.sdk_timestamp, f.sdk_system_timestamp, run.timestamp_path};
+    return admitted;
+}
+
+NativeTimestampObservation component_observation(const NativePayloadTimestampObservation& payload,
+                                                 const FrameDescriptor& d, profiles::NativeComponentIdentity id) noexcept {
+    return {payload, d.product, id, d.configuration_generation, d.configuration, d.representation, d.row_stride_bytes};
 }
 
 // GIGE-MEL-019. Device lock held; the native stream exists and no buffer is
@@ -650,6 +661,7 @@ Result<profiles::ValidatedImages> decode_multipart(ArvBuffer* buffer, const Run&
 // read makes the later observation `unknown`.
 void configure_receive_buffer(Run& run, ArvDevice* device, const TestHooks& hooks) {
     ArvStream* stream = run.stream.get();
+    if (ARV_IS_FAKE_STREAM(stream)) run.timestamp_path = TimestampPath::pinned_fake_fill_host_wall_clock;
     ReceiveBufferObservation& seen = run.receive_buffer;
     seen.stream_generation = run.stream_generation;
     if (!ARV_IS_GV_STREAM(stream) || !ARV_IS_GV_DEVICE(device)) {
@@ -1025,14 +1037,14 @@ Result<FrameLease> AravisStream::receive_observed(std::chrono::milliseconds time
     const auto deadline = timeout >= room ? Clock::time_point::max() : entry + timeout;
     const auto& hooks = core_->hooks;
     if (run->multipart) {
-        if (observed) return fail(ErrorCode::unsupported, "Singleton timestamp probe does not describe multipart payloads");
         std::lock_guard lock(run->mutex);
         if (!core_->lost() && !run->cancel.load() && !run->retired) {
             for (auto& pending : run->pending) if (pending) {
                 auto result = std::move(*pending);
                 pending.reset();
                 delivered_.fetch_add(1);
-                return result;
+                if (observed) *observed = result.native;
+                return std::move(result.frame);
             }
         }
     }
@@ -1113,7 +1125,8 @@ Result<FrameLease> AravisStream::receive_observed(std::chrono::milliseconds time
             GObjectPtr<ArvBuffer> buffer(popped); // transfer full from the pop
             if (run->multipart) {
                 const std::byte* base{};
-                auto validated = decode_multipart(popped, *run, base);
+                NativePayloadTimestampObservation timing;
+                auto validated = decode_multipart(popped, *run, base, timing);
                 if (validated) {
                     const auto& images = validated.value();
                     const auto lease_check = [&](const auto& image) {
@@ -1129,12 +1142,17 @@ Result<FrameLease> AravisStream::receive_observed(std::chrono::milliseconds time
                         auto owner = std::make_shared<const LeasedBuffer>(run, popped);
                         (void)buffer.release();
                         ++run->outstanding;
-                        const auto lease = [&](const auto& image) noexcept {
-                            return FrameLease{image.descriptor, {base + image.offset, image.length}, owner};
+                        timing.occurrence = ++run->payload_occurrence;
+                        const auto lease = [&](std::size_t i) noexcept {
+                            const auto& image = images.slices[i];
+                            return ObservedFrame{{image.descriptor, {base + image.offset, image.length}, owner},
+                                component_observation(timing, image.descriptor, run->multipart->components[i].identity)};
                         };
-                        for (std::size_t i = 1; i < images.count; ++i) run->pending[i - 1].emplace(lease(images.slices[i]));
+                        for (std::size_t i = 1; i < images.count; ++i) run->pending[i - 1].emplace(lease(i));
                         delivered_.fetch_add(1);
-                        return lease(images.slices.front());
+                        auto first = lease(0);
+                        if (observed) *observed = first.native;
+                        return std::move(first.frame);
                     }
                 } else {
                     if (arv_buffer_get_status(popped) != ARV_BUFFER_STATUS_SUCCESS) incomplete_.fetch_add(1);
@@ -1184,16 +1202,16 @@ Result<FrameLease> AravisStream::receive_observed(std::chrono::milliseconds time
                 if (observed) {
                     gint x = 0, y = 0, w = 0, h = 0;
                     arv_buffer_get_image_region(buffer.get(), &x, &y, &w, &h);
-                    native.stream_generation = run->stream_generation;
-                    native.native_frame_id = arv_buffer_get_frame_id(buffer.get());
+                    native = component_observation({run->source, run->stream_generation,
+                        arv_buffer_get_frame_id(buffer.get()), 0, run->native_channel, profiles::NativePayload::image,
+                        arv_buffer_get_timestamp(buffer.get()), arv_buffer_get_system_timestamp(buffer.get()),
+                        run->timestamp_path}, d, {});
                     // Accepted geometry equals the frozen unsigned ROI, so the
                     // SDK's gint values are nonnegative here.
-                    native.width = static_cast<std::uint32_t>(w);
-                    native.height = static_cast<std::uint32_t>(h);
-                    native.offset_x = static_cast<std::uint32_t>(x);
-                    native.offset_y = static_cast<std::uint32_t>(y);
-                    native.sdk_buffer_timestamp_ns = arv_buffer_get_timestamp(buffer.get());
-                    native.sdk_system_timestamp_ns = arv_buffer_get_system_timestamp(buffer.get());
+                    native.configuration.width = static_cast<std::uint32_t>(w);
+                    native.configuration.height = static_cast<std::uint32_t>(h);
+                    native.configuration.offset_x = static_cast<std::uint32_t>(x);
+                    native.configuration.offset_y = static_cast<std::uint32_t>(y);
                 }
                 {
                     std::lock_guard lock(run->mutex);
@@ -1212,8 +1230,12 @@ Result<FrameLease> AravisStream::receive_observed(std::chrono::milliseconds time
                     throw; // the guard requeues nothing; it frees the buffer
                 }
                 (void)buffer.release(); // owned by the lease from here on
+                ++run->payload_occurrence;
                 delivered_.fetch_add(1);
-                if (observed) *observed = native;
+                if (observed) {
+                    native.payload.occurrence = run->payload_occurrence;
+                    *observed = native;
+                }
                 return FrameLease{d, std::span<const std::byte>(data, decision.span_bytes), std::move(owner)};
             }
             if (decision.verdict == profile::FrameVerdict::incomplete) incomplete_.fetch_add(1);
@@ -1348,6 +1370,7 @@ Result<std::vector<std::unique_ptr<IFrameStream>>> start_native_images_locked(
         run->representation = image.representation;
         run->source = image.source;
         run->product = image.id;
+        run->native_channel = entry->channel;
         if (entry->category == profiles::NativePayload::multipart) run->multipart = *entry;
         staged.push_back(std::move(run));
         receivers.push_back(std::make_unique<AravisStream>(owner, true));
