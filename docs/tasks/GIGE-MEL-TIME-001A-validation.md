@@ -24,6 +24,10 @@ substituting host wall time. The diagnostic cannot see the branch and reports
 `unverified` even in these cases. The independently scripted fixture ticks
 are not raw-tick access through the SDK. Offline tests include repeated block
 IDs, absent values and receiver-generation changes without bridging clocks.
+That generation-transition test exercised the original analyzer, not a
+history a single selected observer can emit. See
+[TIME-001A-R1](GIGE-MEL-TIME-001A-R1-validation.md) for the production-schema
+compatibility check and the corrected completeness regression.
 
 Lifetime/failure coverage includes staging failure of the second receiver;
 one stalled, incomplete or malformed transport with independent healthy-peer

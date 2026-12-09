@@ -1656,10 +1656,22 @@ artifact has a final summary; this is not a crash-durable atomic publication.
 For an offline evidence-gap review, run `python3 scripts/aravis_timing_analysis.py`
 with one or more completed JSONL reports in recorded order. It describes exact
 integer intervals, missing fields, repetitions, discontinuities and parent
-associations. It does not compare epochs across reports or receivers, unwrap
-counters, or convert reception time to exposure time. See the
-[design audit](tasks/GIGE-MEL-TIME-001A-design.md) and
-[validation](tasks/GIGE-MEL-TIME-001A-validation.md).
+associations only after validating every input. The reader requires the exact
+selected v1 schema, reconciles the declared topology, requested payload count,
+component siblings and final counts (including null timestamps), and rejects a
+report that omits a whole payload even if its remaining associations are valid.
+Each transport has one receiver generation per completed report; no intervals
+bridge receivers or reports. It does not unwrap counters or convert reception
+time to exposure time. The legacy singleton probe v2 and its separate collector
+are unchanged. See the [original design](tasks/GIGE-MEL-TIME-001A-design.md),
+[validation design](tasks/GIGE-MEL-TIME-001A-R1-design.md) and
+[producer compatibility and regression evidence](tasks/GIGE-MEL-TIME-001A-R1-validation.md).
+
+Structural completeness and internal consistency do not authenticate the
+report's origin or detect consistently rewritten evidence. Formal engineering
+evidence may require separately retained source identities, file digests and
+authorized evidence storage. Successful validation still states
+`timestamp_qualified=false` and satisfies none of the physical timing gates.
 
 ### Camera-timing qualification checklist
 

@@ -79,3 +79,8 @@ receiver-local identities can be compared offline without attaching a camera.
 Restrict comparison to each receiver generation, show restart boundaries
 without bridging their clocks, and associate siblings only by their explicit
 parent observation. Do not unwrap, align transports or infer exposure timing.
+
+[TIME-001A-R1](GIGE-MEL-TIME-001A-R1-design.md) closes an offline completeness
+gap found in independent review. The selected observer does not restart a
+receiver within a completed report; separate reports remain independent clock
+boundaries even if their generation tokens match.

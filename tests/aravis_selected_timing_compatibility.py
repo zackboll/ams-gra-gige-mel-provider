@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Run the existing loopback timing contract once and analyze its actual JSONL."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+ANALYZER = Path(__file__).resolve().parents[1] / "scripts" / "aravis_timing_analysis.py"
+
+
+def check(condition, description):
+    if not condition:
+        raise SystemExit(f"Selected observer/analyzer compatibility: {description}")
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="gige-timing-compat-") as directory:
+        subprocess.run([sys.argv[1], "timing", directory], check=True)
+        reports = [Path(directory) / f"{name}.jsonl" for name in ("selected", "zero", "missing")]
+        result = subprocess.run([sys.executable, "-B", str(ANALYZER), *reports], stdout=subprocess.PIPE, check=False)
+        check(result.returncode == 0, f"analyzer failed with status {result.returncode}")
+        analysis = json.loads(result.stdout)
+        native = [[json.loads(line) for line in path.read_bytes().splitlines()] for path in reports]
+    check(analysis["timestamp_qualified"] is False, "analysis must remain unqualified")
+    sessions = analysis["sessions"]
+    check(len(sessions) == 3 and all(s["timestamp_qualified"] is False for s in sessions), "three unqualified sessions")
+    selected, observed_zero, read_failed = sessions
+    events = selected["payloads"]
+    multipart = [p for p in events if p["payload_key"][0] == 0]
+    plain = [p for p in events if p["payload_key"][0] == 1]
+    check(len(events) == 6 and len(multipart) == len(plain) == 3, "expected three payloads per transport")
+    check(all(p["component_product_ids"] == [100, 300] for p in multipart) and
+          all(p["component_product_ids"] == [200] for p in plain), "expected nine associated components")
+    high = 2**64 - 10
+    check([p["sdk_buffer_timestamp_ns"] for p in multipart] == [high, high, 0], "exact unsigned observations")
+    check(multipart[2]["sdk_buffer_timestamp_ns_interval"]["delta_ns"] == -high, "exact signed interval")
+    check("discontinuity" in plain[1]["native_block_observation"], "native block wrap is only a discontinuity")
+    for session, records, status, frequency in zip(sessions, native, ("observed", "observed", "read_failed"), (10**9, 0, None)):
+        check((session["diagnostic_tick_frequency_status"], session["diagnostic_tick_frequency_hz"]) ==
+              (status, frequency), "diagnostic frequency result changed")
+        for counts in records[-1]["transports"]:
+            check(counts["missing_sdk_buffer_timestamp"] == counts["missing_sdk_system_timestamp"] == 0,
+                  "controlled native SDK supplies both values")
+        parents = [r for r in records if r["record"] == "payload"]
+        check(len(session["payloads"]) == len(parents), "observation count changed")
+        for event, parent in zip(session["payloads"], parents):
+            check(event["actual_stream_timestamp_path"] == "unverified", "GVSP path must remain unverified")
+            check(event["payload_key"] == [parent[k] for k in ("transport_id", "receiver_generation", "payload_occurrence")],
+                  "payload identity or observation order changed")
+            for field in ("sdk_buffer_timestamp_ns", "sdk_system_timestamp_ns"):
+                check(type(event[field]) is int and event[field] == parent[field], f"exact {field} changed")
+    check(len(observed_zero["payloads"]) == len(read_failed["payloads"]) == 2, "fallback payload counts")
+    print("Selected observer/analyzer: 3 reports validated; 6 multipart/plain payloads and 9 components in main case; "
+          f"exact unsigned timestamp {high} and signed interval {-high}; GVSP path unverified")
+
+
+if __name__ == "__main__":
+    main()
