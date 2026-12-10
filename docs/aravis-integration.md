@@ -1249,6 +1249,26 @@ reopen. An intentional project-only race still halts with this file linked.
 The full report analysis is in
 [validation](validation.md#gige-mel-011-loopback-gige-vision-transport-2026-11-02).
 
+**GIGE-MEL-QA-001 (GCancellable descriptor group resolved as an
+instrumentation boundary).** The combined `pleora_multistream_contract` links
+**no** Aravis suppression. In it, the 35-report "GCancellable descriptor" group
+above appeared unsuppressed: GLib `eventfd` on the heartbeat thread was reported
+against GLib `write` during the device close's final `g_object_unref`. Its root
+cause is established. GLib creates, signals and closes that eventfd while it
+holds the GCancellable's private `GMutex`. On Linux that is a futex with an
+inline atomic, which TSan cannot observe in uninstrumented GLib. The project
+never names or uses the descriptor. With TSan-instrumented GLib 2.84.4 and Aravis
+0.8.36 from verified release sources, the unchanged executable and two
+independent reproducers are clean, and deliberate project races and a
+project/SDK descriptor conflict are still reported. With stock GLib they are not
+clean, whatever Aravis instrumentation is used. No project defect was found, and
+no suppression was added or changed. The
+[QA-001 design](tasks/GIGE-MEL-QA-001-design.md) and
+[validation](tasks/GIGE-MEL-QA-001-validation.md) describe the opt-in
+instrumented-dependency lane and its remaining limits. A green stock-library
+run of a suppressed executable is still not SDK race coverage. An instrumented
+lane run is not a claim that Aravis or GLib is universally race-free.
+
 ## Native timestamp provenance (GIGE-MEL-010)
 
 GIGE-MEL-010 **observes** the SDK's timestamps and exercises positive MEL Image
