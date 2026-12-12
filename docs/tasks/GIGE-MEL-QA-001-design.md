@@ -216,6 +216,15 @@ only:
 - `tests/instrumented_tsan_lane_tests.py`, registered as the SDK-free
   `instrumented_tsan_lane_guard`, provides negative controls for the runner.
 
+**Superseded by [GIGE-MEL-QA-001-R1](GIGE-MEL-QA-001-R1-design.md).** The
+independent review found that the runner described above did not establish
+the executable's own instrumentation, did not reject embedded
+`__tsan_default_suppressions`/`__tsan_default_options`, and matched the
+completion marker as a substring. All three were reproduced with compiled ELF
+controls. The corrected runner admits the actual executable before execution
+and verifies the launched process's effective TSan configuration. It qualifies
+only named targets with exact line-level functional evidence.
+
 No native CTest registration, suppression translation unit, suppression file,
 preset, CI workflow or production source is changed. The stock-library native
 TSan result for `pleora_multistream_contract` remains a failure.

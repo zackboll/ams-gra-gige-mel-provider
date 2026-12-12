@@ -188,6 +188,20 @@ each optional exact path line (`--require-line`) and retains the complete child
 output (`--log`). Its fail-closed checks are covered by the SDK-free
 `instrumented_tsan_lane_guard` CTest (11 cases).
 
+**Correction (QA-001-R1).** The runner described in this section had three
+weaknesses. It did not establish that the executable itself was instrumented,
+so an uninstrumented executable linked with `-fsanitize=thread` passed. It did
+not reject executable-defined `__tsan_default_suppressions` or
+`__tsan_default_options`, so an executable with embedded suppressions passed as
+"unsuppressed". It also counted the completion marker as a substring. The
+independent review's three findings were reproduced and corrected; see the
+[R1 validation](GIGE-MEL-QA-001-R1-validation.md#baseline-reproduction). The
+QA-001 affected-test and reproducer runs below were made with executables that
+contained no embedded hooks, and the corrected runner requalified them; see the
+[R1 focused requalification](GIGE-MEL-QA-001-R1-validation.md#focused-requalification).
+At the time they were run, however, the old runner did not establish those
+properties.
+
 No scoped exception for stock libraries is proposed or activated. Stock-library
 native TSan of `pleora_multistream_contract` **still fails** and remains
 recorded as failing. `tsan_gige_loopback_sdk.cpp` was not linked into the

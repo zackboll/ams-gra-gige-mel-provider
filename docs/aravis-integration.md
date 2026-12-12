@@ -1265,7 +1265,11 @@ clean, whatever Aravis instrumentation is used. No project defect was found, and
 no suppression was added or changed. The
 [QA-001 design](tasks/GIGE-MEL-QA-001-design.md) and
 [validation](tasks/GIGE-MEL-QA-001-validation.md) describe the opt-in
-instrumented-dependency lane and its remaining limits. A green stock-library
+instrumented-dependency lane and its remaining limits. The lane runner's
+admission was corrected in [QA-001-R1](tasks/GIGE-MEL-QA-001-R1-design.md). It
+now verifies the executable's own instrumentation, rejects embedded sanitizer
+suppressions and options, and binds each named target to exact functional
+output. A green stock-library
 run of a suppressed executable is still not SDK race coverage. An instrumented
 lane run is not a claim that Aravis or GLib is universally race-free.
 

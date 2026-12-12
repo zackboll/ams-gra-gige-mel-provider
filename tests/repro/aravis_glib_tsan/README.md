@@ -32,9 +32,16 @@ TSAN_OPTIONS=halt_on_error=1 /tmp/qa001-repro-stock/aravis_gv_close open-close 5
 PKG_CONFIG_PATH=PREFIX/lib/pkgconfig \
   cmake -S "$repo/tests/repro/aravis_glib_tsan" -B /tmp/qa001-repro-tsan -G Ninja
 cmake --build /tmp/qa001-repro-tsan
-python3 "$repo/scripts/instrumented_tsan_lane.py" --prefix PREFIX \
-  --marker 'REPRO_COMPLETE aravis_gv_close open-close 5' -- /tmp/qa001-repro-tsan/aravis_gv_close open-close 5
+python3 "$repo/scripts/instrumented_tsan_lane.py" --target aravis-open-close \
+  --executable /tmp/qa001-repro-tsan/aravis_gv_close --prefix PREFIX \
+  --log /tmp/aravis-open-close.log --record /tmp/aravis-open-close.json
 ```
+
+The runner's named targets (QA-001-R1) fix the executable, mode, count and exact
+completion line: `aravis-open-close`, `aravis-open-io-close`,
+`glib-cancel-join`, `glib-cancel-before` and the `control-*` race probes. The
+caller cannot choose arguments or markers. See the
+[R1 design](../../../docs/tasks/GIGE-MEL-QA-001-R1-design.md).
 
 Building with `-DREPRO_SANITIZERS=` gives the uninstrumented functional
 control. Every mode completes and exits 0 there. The negative controls are
