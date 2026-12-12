@@ -215,6 +215,26 @@ registration, so the counts stay at 71 and 154.
   Its remaining uninstrumented code is the SDK and system libraries listed in
   the design.
 
+## Hosted CI follow-up
+
+Hosted CI on `ba9deb3` (Ubuntu 24.04, GCC 13.3.0) failed `sanitizers (asan)` in
+one guard case, `test_unexpected_sanitizer_diagnostic_is_rejected_after_execution`
+("LaneError not raised"). The compiled probe's `race` mode let the peer thread
+finish its increment before the main thread's. With no overlap in time, TSan
+did not observe the race on that runner. The runner had correctly reported a
+clean run.
+
+The probe was corrected to a deterministic race. The peer writes and stays
+alive. Relaxed atomics order the two writes in time without creating a
+happens-before edge. Local checks:
+
+- 30/30 detections each with GCC 14.2 and GCC 12;
+- the complete guard passed 6/6 consecutive times;
+- the rebuilt guard passed in every local regression build tree (`reg/guard-rerun.txt`).
+
+No runner logic changed. The qualification results above used the runner from
+`590eae1`, which this follow-up commit leaves unchanged.
+
 ## Disposition
 
 **READY_FOR_INDEPENDENT_REVIEW — NATIVE_TSAN_SCOPE.** Executable

@@ -35,15 +35,30 @@ CONTROLLED = ("controlled reversed batch, retirement and rejoin: select1 select0
 GOOD = f"{CONTROLLED}{PATH}\n{PATH}\n{MARKER}\n"
 
 PROBE = r"""
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
 long racy = 0;
+std::atomic<int> stage{0};
+// Deterministic race: the peer writes and stays alive; relaxed atomics order
+// the two writes in time but create no happens-before edge for TSan.
+void race() {
+    std::thread peer([] {
+        racy = 1;
+        stage.store(1, std::memory_order_relaxed);
+        while (stage.load(std::memory_order_relaxed) != 2) std::this_thread::yield();
+    });
+    while (stage.load(std::memory_order_relaxed) != 1) std::this_thread::yield();
+    racy = 2;
+    stage.store(2, std::memory_order_relaxed);
+    peer.join();
+}
 int main(int argc, char** argv) {
     const char* mode = argc == 2 ? argv[1] : "";
-    if (std::strcmp(mode, "race") == 0) { std::thread t([] { ++racy; }); ++racy; t.join(); }
+    if (std::strcmp(mode, "race") == 0) race();
     if (std::strcmp(mode, "sleep") == 0) std::this_thread::sleep_for(std::chrono::seconds(20));
     if (std::strcmp(mode, "abort") == 0) { std::printf("PROBE_PATH\n"); std::fflush(stdout); std::abort(); }
     if (std::strcmp(mode, "other") != 0) std::printf("PROBE_PATH\n");
