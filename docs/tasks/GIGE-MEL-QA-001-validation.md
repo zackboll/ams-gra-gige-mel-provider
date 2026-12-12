@@ -186,7 +186,7 @@ That runner does the following:
 It never accepts any report, so it is **not** an exception. It also requires
 each optional exact path line (`--require-line`) and retains the complete child
 output (`--log`). Its fail-closed checks are covered by the SDK-free
-`instrumented_tsan_lane_guard` CTest (11 cases).
+`instrumented_tsan_lane_guard` CTest (11 cases at QA-001; 40 after QA-001-R1).
 
 **Correction (QA-001-R1).** The runner described in this section had three
 weaknesses. It did not establish that the executable itself was instrumented,

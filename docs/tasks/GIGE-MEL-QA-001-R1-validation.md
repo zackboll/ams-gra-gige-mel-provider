@@ -165,3 +165,59 @@ Every control record shows:
 
 The controls were therefore rejected for the sanitizer report, not refused at
 admission.
+
+## Regression qualification
+
+The tested source is correction commit `590eae19ef27fcbacd085c75da6b5292cb7af31b`
+(tree `e495774d316b1afc6f861ecaaf439528493b6d25`), which the working tree
+matched for every lane. Lanes that share UDP 3956 ran serially, after the
+focused campaign. Sanitizer settings:
+
+- `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1`;
+- `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`;
+- `TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1`.
+
+The SDK-free lanes and the combined Debug lane enable
+`GIGE_MEL_TEST_CONTROL_AUTHORITY`. No test was added or removed; the guard's
+additional cases run within the existing `instrumented_tsan_lane_guard`
+registration, so the counts stay at 71 and 154.
+
+| Campaign | Result |
+| --- | --- |
+| SDK-free GCC Debug, GCC Release, Clang Debug, GCC ASan/UBSan, GCC TSan | **71/71 each**. The guard (40 cases, compiled ELF controls included) passed in each lane in about 4.4 s. |
+| Combined GCC Debug: Aravis, Pleora and GenTL | **154/154** (203.46 s) |
+| Native GCC ASan/UBSan, expanded 12-test selection, stock dependencies | **12/12** (147.40 s) |
+| Native GCC TSan, expanded selection, **stock** dependencies | **11/12** (148.12 s). Only `pleora_multistream_contract` failed, with one `data race` at `libglib-2.0.so.0+0xb8d09`. This is the historical boundary, unchanged and not relabelled. |
+| Native GCC TSan, expanded selection, **instrumented** dependencies (`qa001-r1/build/native-tsan-instrumented`) | **12/12** (153.18 s). The dedicated Aravis executables still link their existing suppression units, so this is **not** unrestricted unsuppressed coverage. |
+| Pleora-only GCC TSan (Aravis off): multistream, retirement, auxiliary payload, product optics | **4/4** (4.76 s) |
+| Documentation | Doxygen 1.14.0 site validation: 1,149 pages, 50 guides, 119 source browsers. The only warning is the existing GenTL one. |
+| Dependency integrity | 120 pinned MEL files and 2 JSON files. The Aravis 0.8.36 archive, GenApi 3.4.1.1 archive and GenTL header match their pinned SHA-256 values. All 1,464 eBUS manifest digests match. The instrumented prefix's five library digests were verified in every lane run. |
+| Traceability and evidence index | 125 declaration dispositions; 75 evidence entries, including the new `QE-TSAN-LANE-ADMISSION` |
+| Proprietary content and whitespace | Guard passed with no recognized prohibited material; `git diff --check` clean |
+
+## Qualification boundaries (unchanged)
+
+- **Stock-dependency expanded native TSan remains 11/12.** The FOV-002 report
+  is an instrumentation boundary (Case C), not a pass.
+- **Instrumented-dependency expanded native TSan (12/12) is not unrestricted
+  unsuppressed coverage.** The dedicated Aravis executables keep their linked
+  suppressions, and the corrected runner refuses them as lane targets.
+- **The combined `pleora_multistream_contract` is unsuppressed within its
+  established instrumentation scope.** The runner now establishes all of the
+  following for it:
+  - its 13 project units are compiled with `-fsanitize=thread`, along with the
+    provider's 20;
+  - no loaded object defines a hook;
+  - the runtime's effective flags are the unsuppressed reporting set;
+  - the cross-backend path ran exactly twice before a single final completion
+    line.
+
+  Its remaining uninstrumented code is the SDK and system libraries listed in
+  the design.
+
+## Disposition
+
+**READY_FOR_INDEPENDENT_REVIEW — NATIVE_TSAN_SCOPE.** Executable
+instrumentation and the reporting configuration are established for every
+counted run. Fresh independent review and hosted CI on the corrected HEAD
+remain mandatory merge gates.
