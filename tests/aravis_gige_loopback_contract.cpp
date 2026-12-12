@@ -416,10 +416,12 @@ void discovery_and_ownership() {
     CHECK(native_string(*device, "DeviceModelName") == "Fake");
     CHECK(native_string(*device, "DeviceID") == "GVTest"); // pinned XML: DeviceID reads the serial register
     // Feature reads are genuine GVCP round trips: a nonce written into the
-    // SERVER's memory is read back through the client feature, twice.
-    sim.write_test_register(0xC0FFEE01u);
+    // SERVER's memory (raw WRITEREG on the controller's channel, executed by
+    // the simulator thread and verified by fixture READMEM) is read back
+    // through the client's GenICam feature, twice.
+    native(*device, [&](ArvDevice* d) { sim.write_test_register(0xC0FFEE01u, d); });
     CHECK(native_integer(*device, "TestRegister") == 0xC0FFEE01);
-    sim.write_test_register(0xC0FFEE02u);
+    native(*device, [&](ArvDevice* d) { sim.write_test_register(0xC0FFEE02u, d); });
     CHECK(native_integer(*device, "TestRegister") == 0xC0FFEE02);
 
     // Ownership: a competing open of the same exact ID is refused by the
@@ -843,6 +845,13 @@ std::shared_ptr<LossSignal> observe_loss(backend::ICameraDevice& device) {
     });
     return signal;
 }
+// Revocation through the CONTROLLING client's own GVCP channel (QA-002):
+// the only connection the simulator accepts writes from. The SDK serializes
+// it with that client's heartbeat (io_data->mutex); the simulator thread
+// applies it. Detection, the SDK signal and adapter handling stay genuine.
+void revoke(lb::Simulator& sim, backend::ICameraDevice& device) {
+    native(device, [&](ArvDevice* d) { sim.revoke_control(d); });
+}
 template <class T> void require_control_loss(const T& result) {
     CHECK(!result && result.error().code == backend::ErrorCode::disconnected);
     CHECK(contains(result.error().message, "Aravis reported camera control lost"));
@@ -880,7 +889,7 @@ void control_loss_active() {
         wait_until([&] { return stream->statistics().pool_starvation_events > 0; }, 5s, "empty native wait");
         CHECK(!done && sim.control_privilege() != 0 && sim.acquisition_status() == 1);
         const auto revoked_ns = LossSignal::now_ns();
-        sim.revoke_control();
+        revoke(sim, *device);
         CHECK(sim.control_privilege() == 0); // the heartbeat reads this very register over GVCP
         wait_until([&] { return signal->count.load() == 1; }, 10s, "actual SDK control-lost signal");
         std::cout << "  SDK control-lost emitted after server CCP readback zero; heartbeat detection "
@@ -940,7 +949,7 @@ void control_loss_lifetime() {
     CHECK(stream->start(130));
     auto frame = receive_ok(*stream);
     const auto saved = copy_bytes(frame);
-    sim.revoke_control();
+    revoke(sim, *device);
     wait_until([&] { return signal->count.load() == 1; }, 10s, "SDK signal");
     const auto writes_before = writes.load();
     const auto created_before = seen.streams_created.load();
@@ -976,7 +985,7 @@ void control_loss_close_overlap() {
         auto stream = std::move(device->create_stream()).value();
         CHECK(stream->start(140 + static_cast<std::uint64_t>(i)));
         { auto f = receive_ok(*stream); CHECK(pixels_match(f)); }
-        sim.revoke_control();
+        revoke(sim, *device);
         wait_until([&] { return signal->count.load() == 1; }, 10s, "in-flight SDK emission");
         std::atomic<bool> closed{false};
         std::optional<backend::Error> error;
@@ -1031,7 +1040,7 @@ void control_loss_admission() {
         // This guard runs before ReceiverCleanup on assertion failure.
         struct Resume { std::atomic<bool>& flag; ~Resume() { flag = true; } } guard{resume};
         wait_until([&] { return decoded.load(); }, 5s, "real popped frame decode");
-        sim.revoke_control();
+        revoke(sim, *device);
         wait_until([&] { return signal->count.load() == 1; }, 10s, "SDK signal before lease commit");
         resume = true;
     }
@@ -1055,7 +1064,7 @@ void control_loss_open() {
         opened(d);
         g_signal_connect_data(d, "control-lost", G_CALLBACK(LossSignal::notified),
                               signal_data.release(), LossSignal::destroyed, G_CONNECT_DEFAULT);
-        sim.revoke_control();
+        sim.revoke_control(d); // the native device under validation: the actual controller
         wait_until([&] { return signal->count.load() == 1; }, 10s, "SDK event during open");
     };
     auto camera = aravis::make_backend_for_interface({"GigEVision", &arv_gv_interface_get_instance}, hooks);
@@ -1547,7 +1556,7 @@ void float32_gv_fill(ArvBuffer* buffer, void*, guint32, guint32, ArvPixelFormat 
 
 void float32_gvsp() {
     lb::Simulator sim;
-    arv_fake_camera_set_fill_pattern(sim.camera(), float32_gv_fill, nullptr);
+    sim.set_fill_pattern(float32_gv_fill, nullptr); // pinned fill_pattern_mutex on both sides
     Observer observed;
     auto hooks = observed.hooks();
     const auto watch = hooks.after_native_open;
@@ -1767,7 +1776,7 @@ void control_loss_provider() {
             CHECK(d.header.getFrameID() == d.source->original.native_frame_id);
             CHECK(d.header.getSystemTime() == vc::nominal(model, d.source->sequence)->value);
         }
-        sim.revoke_control();
+        revoke(sim, *s.inner());
         wait_until([&] { return signal->count.load() == 1; }, 10s, "provider SDK signal");
         wait_until([&] {
             const auto stats = s.stats();
@@ -2245,12 +2254,27 @@ int main(int argc, char** argv) {
         // Not a transport scenario: the R1 socket-audit controls.
         {"S  socket audit: documented wildcard discovery listener; unrelated wildcard rejected", socket_audit_controls},
     };
+#ifdef GIGE_LOOPBACK_UNSUPPRESSED_SELECTION
+    // GIGE-MEL-QA-002 opt-in unsuppressed qualification executable: one FIXED
+    // selection, no filter or repeat. Every scenario except E3, whose
+    // diagnostic child processes are outside this in-process campaign.
+    if (argc != 1) {
+        std::cerr << "FAIL: the unsuppressed qualification selection accepts no arguments (got '" << argv[1] << "')\n";
+        return 2;
+    }
+    const std::string filter;
+    const int repeat = 1;
+    const auto selected = [](void (*run)()) { return run != evidence_collection; };
+#else
     // Usage: aravis_gige_loopback_contract_tests [FILTER [REPEAT]]
     const std::string filter = argc >= 2 ? argv[1] : "";
     const int repeat = argc >= 3 ? std::max(1, std::atoi(argv[2])) : 1;
+    const auto selected = [](void (*)()) { return true; };
+#endif
     std::size_t passed = 0, audit_cases = 0;
     for (int r = 0; r < repeat; ++r)
         for (const auto& [name, run] : tests) {
+            if (!selected(run)) continue;
             if (!filter.empty() && std::string(name).find(filter) == std::string::npos) continue;
             try {
                 Watchdog watchdog(name, std::chrono::seconds{run == evidence_collection ? 420 : 90});
@@ -2270,6 +2294,17 @@ int main(int argc, char** argv) {
             if (run == socket_audit_controls) ++audit_cases;
             std::cout << "PASS " << name << std::endl;
         }
+#ifdef GIGE_LOOPBACK_UNSUPPRESSED_SELECTION
+    // Exact completion line of scripts/instrumented_tsan_lane.py target
+    // aravis-loopback-fixture; printed only after the complete selection.
+    if (passed != tests.size() - 1 || audit_cases != 1) {
+        std::cerr << "FAIL: incomplete unsuppressed selection (" << passed << " cases)\n";
+        return 1;
+    }
+    std::cout << "QA002_LOOPBACK_FIXTURE_COMPLETE " << passed - audit_cases
+              << " transport scenarios (E3 excluded) and 1 socket-audit case" << std::endl;
+    return 0;
+#endif
     std::cout << passed - audit_cases << " Aravis GigE loopback transport scenarios and " << audit_cases
               << " socket-audit control case(s) passed (simulated network camera; no physical camera, NIC, exposure "
               << "timing or timestamp qualification; the simulator's 255.255.255.255:3956 discovery listener is a "
