@@ -481,6 +481,23 @@ class CompiledAdmissionTests(unittest.TestCase):
         self.assertNotIn("ThreadSanitizer", direct.stderr)
         self.assertRejected("suppressed", "embedded __tsan_default_suppressions")
 
+    def test_suppressed_executable_under_the_loopback_contract_is_rejected(self):
+        # QA-002: the fixed loopback contract, bound to a suppressed ELF of the
+        # required name, is refused at admission before anything runs.
+        named = self.builds / "loopback_named"
+        named.mkdir(exist_ok=True)
+        target = named / LOOPBACK.executable
+        shutil.copy(self.exe("suppressed"), target)
+        shutil.copy(self.builds / "suppressed/CMakeCache.txt", named / "CMakeCache.txt")
+        record = named / "record.json"
+        with self.assertRaisesRegex(lane.LaneError, "embedded __tsan_default_suppressions"):
+            lane.run(LOOPBACK, target, self.prefix.root, {}, self.source, record=record)
+        evidence = lane.json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual((evidence["stage"], evidence["verdict"]), ("admission", "REJECTED"))
+        # The probe under its own name is refused for the wrong executable.
+        with self.assertRaisesRegex(lane.LaneError, "requires executable aravis_gige_loopback_unsuppressed_tests"):
+            lane.run(LOOPBACK, self.exe("good"), self.prefix.root, {}, self.source)
+
     def test_unapproved_embedded_default_options_are_rejected(self):
         self.assertRejected("options", "unapproved embedded __tsan_default_options")
 

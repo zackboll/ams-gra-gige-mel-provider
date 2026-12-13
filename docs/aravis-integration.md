@@ -1273,6 +1273,35 @@ output. A green stock-library
 run of a suppressed executable is still not SDK race coverage. An instrumented
 lane run is not a claim that Aravis or GLib is universally race-free.
 
+**GIGE-MEL-QA-002 (loopback fixture register concurrency corrected).** The pinned
+`ArvFakeCamera` register memory is unlocked (`arvfakecamera.c:98-145`). At run
+time it is owned by the `ArvGvFakeCamera` thread. The test fixture used to read
+and write that memory directly: constructor checks, register observations,
+`revoke_control()`, the TestRegister nonce, the post-loss reset and teardown
+polling. That access was unordered with the simulator thread, and it caused
+all nine unsuppressed QA-001 reports.
+
+The fixture now reaches that memory only through GVCP transactions, which the
+simulator thread executes:
+
+- Observations are bounded `READMEM` calls on a transient fixture socket.
+- Writes made without a controller are fixture `WRITEREG` calls.
+- Writes made while a client holds control, including the control revocation,
+  are raw register writes over that client's own `ArvGvDevice` channel. An
+  independent readback confirms them.
+
+The heartbeat, the actual Aravis `control-lost` signal and the adapter's
+handling of it are unchanged. The opt-in executable
+`GIGE_MEL_ARAVIS_UNSUPPRESSED_LOOPBACK` runs a fixed unsuppressed selection.
+That selection covers every scenario except E3, whose diagnostic child
+processes still receive the suppression file. The runner target is
+`aravis-loopback-fixture`.
+
+The ordinary loopback executable keeps `tsan_gige_loopback_sdk.cpp`. Neither it
+nor E3's process tree is unsuppressed coverage. See the
+[QA-002 design](tasks/GIGE-MEL-QA-002-design.md) and
+[validation](tasks/GIGE-MEL-QA-002-validation.md).
+
 ## Native timestamp provenance (GIGE-MEL-010)
 
 GIGE-MEL-010 **observes** the SDK's timestamps and exercises positive MEL Image
