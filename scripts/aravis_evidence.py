@@ -411,12 +411,30 @@ def reap_group(group):
             continue
 
 
+QUALIFICATION_RECORDS = "GIGE_EVIDENCE_QUALIFICATION_RECORDS"
+
+
+def qualification_record(event, name, argv, pid, result=None):
+    """GIGE-MEL-QA-003: opt-in launch record for the instrumented qualification
+    runner, OUTSIDE the evidence bundle (never a bundle artifact). Only when the
+    runner sets GIGE_EVIDENCE_QUALIFICATION_RECORDS to an existing directory."""
+    directory = os.environ.get(QUALIFICATION_RECORDS)
+    if not directory:
+        return
+    record = {"event": event, "collector_pid": os.getpid(), "name": name, "argv": argv, "pid": pid}
+    if result is not None:
+        record.update(exit_code=result["exit_code"], status=result["status"])
+    with open(os.path.join(directory, "collector-launches.jsonl"), "a", encoding="utf-8") as stream:
+        stream.write(json.dumps(record, sort_keys=True) + "\n")
+
+
 def run_command(argv, root, name, timeout=COMMAND_TIMEOUT):
     result = {"argv": argv, "start_utc": utc_now(), "exit_code": -1, "status": "failed"}
     with (root / (name + ".stdout.txt")).open("xb") as out, (root / (name + ".stderr.txt")).open("xb") as err:
         try:
             with Subreaper():
                 child = subprocess.Popen(argv, stdout=out, stderr=err, start_new_session=True)
+                qualification_record("started", name, argv, child.pid)
                 try:
                     result["exit_code"] = child.wait(timeout=timeout)
                     result["status"] = "succeeded" if child.returncode == 0 else "failed"
@@ -432,6 +450,7 @@ def run_command(argv, root, name, timeout=COMMAND_TIMEOUT):
                     # diagnostic. Only this newly-created command group is targeted.
                     kill_group(child.pid, signal.SIGKILL)
                     reap_group(child.pid)
+                    qualification_record("finished", name, argv, child.pid, result)
         except OSError as error:
             err.write(("could not launch diagnostic: " + str(error) + "\n").encode())
     result["end_utc"] = utc_now()

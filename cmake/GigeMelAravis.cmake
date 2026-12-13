@@ -41,6 +41,42 @@ add_executable(gige_mel_aravis_diagnostic tools/aravis_diagnostic.cpp)
 target_link_libraries(gige_mel_aravis_diagnostic PRIVATE gige_mel_aravis gige_mel_build_options)
 
 if(BUILD_TESTING)
+  # GIGE-MEL-QA-003: OPT-IN unsuppressed software qualification. When ON, the
+  # software Aravis test executables are built WITHOUT either Aravis TSan
+  # suppression unit (tsan_uninstrumented_sdk.cpp, tsan_gige_loopback_sdk.cpp)
+  # and E3 gives its child processes no suppression file. Only meaningful under
+  # GIGE_MEL_SANITIZERS=thread with the instrumented GLib/Aravis prefix, through
+  # the named targets of scripts/instrumented_tsan_lane.py. OFF by default; the
+  # ordinary stock-library configuration (and the physical-camera target) keep
+  # their suppressions.
+  option(GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE
+    "Build the software Aravis tests without TSan suppressions (instrumented TSan lane only)" OFF)
+  if(GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE)
+    if(NOT GIGE_MEL_SANITIZERS STREQUAL "thread")
+      message(FATAL_ERROR "GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE=ON requires GIGE_MEL_SANITIZERS=thread")
+    endif()
+    # The prefix must be the provisioned instrumented one (scripts/
+    # provision_tsan_dependencies.sh writes PROVENANCE.txt); the runner checks
+    # the actual loaded fingerprints. GLib must come from the same prefix.
+    if(NOT EXISTS "${GIGE_MEL_ARAVIS_PREFIX}/PROVENANCE.txt")
+      message(FATAL_ERROR "GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE=ON requires the instrumented GLib/Aravis prefix "
+        "(no PROVENANCE.txt in ${GIGE_MEL_ARAVIS_PREFIX}); set PKG_CONFIG_PATH=PREFIX/lib/pkgconfig")
+    endif()
+    foreach(_lib IN LISTS GIGE_MEL_ARAVIS_LINK_LIBRARIES)
+      cmake_path(IS_PREFIX GIGE_MEL_ARAVIS_PREFIX "${_lib}" NORMALIZE _inside)
+      if(NOT _inside)
+        message(FATAL_ERROR "GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE=ON: ${_lib} is not from ${GIGE_MEL_ARAVIS_PREFIX}")
+      endif()
+    endforeach()
+  endif()
+  # Adds the named Aravis TSan suppression unit to TARGET, except in the
+  # unsuppressed software qualification configuration.
+  function(gige_mel_aravis_tsan_suppression target unit)
+    if(NOT GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE)
+      target_sources(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/support/${unit})
+    endif()
+  endfunction()
+
   # Private test support: selects Aravis's in-process Fake interface.
   add_library(gige_mel_aravis_test_support STATIC tests/support/aravis_fake_support.cpp)
   target_include_directories(gige_mel_aravis_test_support PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/tests/support)
@@ -54,21 +90,22 @@ if(BUILD_TESTING)
   add_test(NAME aravis_register_contract COMMAND aravis_register_tests)
   set_tests_properties(aravis_register_contract PROPERTIES TIMEOUT 30)
 
-  add_executable(aravis_embedding_probe tests/aravis_embedding_probe.cpp tests/support/tsan_uninstrumented_sdk.cpp)
+  add_executable(aravis_embedding_probe tests/aravis_embedding_probe.cpp)
+  gige_mel_aravis_tsan_suppression(aravis_embedding_probe tsan_uninstrumented_sdk.cpp)
   target_link_libraries(aravis_embedding_probe PRIVATE gige_mel_provider gige_mel_aravis_test_support
     gige_mel_build_options Threads::Threads)
   add_test(NAME aravis_mel_embedding COMMAND aravis_embedding_probe)
 
   # GIGE-MEL-009 acquisition contract: real SDK Fake streams, pool, cancel,
   # lifetime, restart, failure cleanup and the shared direct-capture routine.
-  add_executable(aravis_stream_contract_tests tests/aravis_stream_contract.cpp
-    tests/support/tsan_uninstrumented_sdk.cpp)
+  add_executable(aravis_stream_contract_tests tests/aravis_stream_contract.cpp)
+  gige_mel_aravis_tsan_suppression(aravis_stream_contract_tests tsan_uninstrumented_sdk.cpp)
   target_link_libraries(aravis_stream_contract_tests PRIVATE gige_mel_aravis_test_support gige_mel_build_options
     Threads::Threads)
   add_test(NAME aravis_stream_contract COMMAND aravis_stream_contract_tests)
 
-  add_executable(aravis_mono12_tests tests/aravis_mono12_tests.cpp
-    tests/support/aravis_virtual_clock.cpp tests/support/tsan_uninstrumented_sdk.cpp)
+  add_executable(aravis_mono12_tests tests/aravis_mono12_tests.cpp tests/support/aravis_virtual_clock.cpp)
+  gige_mel_aravis_tsan_suppression(aravis_mono12_tests tsan_uninstrumented_sdk.cpp)
   target_link_libraries(aravis_mono12_tests PRIVATE gige_mel_provider gige_mel_aravis_test_support
     gige_mel_build_options Threads::Threads)
   add_test(NAME aravis_mono12_simulated COMMAND aravis_mono12_tests)
@@ -80,7 +117,8 @@ if(BUILD_TESTING)
   # TEST-ONLY virtual integration-start clock (tests/support only; never
   # linked into the adapter library, provider or diagnostic).
   add_executable(aravis_timestamp_contract_tests tests/aravis_timestamp_contract.cpp
-    tests/support/aravis_virtual_clock.cpp tests/support/tsan_uninstrumented_sdk.cpp)
+    tests/support/aravis_virtual_clock.cpp)
+  gige_mel_aravis_tsan_suppression(aravis_timestamp_contract_tests tsan_uninstrumented_sdk.cpp)
   target_include_directories(aravis_timestamp_contract_tests SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/nlohmann-json/include)
   target_link_libraries(aravis_timestamp_contract_tests PRIVATE gige_mel_provider gige_mel_aravis_test_support
@@ -94,8 +132,8 @@ if(BUILD_TESTING)
   # so is the virtual clock. Needs IPv4 loopback with UDP 3956 free; never
   # skipped. Its TSan suppressions are separate (tsan_gige_loopback_sdk.cpp).
   add_executable(aravis_gige_loopback_contract_tests tests/aravis_gige_loopback_contract.cpp
-    tests/support/aravis_gv_loopback.cpp tests/support/aravis_virtual_clock.cpp
-    tests/support/tsan_gige_loopback_sdk.cpp)
+    tests/support/aravis_gv_loopback.cpp tests/support/aravis_virtual_clock.cpp)
+  gige_mel_aravis_tsan_suppression(aravis_gige_loopback_contract_tests tsan_gige_loopback_sdk.cpp)
   target_include_directories(aravis_gige_loopback_contract_tests SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/nlohmann-json/include)
   target_link_libraries(aravis_gige_loopback_contract_tests PRIVATE gige_mel_provider gige_mel_aravis_test_support
@@ -105,8 +143,14 @@ if(BUILD_TESTING)
     GIGE_EVIDENCE_PYTHON="${Python3_EXECUTABLE}"
     GIGE_EVIDENCE_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/scripts/aravis_evidence.py"
     GIGE_EVIDENCE_DIAGNOSTIC="$<TARGET_FILE:gige_mel_aravis_diagnostic>")
-  if(GIGE_MEL_SANITIZERS MATCHES "thread")
+  if(GIGE_MEL_SANITIZERS MATCHES "thread" AND NOT GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE)
+    # Stock-library TSan: E3 hands the embedded list to its children as a file.
     target_compile_definitions(aravis_gige_loopback_contract_tests PRIVATE GIGE_EVIDENCE_TSAN=1)
+  endif()
+  if(GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE)
+    # QA-003: no child suppression file. Under the qualification runner E3
+    # retains a uniquely named record of every child launch.
+    target_compile_definitions(aravis_gige_loopback_contract_tests PRIVATE GIGE_LOOPBACK_UNSUPPRESSED_SOFTWARE=1)
   endif()
   add_test(NAME aravis_gige_loopback_contract COMMAND aravis_gige_loopback_contract_tests)
   # Uses the fixed GVCP port 3956 on loopback: never run concurrently with
@@ -139,8 +183,8 @@ if(BUILD_TESTING)
   endif()
 
   add_executable(aravis_multistream_contract_tests tests/aravis_multistream_contract.cpp
-    tests/support/aravis_multistream_wire.cpp tests/support/aravis_virtual_clock.cpp
-    tests/support/tsan_gige_loopback_sdk.cpp)
+    tests/support/aravis_multistream_wire.cpp tests/support/aravis_virtual_clock.cpp)
+  gige_mel_aravis_tsan_suppression(aravis_multistream_contract_tests tsan_gige_loopback_sdk.cpp)
   target_link_libraries(aravis_multistream_contract_tests PRIVATE gige_mel_provider gige_mel_aravis_test_support
     gige_mel_build_options Threads::Threads)
   add_test(NAME aravis_multistream_contract COMMAND aravis_multistream_contract_tests)

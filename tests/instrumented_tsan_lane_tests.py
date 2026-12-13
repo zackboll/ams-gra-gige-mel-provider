@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,7 +18,12 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import instrumented_tsan_lane as lane
+# GIGE-MEL-QA-003-R1 retirement, retention and analyzer-bound cases run as
+# part of this guard suite (CTest instrumented_tsan_lane_guard).
+from instrumented_tsan_lane_cleanup_tests import (  # noqa: E402,F401
+    EvidenceRetentionTests, ProcessTreeRetirementTests, SelectedTimingAnalyzerTests)
 
 MARKER = lane.COMPLETION_COMBINED
 PATH = lane.CROSS_BACKEND
@@ -37,10 +43,12 @@ GOOD = f"{CONTROLLED}{PATH}\n{PATH}\n{MARKER}\n"
 PROBE = r"""
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <unistd.h>
 long racy = 0;
 std::atomic<int> stage{0};
 // Deterministic race: the peer writes and stays alive; relaxed atomics order
@@ -56,7 +64,33 @@ void race() {
     stage.store(2, std::memory_order_relaxed);
     peer.join();
 }
+// QA-003 timeout control: an own-session grandchild that ignores SIGTERM,
+// records its PID, and outlives the hanging parent.
+void spawn(const char* mark) {
+    if (fork() == 0) {
+        setsid();
+        signal(SIGTERM, SIG_IGN);
+        if (FILE* f = std::fopen(mark, "w")) { std::fprintf(f, "%d", static_cast<int>(getpid())); std::fclose(f); }
+        for (;;) pause();
+    }
+    for (;;) pause();
+}
+// QA-003-R1: the ROOT itself ignores SIGTERM (and keeps an own-session
+// grandchild), so retirement must escalate on the root as well.
+void stubborn(const char* mark) {
+    signal(SIGTERM, SIG_IGN);
+    spawn(mark);
+}
+// QA-003-R1 finding, exact shape: the root ignores SIGTERM and no other
+// member survives it. The reviewed runner then waited on the root unbounded.
+void ignore_term() {
+    signal(SIGTERM, SIG_IGN);
+    for (;;) pause();
+}
 int main(int argc, char** argv) {
+    if (argc == 3 && std::strcmp(argv[1], "spawn") == 0) spawn(argv[2]);
+    if (argc == 3 && std::strcmp(argv[1], "stubborn") == 0) stubborn(argv[2]);
+    if (argc == 2 && std::strcmp(argv[1], "ignore-term") == 0) ignore_term();
     const char* mode = argc == 2 ? argv[1] : "";
     if (std::strcmp(mode, "race") == 0) race();
     if (std::strcmp(mode, "sleep") == 0) std::this_thread::sleep_for(std::chrono::seconds(20));
@@ -265,6 +299,251 @@ class LoopbackFixtureContractTests(unittest.TestCase):
             lane.verify_output(0, "FAIL GLib warning [Aravis]: x\n" + loopback_output(), LOOPBACK)
 
 
+FULL = lane.CONTRACTS["aravis-gige-loopback-full"]
+FULL_PASS = [f"PASS {name}" for name in lane.LOOPBACK_FULL_SCENARIOS]
+
+
+class ScenarioOrderAndCoverageTests(unittest.TestCase):
+    """GIGE-MEL-QA-003: declared marker order (PR #80 finding) and the fixed
+    software coverage matrix (SDK-free)."""
+
+    def test_reordered_scenario_output_is_rejected(self):
+        swapped = LOOPBACK_PASS[:]
+        swapped[13], swapped[14] = swapped[14], swapped[13]  # Q1 <-> Q2, counts unchanged
+        with self.assertRaisesRegex(lane.LaneError, "out of declared order at position 14"):
+            lane.verify_output(0, loopback_output(swapped), LOOPBACK)
+        moved = FULL_PASS[:]
+        moved.insert(0, moved.pop(9))  # E3 first
+        with self.assertRaisesRegex(lane.LaneError, "out of declared order at position 1"):
+            lane.verify_output(0, loopback_output(moved, lane.COMPLETION_LOOPBACK_FULL), FULL)
+        # The declared order still passes for both loopback contracts.
+        lane.verify_output(0, loopback_output(), LOOPBACK)
+        lane.verify_output(0, loopback_output(FULL_PASS, lane.COMPLETION_LOOPBACK_FULL), FULL)
+
+    def test_full_loopback_contract_includes_e3_and_keeps_missing_repeat_premature_checks(self):
+        self.assertEqual(len(lane.LOOPBACK_FULL_SCENARIOS), 21)
+        self.assertEqual(lane.LOOPBACK_FULL_SCENARIOS[9], "E3 actual diagnostic collector and offline verification")
+        self.assertEqual((FULL.arguments, FULL.children, FULL.executable),
+                         ((), "e3", "aravis_gige_loopback_contract_tests"))
+        with self.assertRaisesRegex(lane.LaneError, "path marker missing: PASS E3"):
+            lane.verify_output(0, loopback_output(LOOPBACK_PASS, lane.COMPLETION_LOOPBACK_FULL), FULL)
+        with self.assertRaisesRegex(lane.LaneError, "count 2 != 1"):
+            lane.verify_output(0, loopback_output(FULL_PASS + FULL_PASS[9:10], lane.COMPLETION_LOOPBACK_FULL), FULL)
+        # The QA-002 focused completion does not satisfy the full contract.
+        with self.assertRaisesRegex(lane.LaneError, "completion line missing"):
+            lane.verify_output(0, loopback_output(FULL_PASS), FULL)
+        early = LOOPBACK_HEAD + "".join(f"{line}\n" for line in FULL_PASS[:-1])
+        early += f"{lane.COMPLETION_LOOPBACK_FULL}\n{FULL_PASS[-1]}\n"
+        with self.assertRaisesRegex(lane.LaneError, "before the required path"):
+            lane.verify_output(0, early, FULL)
+
+    def test_every_registered_software_test_has_one_fixed_equivalent(self):
+        cmake = (Path(lane.__file__).resolve().parents[1] / "cmake/GigeMelAravis.cmake").read_text(encoding="utf-8")
+        registered = set(re.findall(r"add_test\(NAME (aravis_\w+)", cmake)) - {"aravis_physical_camera"}
+        self.assertEqual(registered, set(lane.CTEST_EQUIVALENTS))
+        self.assertEqual(len(registered), 13)
+        targets = {c.name: c for c in lane.SOFTWARE_TARGETS}
+        self.assertEqual(set(lane.CTEST_EQUIVALENTS.values()), set(targets))
+        self.assertEqual(len({c.executable for c in lane.SOFTWARE_TARGETS}), 9)
+        for name, contract in targets.items():
+            self.assertIn(("GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE", "ON"), contract.required_options, name)
+            self.assertFalse(contract.negative_control, name)
+            self.assertTrue(contract.single_process or contract.children == "e3", name)
+        # Same mode/arguments as the CTest registration.
+        self.assertEqual(targets["aravis-mono16-simulated"].arguments, ("mono16",))
+        self.assertEqual(targets["aravis-selected-timing"].arguments, ("timing",))
+        self.assertTrue(targets["aravis-selected-timing"].output_directory)
+        self.assertEqual(targets["aravis-selected-timing"].post_validation, "selected-timing")
+        self.assertEqual(targets["aravis-diagnostic-help"].arguments, ("--help",))
+        # The accepted QA-002 focused target keeps its meaning.
+        self.assertEqual(LOOPBACK.completion, lane.COMPLETION_LOOPBACK)
+        self.assertNotIn("children", [k for k, v in vars(LOOPBACK).items() if v == "e3"])
+
+    def test_selected_timing_requires_its_analyzer_validation(self):
+        timing = lane.CONTRACTS["aravis-selected-timing"]
+        with tempfile.TemporaryDirectory() as empty:
+            with self.assertRaisesRegex(lane.LaneError, "analyzer validation failed: .*exactly the three reports"):
+                lane.post_validate(timing, Path(empty), Path(lane.__file__).resolve().parents[1], sys.executable)
+        with self.assertRaisesRegex(lane.LaneError, "unknown post-run validation"):
+            lane.post_validate(replace(timing, post_validation="none"), Path("."), Path("."), sys.executable)
+
+    def test_runner_owned_variables_cannot_be_inherited(self):
+        for key in ("GIGE_EVIDENCE_QUALIFICATION_RECORDS", "ARV_DEBUG"):
+            with self.assertRaisesRegex(lane.LaneError, key):
+                lane.verify_environment({key: "/tmp/x"})
+
+
+class E3ChildPlanTests(unittest.TestCase):
+    """GIGE-MEL-QA-003 per-child association, SDK-free: a synthetic E3 tree
+    (launch records, per-launch logs, collector records, loader traces) built
+    from the fixed plan, then mutated one fact at a time."""
+
+    RT = "/usr/lib/x86_64-linux-gnu/libtsan.so.2.0.0"
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        self.prefix = Prefix(root / "prefix", self.RT)
+        self.records, self.traces = root / "records", root / "traces"
+        for path in (self.records, self.traces, self.records / "e3-bundle"):
+            path.mkdir()
+        self.ctx = lane.ChildContext(self.prefix.root, lane.provenance(self.prefix.root), root, root, self.RT,
+                                     lane.HOOKS, self.traces, "/b/gige_mel_aravis_diagnostic", sys.executable,
+                                     "/r/scripts/aravis_evidence.py")
+        self.saved = (lane.audit_loaded_objects, lane.is_instrumented, lane.sha256_path)
+        real_sha = self.saved[2]
+        lane.audit_loaded_objects = lambda *a: {"audited_objects": 0, "project_objects": {}}
+        lane.is_instrumented = always
+        lane.sha256_path = lambda p: "0" * 64 if str(p).startswith("/r/") else real_sha(p)
+        self.write()
+
+    def tearDown(self):
+        lane.audit_loaded_objects, lane.is_instrumented, lane.sha256_path = self.saved
+        self.temp.cleanup()
+
+    def trace(self, program, libs=None):
+        lines = [f"     1:\tinitialize program: {program}", f"     1:\tcalling init: {self.RT}"]
+        lines += self.prefix.trace(libs).splitlines()
+        lines += [f"     1:\tbinding file {self.RT} [0] to {self.RT} [0]: normal symbol `{h}'" for h in lane.HOOKS]
+        return "\n".join(lines) + "\n"
+
+    def plan(self):
+        bundle = str(Path(self.temp.name) / "e3tmp" / "bundle")
+        found = "GigE Vision discovery restricted to interface lo (UP, IPv4 127.0.0.1); no fallback\n"
+        direct = [dict(role=r, argv=[self.ctx.diagnostic, *a], exit=e,
+                       out=flag_dump() + req + "\n" + (found + "Add interface 127.0.0.1 (127.0.0.1)\n" if d else ""))
+                  for r, a, e, req, d in lane.E3_DIRECT]
+        collect = lane.collect_argv(self.ctx, bundle)
+        orch = [dict(role="collect", argv=collect, exit=0, out=lane.EVIDENCE_SUCCESS + "\n"),
+                dict(role="repeat", argv=collect, exit=1, out="evidence error: [Errno 17] File exists\n"),
+                dict(role="verify", argv=[sys.executable, self.ctx.script, "verify", "--input",
+                                          str(Path(bundle).parent / "moved")], exit=0, out=lane.EVIDENCE_SUCCESS)]
+        collected = [dict(name=n, argv=lane.collected_argv(self.ctx, bundle, n), exit=0,
+                          out=flag_dump() + found + lane.E3_COLLECTED_OUTPUT[n] + "\n",
+                          err="Add interface 127.0.0.1 (127.0.0.1)\n") for n in lane.E3_COLLECTED]
+        return dict(direct=direct, orch=orch, collected=collected, libs={}, extra_trace=False, events=None)
+
+    def write(self, mutate=None):
+        """Write the complete passing tree; mutate(plan) may change it first."""
+        plan = self.plan()
+        if mutate:
+            mutate(plan)
+        for path in list(self.records.glob("*.jsonl")) + list(self.traces.glob("ld.*")):
+            path.unlink()
+        with open(self.records / "e3-launches.jsonl", "w") as stream:
+            for i, item in enumerate(plan["direct"] + plan["orch"], 1):
+                log = self.records / f"e3-launch-{i:02d}.log"
+                log.write_text(item["out"])
+                stream.write(lane.json.dumps(dict(launch=i, argv=item["argv"], pid=1000 + i, exited=True,
+                                                  exit_code=item["exit"], log=str(log))) + "\n")
+                libs = plan["libs"].get(item["role"])
+                (self.traces / f"ld.{1000 + i}").write_text(self.trace(item["argv"][0], libs))
+        events = []
+        for i, item in enumerate(plan["collected"]):
+            (self.records / "e3-bundle" / f"{item['name']}.stdout.txt").write_text(item["out"])
+            (self.records / "e3-bundle" / f"{item['name']}.stderr.txt").write_text(item["err"])
+            libs = plan["libs"].get(item["name"])
+            (self.traces / f"ld.{2000 + i}").write_text(self.trace(item["argv"][0], libs))
+            base = dict(collector_pid=1009, name=item["name"], argv=item["argv"], pid=2000 + i)
+            events += [dict(base, event="started"), dict(base, event="finished", exit_code=item["exit"],
+                                                         status="succeeded" if item["exit"] == 0 else "failed")]
+        with open(self.records / "collector-launches.jsonl", "w") as stream:
+            for event in plan["events"](events) if plan["events"] else events:
+                stream.write(lane.json.dumps(event) + "\n")
+        (self.traces / "ld.999").write_text(self.trace("/b/aravis_gige_loopback_contract_tests"))
+        if plan["extra_trace"]:
+            (self.traces / "ld.3000").write_text(self.trace(self.ctx.diagnostic))
+
+    def verify(self):
+        lane.scan_child_reports(self.records)
+        return lane.verify_e3_children(self.ctx, self.records, 999)
+
+    def rejected(self, reason, mutate):
+        self.write(mutate)
+        with self.assertRaisesRegex(lane.LaneError, reason):
+            self.verify()
+
+    def test_complete_plan_passes_with_individual_evidence(self):
+        result = self.verify()
+        self.assertEqual((result["native_diagnostic_invocations"], result["orchestration_invocations"]), (11, 3))
+        self.assertEqual(len({n["pid"] for n in result["native"]}), 11)
+        self.assertTrue(all(n["effective_flags"]["suppressions"] == "" for n in result["native"]))
+        self.assertFalse(any(o["tsan_instrumented"] for o in result["orchestration"]))
+
+    def test_child_with_external_suppressions_or_disabled_reporting_is_rejected(self):
+        for change in ({"suppressions": "/tmp/sdk.supp"}, {"report_bugs": "false"}):
+            def mutate(plan, change=change):
+                plan["collected"][1]["out"] = plan["collected"][1]["out"].replace(flag_dump(), flag_dump(**change))
+            self.rejected(r"native child capture \(pid 2001\): unapproved effective", mutate)
+
+    def test_child_concatenated_flag_dumps_are_not_parsed_as_one(self):
+        def two_dumps(plan):
+            plan["direct"][0]["out"] = flag_dump() + flag_dump(suppressions="/x") + plan["direct"][0]["out"]
+        self.rejected(r"native child help .*exactly one effective-flag dump", two_dumps)
+
+    def test_child_loading_stock_or_misplaced_dependencies_is_rejected(self):
+        stock = {"libglib-2.0.so.0": ["/usr/lib/x86_64-linux-gnu/libglib-2.0.so.0"]}
+        self.rejected(r"native child time-probe .*not the instrumented prefix",
+                      lambda plan: plan["libs"].update({"time-probe": stock}))
+        self.rejected(r"native child wrong-device-id .*exactly one initialized",
+                      lambda plan: plan["libs"].update({"wrong-device-id": {lane.ARAVIS: []}}))
+
+    def test_child_with_embedded_hook_binding_is_rejected(self):
+        self.write()
+        trace = self.traces / "ld.2001"
+        trace.write_text(trace.read_text().replace(
+            f"to {self.RT} [0]: normal symbol `__tsan_default_suppressions'",
+            "to /b/gige_mel_aravis_diagnostic [0]: normal symbol `__tsan_default_suppressions'"))
+        with self.assertRaisesRegex(lane.LaneError, r"native child capture .*not the TSan runtime"):
+            self.verify()
+
+    def test_missing_child_evidence_is_rejected(self):
+        self.write()
+        (self.traces / "ld.2000").unlink()
+        with self.assertRaisesRegex(lane.LaneError, r"native child inspect .*no loader trace"):
+            self.verify()
+        self.rejected(r"E3 launch records: 10 != 11", lambda plan: plan["direct"].pop())
+        self.rejected(r"collector launch records", lambda plan: plan.update(events=lambda e: e[:-2]))
+        self.write()
+        (self.records / "e3-bundle" / "capture.stderr.txt").unlink()
+        with self.assertRaisesRegex(lane.LaneError, "retained stdout/stderr missing"):
+            self.verify()
+
+    def test_wrong_child_command_or_mode_with_plausible_output_is_rejected(self):
+        def wrong_mode(plan):
+            plan["direct"][7]["argv"] = plan["direct"][7]["argv"][:3] + ["inspect", lane.E3_DEVICE]
+        self.rejected(r"E3 launch 8 \(wrong-device-id\): argv", wrong_mode)
+        def wrong_frames(plan):
+            argv = plan["collected"][2]["argv"]
+            plan["collected"][2]["argv"] = argv[:5] + ["4"] + argv[6:]
+        self.rejected(r"collected time-probe: argv/PID differs", wrong_frames)
+        def other_program(plan):
+            plan["direct"][0]["argv"] = ["/b/other_tool", "--help"]
+        self.rejected(r"E3 launch 1 \(help\): argv", other_program)
+        self.rejected(r"unexamined process", lambda plan: plan.update(extra_trace=True))
+        self.rejected(r"repeated collection or verification must launch none",
+                      lambda plan: plan.update(events=lambda e: e + e[:2]))
+
+    def test_refusal_exit_is_accepted_only_for_its_declared_case(self):
+        def help_fails(plan):
+            plan["direct"][0]["exit"] = 2
+        self.rejected(r"native child help .*exit status 2, expected 0", help_fails)
+        def capture_refuses(plan):
+            plan["collected"][1]["exit"] = 1
+        self.rejected(r"collected capture: failed \(exit 1\)", capture_refuses)
+        def discovery_on_refusal(plan):
+            plan["direct"][6]["out"] += "Add interface 127.0.0.1\n"
+        self.rejected(r"nonexistent-interface .*discovery started", discovery_on_refusal)
+
+    def test_child_sanitizer_report_rejects_even_when_orchestration_succeeds(self):
+        def report(plan):
+            plan["collected"][1]["err"] += RACE
+        self.rejected(r"capture.stderr.txt: sanitizer/runtime diagnostic: WARNING: ThreadSanitizer", report)
+        def direct_report(plan):
+            plan["direct"][3]["out"] += RACE
+        self.rejected(r"e3-launch-04.log: sanitizer/runtime diagnostic", direct_report)
+
+
 class RuntimeConfigurationTests(unittest.TestCase):
     """Effective flags, hook bindings and runtime identity (SDK-free)."""
 
@@ -429,6 +708,9 @@ class CompiledAdmissionTests(unittest.TestCase):
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory()
         root = Path(cls.temp.name)
+        # QA-003-R1: a failed run without --log keeps its work area (the only
+        # copy of its evidence); these deliberate failures keep theirs here.
+        cls.saved_tempdir, tempfile.tempdir = tempfile.tempdir, str(root)
         cls.source = root / "src"
         cls.source.mkdir()
         (cls.source / "probe.cpp").write_text(PROBE, encoding="utf-8")
@@ -445,13 +727,14 @@ class CompiledAdmissionTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        tempfile.tempdir = cls.saved_tempdir
         cls.temp.cleanup()
 
     def exe(self, name: str) -> Path:
         return self.builds / name / "lane_probe"
 
     def run_lane(self, name: str, contract=PROBE_CONTRACT, **options):
-        record = self.builds / f"{name}-{contract.arguments}.json"
+        record = self.builds / (f"{name}-{contract.arguments}".replace("/", "_") + ".json")
         try:
             return lane.run(contract, self.exe(name), self.prefix.root, {}, self.source, record=record, **options)
         finally:
@@ -592,6 +875,119 @@ class CompiledAdmissionTests(unittest.TestCase):
         for key in ("LD_PRELOAD", "TSAN_OPTIONS", "GLIBC_TUNABLES"):
             with self.assertRaisesRegex(lane.LaneError, key):
                 lane.run(PROBE_CONTRACT, self.exe("good"), self.prefix.root, {key: "x"}, self.source)
+
+    def test_uninstrumented_or_suppressed_e3_diagnostic_is_rejected_before_execution(self):
+        # QA-003: E3's diagnostic is admitted like the root BEFORE anything
+        # runs. Real ELF variants named as the diagnostic beside a clean root.
+        full = lane.CONTRACTS["aravis-gige-loopback-full"]
+        for variant, reason in (("uninstrumented", "not linked with the TSan runtime"),
+                                ("suppressed", "embedded __tsan_default_suppressions")):
+            tree = self.builds / f"e3-{variant}"
+            tree.mkdir(exist_ok=True)
+            shutil.copy(self.exe("good"), tree / full.executable)
+            shutil.copy(self.exe(variant), tree / "gige_mel_aravis_diagnostic")
+            shutil.copy(self.builds / "good/CMakeCache.txt", tree / "CMakeCache.txt")
+            with open(tree / "CMakeCache.txt", "a", encoding="utf-8") as cache:
+                cache.write("_Python3_EXECUTABLE:INTERNAL=" + sys.executable + "\n")
+            contract = replace(full, project="lane_probe", sanitizer_variable="PROBE_SANITIZERS", required_options=(),
+                               libraries=(), udp_3956=False)
+            digests = lane.provenance(self.prefix.root)
+            with self.assertRaisesRegex(lane.LaneError, reason):
+                lane.e3_context(contract, tree, self.source, self.prefix.root, digests, tsan_runtime(), tree)
+
+    def test_timeout_terminates_own_session_descendants_and_spares_unrelated(self):
+        # QA-003: like a collector-launched diagnostic, the grandchild runs in
+        # its own session, ignores SIGTERM and outlives its parent. Killing the
+        # root's process group alone would leave it running.
+        mark = self.builds / "grandchild.pid"
+        tree = replace(PROBE_CONTRACT, arguments=("spawn", str(mark)), timeout=60)
+        unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+        try:
+            with self.assertRaisesRegex(lane.LaneError, r"timed out after 3 s; terminated [1-9]"):
+                self.run_lane("good", contract=tree, timeout=3)
+            self.assertEqual(self.record["stage"], "execution")
+            grandchild = int(mark.read_text())
+            self.assertIn(grandchild, [entry["pid"] for entry in self.record["terminated_descendants"]])
+            with self.assertRaises(ProcessLookupError):
+                os.kill(grandchild, 0)  # terminated AND reaped (no zombie left)
+            self.assertIsNone(unrelated.poll(), "cleanup must not affect unrelated processes")
+            self.assertEqual(lane.descendants(os.getpid()), [unrelated.pid])
+            self.assertTrue(self.record["cleanup"]["complete"])
+            self.assertEqual(self.record["cleanup"]["root"]["reaped_by"], "Popen")
+        finally:
+            unrelated.kill()
+            unrelated.wait()
+
+    def test_compiled_root_alone_ignoring_sigterm_is_killed_and_reaped_within_the_bound(self):
+        # QA-003-R1 finding, exact shape: the instrumented root ignores SIGTERM
+        # and nothing else survives it. The reviewed runner stopped after
+        # SIGTERM and then called process.wait() without a timeout (it never
+        # returned under an outer watchdog; see the R1 validation record).
+        started = lane.time.monotonic()
+        with self.assertRaisesRegex(lane.LaneError, r"timed out after 2 s; .*root killed \(SIGKILL\), tree retired"):
+            self.run_lane("good", contract=replace(PROBE_CONTRACT, arguments=("ignore-term",)), timeout=2)
+        self.assertLess(lane.time.monotonic() - started, 2 + lane.CLEANUP_BOUND + 10)
+        cleanup = self.record["cleanup"]
+        self.assertTrue(cleanup["complete"], cleanup)
+        self.assertEqual([(e["pid"], e["signals"]) for e in cleanup["signalled"]], [(self.record["pid"], [15, 9])])
+        self.assertEqual((cleanup["root"]["returncode"], cleanup["root"]["reaped_by"]), (-9, "Popen"))
+        self.assertEqual(lane.descendants(os.getpid()), [])
+
+    def test_compiled_root_ignoring_sigterm_is_killed_and_reaped_within_the_bound(self):
+        # The instrumented root ignores SIGTERM and keeps an own-session
+        # grandchild that ignores it too.
+        mark = self.builds / "stubborn-grandchild.pid"
+        tree = replace(PROBE_CONTRACT, arguments=("stubborn", str(mark)), timeout=60)
+        log = self.builds / "stubborn.log"
+        started = lane.time.monotonic()
+        with self.assertRaisesRegex(lane.LaneError, r"timed out after 1 s; .*root killed \(SIGKILL\), tree retired"):
+            self.run_lane("good", contract=tree, timeout=1, log=log)
+        self.assertLess(lane.time.monotonic() - started, 1 + lane.CLEANUP_BOUND + 10)
+        cleanup = self.record["cleanup"]
+        self.assertTrue(cleanup["complete"], cleanup)
+        self.assertEqual((cleanup["root"]["returncode"], cleanup["root"]["reaped_by"]), (-9, "Popen"))
+        root = cleanup["root"]["pid"]
+        self.assertEqual([e["signals"] for e in cleanup["signalled"] if e["pid"] == root], [[15, 9]])
+        for pid in (root, int(mark.read_text())):
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+        self.assertEqual(lane.descendants(os.getpid()), [])
+        self.assertEqual(self.record["retention"]["work_area"], "removed")
+        self.assertTrue(Path(f"{log}.ld.{root}").is_file())
+
+    def test_cleanup_failure_rejects_and_retains_all_evidence(self):
+        # Retirement itself raises: the run is rejected for the cleanup error,
+        # the root is still killed and reaped, and the output, loader traces
+        # and work area are retained (the work area is kept when not copied).
+        saved = lane.retire_tree
+
+        def broken(process, exclude):
+            raise RuntimeError("injected cleanup failure")
+        mark = self.builds / "broken-grandchild.pid"
+        tree = replace(PROBE_CONTRACT, arguments=("stubborn", str(mark)), timeout=60)
+        log = self.builds / "broken.log"
+        lane.retire_tree = broken
+        try:
+            with self.assertRaisesRegex(lane.LaneError, "cleanup raised RuntimeError: injected cleanup failure"):
+                self.run_lane("good", contract=tree, timeout=1, log=log)
+            self.assertEqual((self.record["stage"], self.record["verdict"]), ("execution", "REJECTED"))
+            self.assertFalse(self.record["cleanup"]["complete"])
+            self.assertEqual(self.record["cleanup"]["root"]["reaped_by"], "Popen")
+            self.assertIn("Available flags for ThreadSanitizer", log.read_text(encoding="utf-8"))
+            self.assertTrue(Path(f"{log}.ld.{self.record['pid']}").is_file())
+            self.assertTrue((Path(f"{log}.children") / "traces" / f"ld.{self.record['pid']}").is_file())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(mark.read_text()), 0)
+            # Without --log the work area is the only copy: it is kept.
+            with self.assertRaises(lane.LaneError):
+                self.run_lane("good", contract=tree, timeout=1)
+            kept = self.record["retention"]["work_area"]
+            self.assertTrue(kept.startswith("KEPT"), kept)
+            work = Path(kept.split(": ", 1)[1])
+            self.assertTrue((work / lane.ROOT_OUTPUT).is_file())
+            shutil.rmtree(work)
+        finally:
+            lane.retire_tree = saved
 
     def test_complete_child_output_is_retained_on_failure(self):
         log = self.builds / "race.log"

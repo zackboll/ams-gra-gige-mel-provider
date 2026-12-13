@@ -1302,6 +1302,33 @@ nor E3's process tree is unsuppressed coverage. See the
 [QA-002 design](tasks/GIGE-MEL-QA-002-design.md) and
 [validation](tasks/GIGE-MEL-QA-002-validation.md).
 
+**GIGE-MEL-QA-003 (complete unsuppressed software qualification).** The opt-in
+CMake option `GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE=ON` changes the software
+Aravis test build as follows:
+
+- It requires `GIGE_MEL_SANITIZERS=thread` and the provisioned instrumented
+  GLib/Aravis prefix.
+- It builds every software Aravis test executable **without** either
+  suppression unit.
+- It disables E3's child suppression file.
+
+The 13 registered software tests are qualified through fixed runner targets,
+one per CTest registration (`aravis-adapter` … `aravis-diagnostic-help`).
+The full loopback target, `aravis-gige-loopback-full`, runs all 20 transport
+scenarios, including E3, plus the socket-audit case.
+
+The runner admits E3's diagnostic before execution. It then checks each of
+E3's 11 native diagnostic invocations individually: loader trace, runtime,
+hook bindings, its own flag dump, loaded dependencies, exit status and output.
+It records the three Python tool invocations as uninstrumented orchestration.
+It also terminates and reaps the whole process tree on a timeout, including
+the collector's own-session diagnostics.
+
+The ordinary stock-library configuration, and the opt-in physical-camera test,
+keep their existing suppressions. Hosted CI has not adopted the new lane. See
+the [QA-003 design](tasks/GIGE-MEL-QA-003-design.md) and
+[validation](tasks/GIGE-MEL-QA-003-validation.md).
+
 ## Native timestamp provenance (GIGE-MEL-010)
 
 GIGE-MEL-010 **observes** the SDK's timestamps and exercises positive MEL Image

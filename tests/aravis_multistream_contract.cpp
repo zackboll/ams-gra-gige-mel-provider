@@ -961,6 +961,9 @@ void auxiliary_paced_measurement() {
 
 int main(int argc, char** argv) {
     arv_gv_interface_set_discovery_interface_name("lo");
+    // GIGE-MEL-QA-003: one exact completion line per mode, printed only after
+    // every check of that mode passed (bound by scripts/instrumented_tsan_lane.py).
+    std::string_view mode = argc >= 2 ? std::string_view(argv[1]) : std::string_view("default");
     try {
         if (argc == 2 && std::string_view(argv[1]) == "concurrency") concurrency(true);
         else if (argc == 2 && std::string_view(argv[1]) == "mel") mel_delivery(true);
@@ -974,6 +977,7 @@ int main(int argc, char** argv) {
             auxiliary_ownership(); auxiliary_negatives(); auxiliary_mel();
         } else if (argc == 2 && std::string_view(argv[1]) == "auxiliary-measure") auxiliary_paced_measurement();
         else {
+            if (argc != 1) mode = "default (unrecognized arguments ignored)";
             batch(); rollback(); fenced(); admission_and_budget(); uncertainty_and_batch_only();
             concurrency(false); mel_delivery(true); mel_delivery(false);
         }
@@ -981,4 +985,6 @@ int main(int argc, char** argv) {
         std::cerr << e.what() << '\n';
         return 1;
     }
+    std::cout << "ARAVIS_MULTISTREAM_COMPLETE " << mode << (argc == 3 ? " (evidence directory)" : "") << std::endl;
+    return 0;
 }

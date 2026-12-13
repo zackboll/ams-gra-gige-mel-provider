@@ -1251,13 +1251,24 @@ void evidence_collection() {
     std::cout << "  child-only TSan suppression file: " << suppressions << '\n'
               << __tsan_default_suppressions();
 #endif
+    // GIGE-MEL-QA-003: under the instrumented qualification runner, which
+    // creates this directory, every launch keeps its own log and a launch
+    // record (argv, PID, wait status) outside the temporary tree. Both are
+    // written before any assertion on the outcome, so a failure retains them.
+    // Unset (the ordinary case): one child.log in the temporary tree, as before.
+    const auto records_env = env.find("GIGE_EVIDENCE_QUALIFICATION_RECORDS");
+    const fs::path qual_records = records_env == env.end() ? fs::path() : fs::path(records_env->second);
+    CHECK(qual_records.empty() || fs::is_directory(qual_records));
     std::vector<std::string> environment;
     for (const auto& [key, value] : env) environment.push_back(key + "=" + value);
     std::vector<char*> envp;
     for (auto& entry : environment) envp.push_back(entry.data());
     envp.push_back(nullptr);
-    const auto log = dir / "child.log";
+    int launches = 0;
+    fs::path log = dir / "child.log";
     const auto run = [&](std::vector<std::string> args) {
+        ++launches;
+        if (!qual_records.empty()) log = qual_records / ("e3-launch-" + std::to_string(100 + launches).substr(1) + ".log");
         std::vector<char*> argv;
         for (auto& arg : args) argv.push_back(arg.data());
         argv.push_back(nullptr);
@@ -1272,6 +1283,15 @@ void evidence_collection() {
         CHECK(error == 0);
         int status = 0;
         while (::waitpid(pid, &status, 0) < 0) CHECK(errno == EINTR);
+        if (!qual_records.empty()) {
+            Json record{{"launch", launches}, {"argv", args}, {"pid", pid}, {"wait_status", status},
+                        {"exited", WIFEXITED(status) != 0}, {"log", log.string()}};
+            if (WIFEXITED(status)) record["exit_code"] = WEXITSTATUS(status);
+            if (WIFSIGNALED(status)) record["signal"] = WTERMSIG(status);
+            std::ofstream out(qual_records / "e3-launches.jsonl", std::ios::app);
+            out << record.dump() << '\n';
+            CHECK(out.flush());
+        }
         CHECK(WIFEXITED(status));
         return WEXITSTATUS(status);
     };
@@ -1302,6 +1322,13 @@ void evidence_collection() {
         "--device-id", device_id, "--discovery-interface", sim.discovery_interface(), "--output", bundle.string(),
         "--acquire", "--frames", "8"};
     const auto status = run(collect);
+    if (!qual_records.empty() && fs::exists(bundle)) {
+        // The bundle holds each collector-launched diagnostic's own stdout and
+        // stderr; keep a copy before any check and before the tree is removed.
+        std::error_code copied;
+        fs::copy(bundle, qual_records / "e3-bundle", fs::copy_options::recursive, copied);
+        CHECK(!copied);
+    }
     if (status != 0) throw std::runtime_error("collector: " + read_file(log.string()));
     CHECK(sim.acquisition_status() == 0 && sim.control_privilege() == 0 && sim.stream_port() == 0);
     (void)audit_live(sim, "E3 after child collection");
@@ -2265,6 +2292,17 @@ int main(int argc, char** argv) {
     const std::string filter;
     const int repeat = 1;
     const auto selected = [](void (*run)()) { return run != evidence_collection; };
+#elif defined(GIGE_LOOPBACK_UNSUPPRESSED_SOFTWARE)
+    // GIGE-MEL-QA-003 unsuppressed software configuration: the COMPLETE fixed
+    // selection, E3 included, once; no filter or repeat.
+    if (argc != 1) {
+        std::cerr << "FAIL: the unsuppressed software qualification runs the complete selection and accepts no "
+                     "arguments (got '" << argv[1] << "')\n";
+        return 2;
+    }
+    const std::string filter;
+    const int repeat = 1;
+    const auto selected = [](void (*)()) { return true; };
 #else
     // Usage: aravis_gige_loopback_contract_tests [FILTER [REPEAT]]
     const std::string filter = argc >= 2 ? argv[1] : "";
@@ -2303,6 +2341,15 @@ int main(int argc, char** argv) {
     }
     std::cout << "QA002_LOOPBACK_FIXTURE_COMPLETE " << passed - audit_cases
               << " transport scenarios (E3 excluded) and 1 socket-audit case" << std::endl;
+    return 0;
+#elif defined(GIGE_LOOPBACK_UNSUPPRESSED_SOFTWARE)
+    // Exact completion line of the runner target aravis-gige-loopback-full.
+    if (passed != tests.size() || audit_cases != 1) {
+        std::cerr << "FAIL: incomplete unsuppressed software selection (" << passed << " cases)\n";
+        return 1;
+    }
+    std::cout << "QA003_LOOPBACK_COMPLETE " << passed - audit_cases
+              << " transport scenarios (E3 included) and 1 socket-audit case" << std::endl;
     return 0;
 #endif
     std::cout << passed - audit_cases << " Aravis GigE loopback transport scenarios and " << audit_cases

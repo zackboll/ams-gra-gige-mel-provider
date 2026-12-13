@@ -18,6 +18,21 @@ the inspected inode and verifies, for the launched process only:
   exact path-marker counts, and exactly one completion line, which is the
   final output line.
 
+GIGE-MEL-QA-003 adds the 13 software Aravis targets (one per CTest
+registration, built with GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE=ON), declared
+marker ORDER, a runner-created output directory and fixed post-run analyzer
+validation for selected timing, and, for the full loopback target, individual
+qualification of every native process E3 launches (each with its own loader
+trace, hook bindings, flag dump, dependencies, exit status and output), with
+bounded termination and reaping of the whole process tree.
+
+GIGE-MEL-QA-003-R1 completes the bounded execution contract. Every wait is
+bounded. The root is signalled, escalated to SIGKILL when needed and reaped
+through its Popen object. Adopted descendants are reaped by PID. An
+unretired process or a cleanup error rejects the run explicitly, and failure
+evidence is retained on every exit path. The selected-timing analyzer runs
+under a documented deadline and is recorded as uninstrumented orchestration.
+
 It never accepts any sanitizer report and is not an exception mechanism. Symbol
 and DWARF inspection cannot prove that every instruction of every translation
 unit was instrumented (see docs/tasks/GIGE-MEL-QA-001-R1-design.md).
@@ -26,12 +41,13 @@ unit was instrumented (see docs/tasks/GIGE-MEL-QA-001-R1-design.md).
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -49,7 +65,8 @@ GLIB_ONLY = GLIB_FAMILY
 TSAN_OPTIONS = "halt_on_error=1:second_deadlock_stack=1:help=1"
 FORBIDDEN_ENVIRONMENT = ("LD_PRELOAD", "LD_AUDIT", "LD_DEBUG", "LD_DEBUG_OUTPUT", "LD_BIND_NOW", "LD_PROFILE",
                          "GLIBC_TUNABLES", "TSAN_OPTIONS", "TSAN_SYMBOLIZER_PATH", "SANCOV_OPTIONS",
-                         "ASAN_OPTIONS", "UBSAN_OPTIONS", "LSAN_OPTIONS", "QA001_NEGATIVE_CONTROL")
+                         "ASAN_OPTIONS", "UBSAN_OPTIONS", "LSAN_OPTIONS", "QA001_NEGATIVE_CONTROL",
+                         "GIGE_EVIDENCE_QUALIFICATION_RECORDS", "ARV_DEBUG")
 # Interposable configuration/reporting hooks of the pinned runtime. GCC 14
 # libtsan.so.2 binds each to its own definition unless a loaded object defines it.
 HOOKS = ("__tsan_default_options", "__tsan_default_suppressions", "__tsan_on_report",
@@ -101,6 +118,13 @@ class Contract:
     negative_control: bool = False
     scratch_source: bool = False                        # built from an untracked copy of the provider tree
     timeout: int = 120
+    # GIGE-MEL-QA-003. The runner (never the caller) creates a fresh empty
+    # directory and passes it as the final argument.
+    output_directory: bool = False
+    post_validation: str = ""                           # fixed post-run check ("selected-timing")
+    children: str = ""                                  # fixed native child plan ("e3"); else one process only
+    single_process: bool = False                        # every loader trace must be the launched process
+    udp_3956: bool = False                              # needs the loopback GVCP port free before and after
 
 
 def _repro(name: str, executable: str, mode: str, count: str, libraries, control: bool = False) -> Contract:
@@ -167,7 +191,142 @@ _LOOPBACK = dict(executable="aravis_gige_loopback_unsuppressed_tests", arguments
                                    "gige_mel aravis WARNING: GVSP receive buffer "),
                  required_options=(("GIGE_MEL_BUILD_ARAVIS", "ON"), ("GIGE_MEL_ARAVIS_UNSUPPRESSED_LOOPBACK", "ON")),
                  timeout=300)
+# --------------------------------------------------------------------------
+# GIGE-MEL-QA-003: the complete unsuppressed software Aravis selection.
+# Every target below requires a build tree configured with
+# GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE=ON (no Aravis suppression unit linked,
+# no child suppression file). Each equals one CTest registration of
+# cmake/GigeMelAravis.cmake: same executable, mode and arguments.
+# --------------------------------------------------------------------------
+_SOFTWARE = (("GIGE_MEL_BUILD_ARAVIS", "ON"), ("GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE", "ON"))
+RUNTIME_LINE = "Aravis runtime 0.8.36 (compiled 0.8.36) loaded from "
+RECEIVE_BUFFER_ADVISORY = "gige_mel aravis WARNING: GVSP receive buffer "
+ADAPTER_SCENARIOS = (
+    "GVSP receive-buffer assessment and warning text (SDK-free, GIGE-MEL-019)",
+    "construction without I/O and copied discovery", "exact device selection",
+    "catalog selection and shared profile semantics", "Cognex shared module through native Fake features",
+    "ownership and failed-open cleanup", "concurrent open across adapters",
+    "real capabilities and two valid configurations", "SDK quantization and truthful readback",
+    "late write failure and explicit recovery", "fresh SDK exposure limit enforced before the first write",
+    "fresh SDK Width grid enforced before the first write", "unsafe SDK ROI facts rejected before the first write",
+    "known SDK ROI maxima rejected before the first write", "SDK float increment absence versus invalid values",
+    "optional string feature query error is not absence", "optional Boolean feature query error is not absence",
+    "exposure feature query error does not fall back",
+    "legacy AcquisitionFrameRateAbs and Integer identity (GIGE-MEL-018)",
+    "close, destruction and lightweight stream wrapper",
+)
+STREAM_SCENARIOS = (
+    "selected profile stream lifetime and frame dispatch", "dynamic module native receive and lifetime",
+    "Cognex module native frame IDs and lease lifetime", "A start, commands and single acquisition owner",
+    "B real SDK pixels and descriptors", "C bounded pool, held pixels and release",
+    "D prompt cancellation of a blocked receive, and its failure cleanup (x3)",
+    "E lease lifetime, retirement order and reopen", "F restart policy",
+    "G native command failure cleanup and recovery", "H invalid native facts (SDK arrangements)",
+    "H decoded-facts seam through the production validator", "I exception unwind while receive is blocked",
+    "J direct capture helper and independent PGM check",
+    "K start outcomes: pre-execution, compensated, uncertain and recovered",
+    "L uncertain outcome then close without a native stream",
+    "M recovery ownership across wrappers and the lease rule", "N fresh acquisition preflight before side effects",
+    "O GVSP receive-buffer policy does not touch the Fake stream (GIGE-MEL-019)",
+)
+TIMESTAMP_SCENARIOS = (
+    "O1 native SDK timestamp observation (read-only, unqualified)",
+    "O2 time-probe argument validation before device I/O",
+    "O3 time-probe against the private Fake interface (JSONL)",
+    "P1 R1 rendered timing provenance (A1-A4, production formatter)",
+    "P2 R1 exact UTF-8 and malformed-input policy (B1-B6, production encoder)",
+    "P3 R1 SDK identity UTF-8 through the Fake GenICam (time_probe)",
+    "P4 R1 exclusive output and exception cleanup (C1-C5)",
+    "P5 R1 operational failure after stream start; separate cleanup error (C6)",
+    "V0 virtual clock model and checked arithmetic",
+    "V1 positive MEL Image publication of genuine SDK pixels (virtual time)",
+    "V2 backpressure, held buffers and explicit release", "V2 ModeCmd commanded Standby retained SDK pixels and restart",
+    "V3 disable, reconfigure and restart generation", "N1 unqualified timestamps rejected per frame",
+    "N2 rejected initial frame does not establish the clock baseline",
+    "N3 terminal clock discontinuity and explicit recovery",
+    "N4 native acquisition failure versus deliberate cancellation", "C  control: no virtual clock restores rejection",
+)
+MONO = ("PASS simulated {}: exact pixels, native pool/restart, format-change rejection, MEL delivery, "
+        "production timestamp rejection, negative controls")
+MULTISTREAM_LABELS = tuple(f"{label}: " for label in (
+    "batch, local retirement, live rejoin, final stop", "rollback and explicit restart",
+    "selector and destination fences", "batch-only refusal and explicit recovery",
+    "standard sequential MEL enable and Standby", "production invalid-time rejection"))
+# The complete loopback selection in its declared order, E3 in its place.
+LOOPBACK_FULL_SCENARIOS = (LOOPBACK_SCENARIOS[:9] + ("E3 actual diagnostic collector and offline verification",)
+                           + LOOPBACK_SCENARIOS[9:])
+COMPLETION_LOOPBACK_FULL = "QA003_LOOPBACK_COMPLETE 20 transport scenarios (E3 included) and 1 socket-audit case"
+# Deadline: the unsuppressed complete run took about 94 s (E3 included). 600 s
+# is the ordinary CTest bound and exceeds E3's own 420 s watchdog and the
+# collector's 120 s per-command bound, so those fire first inside E3; the
+# runner's process-tree cleanup covers anything that still survives.
+_FULL = dict(executable="aravis_gige_loopback_contract_tests", arguments=(), completion=COMPLETION_LOOPBACK_FULL,
+             path_markers=tuple((f"PASS {name}", 1) for name in LOOPBACK_FULL_SCENARIOS),
+             allowed_prefixes=_LOOPBACK["allowed_prefixes"], required_options=_SOFTWARE,
+             children="e3", udp_3956=True, timeout=600)
+_MULTI = dict(executable="aravis_multistream_contract_tests", allowed_prefixes=(RECEIVE_BUFFER_ADVISORY,),
+              required_options=_SOFTWARE, single_process=True, udp_3956=True)
+HELP_LINES = ("Option (before COMMAND, at most once; default off):",
+              "Internal tool for the experimental Aravis adapter; not a supported MEL image profile.",
+              "Exit status: 0 success, 1 failure/unsupported/readback differs/cleanup failure or an")
+HELP_COMPLETION = "unusable discovery interface, 2 usage."
+_ONE = dict(required_options=_SOFTWARE, single_process=True)
+SOFTWARE_TARGETS = (
+    Contract("aravis-adapter", "aravis_adapter_tests", (), "20 Aravis adapter scenarios passed",
+             tuple((f"PASS {n}", 1) for n in ADAPTER_SCENARIOS), (RUNTIME_LINE,), **_ONE),
+    Contract("aravis-register-contract", "aravis_register_tests", (), "native Aravis register contracts passed",
+             **_ONE, timeout=30),
+    Contract("aravis-mel-embedding", "aravis_embedding_probe", (),
+             "PASS Aravis MEL configuration-path and negative timestamp-admission embedding probe",
+             allowed_prefixes=("Aravis runtime 0.8.36 loaded from ",), **_ONE),
+    Contract("aravis-stream-contract", "aravis_stream_contract_tests", (), "19 Aravis stream contract scenarios passed",
+             tuple((f"PASS {n}", 1) for n in STREAM_SCENARIOS), (RUNTIME_LINE,), **_ONE),
+    Contract("aravis-mono12-simulated", "aravis_mono12_tests", (), MONO.format("Mono12"), **_ONE, timeout=30),
+    Contract("aravis-mono16-simulated", "aravis_mono12_tests", ("mono16",), MONO.format("Mono16"), **_ONE, timeout=30),
+    Contract("aravis-timestamp-contract", "aravis_timestamp_contract_tests", (),
+             "18 Aravis timestamp contract scenarios passed (virtual-clock MEL publication is test-qualified only; "
+             "no hardware timestamp qualification)",
+             tuple((f"PASS {n}", 1) for n in TIMESTAMP_SCENARIOS), ("  ", RUNTIME_LINE), **_ONE, timeout=600),
+    Contract("aravis-gige-loopback-full", **_FULL),
+    Contract("aravis-multistream-contract", arguments=(), completion="ARAVIS_MULTISTREAM_COMPLETE default",
+             **dict(_MULTI, allowed_prefixes=MULTISTREAM_LABELS + (RECEIVE_BUFFER_ADVISORY,)), timeout=90),
+    # CTest runs tests/aravis_selected_timing_compatibility.py, which launches
+    # this native mode into a temporary directory and then the analyzer. Here
+    # the runner launches the native mode itself into a fresh directory it
+    # creates, then applies the SAME analyzer validation (post_validation).
+    Contract("aravis-selected-timing", arguments=("timing",),
+             completion="ARAVIS_MULTISTREAM_COMPLETE timing (evidence directory)",
+             output_directory=True, post_validation="selected-timing", **_MULTI, timeout=45),
+    Contract("aravis-auxiliary-payload", arguments=("auxiliary",), completion="ARAVIS_MULTISTREAM_COMPLETE auxiliary",
+             **_MULTI, timeout=45),
+    Contract("aravis-product-image-fov", arguments=("optics",), completion="ARAVIS_MULTISTREAM_COMPLETE optics",
+             **_MULTI, timeout=45),
+    Contract("aravis-diagnostic-help", "gige_mel_aravis_diagnostic", ("--help",), HELP_COMPLETION,
+             (("Usage:", 1), ("Commands:", 1)), ("  ",) + HELP_LINES, **_ONE),
+)
+# CTest registration (cmake/GigeMelAravis.cmake) -> equivalent runner target.
+CTEST_EQUIVALENTS = {
+    "aravis_adapter": "aravis-adapter", "aravis_register_contract": "aravis-register-contract",
+    "aravis_mel_embedding": "aravis-mel-embedding", "aravis_stream_contract": "aravis-stream-contract",
+    "aravis_mono12_simulated": "aravis-mono12-simulated", "aravis_mono16_simulated": "aravis-mono16-simulated",
+    "aravis_timestamp_contract": "aravis-timestamp-contract",
+    "aravis_gige_loopback_contract": "aravis-gige-loopback-full",
+    "aravis_multistream_contract": "aravis-multistream-contract", "aravis_selected_timing": "aravis-selected-timing",
+    "aravis_auxiliary_payload": "aravis-auxiliary-payload", "aravis_product_image_fov": "aravis-product-image-fov",
+    "aravis_diagnostic_help": "aravis-diagnostic-help",
+}
+
 CONTRACTS = {c.name: c for c in (
+    *SOFTWARE_TARGETS,
+    # QA-003 controls: untracked scratch copies with ONE documented change in
+    # tools/aravis_diagnostic.cpp `capture` (a deliberate project race, or a
+    # hang). Both run the complete loopback selection. The race control must
+    # be rejected for the CHILD's TSan report. The timeout control's fixed
+    # deadline expires while the collector-launched capture hangs; it must be
+    # rejected for the timeout with the whole process tree terminated and reaped.
+    Contract("control-aravis-loopback-child-race", **_FULL, negative_control=True, scratch_source=True),
+    Contract("control-aravis-loopback-child-timeout", **dict(_FULL, timeout=60), negative_control=True,
+             scratch_source=True),
     Contract("combined-cross-backend", **_COMBINED),
     Contract("aravis-loopback-fixture", **_LOOPBACK),
     _repro("aravis-open-close", "aravis_gv_close", "open-close", "5", LIBRARIES),
@@ -410,6 +569,21 @@ def verify_build(contract: Contract, build: Path, repository: Path, prefix: Path
     stale = subprocess.run(["ninja", "-C", str(build), "-n", "-d", "explain", os.path.basename(executable)],
                            capture_output=True, text=True, check=False)
     rebuilt = [line for line in stale.stderr.splitlines() if "explain:" in line and "verify_upstream" not in line]
+    # QA-003: a BUILD_ALWAYS ExternalProject (the Cognex and test profile
+    # modules, loaded at run time by some Aravis tests) is ALWAYS dirty in the
+    # parent graph through its stamp nodes. Only those stamp nodes are
+    # discounted; the nested sub-build itself must then report no work.
+    external = set(re.findall(r"([\w.+-]+)-prefix/src/\1-stamp/", "\n".join(rebuilt)))
+    if external:
+        names = "|".join(re.escape(n) for n in sorted(external))
+        stamp = re.compile(rf"explain: (output )?((?:{names})-prefix/src/(?:{names})-stamp/\S+|"
+                           rf"CMakeFiles/(?:{names})(?:-complete)?)( |$)")
+        rebuilt = [line for line in rebuilt if not stamp.search(line)]
+        for nested in sorted(p.parent for p in build.glob("*/build.ninja") if (p.parent / "CMakeCache.txt").is_file()):
+            sub = subprocess.run(["ninja", "-C", str(nested), "-n", "-d", "explain"], capture_output=True,
+                                 text=True, check=False)
+            if sub.returncode != 0 or "explain:" in sub.stderr:
+                raise LaneError(f"nested build {nested.name} is out of date: {sub.stderr.strip()[:160]}")
     if stale.returncode != 0 or rebuilt:
         raise LaneError(f"executable is out of date with its build tree: {(rebuilt or [stale.stderr])[0][:160]}")
     return {"build_tree": str(build), "source_home": home, "project": contract.project,
@@ -611,12 +785,527 @@ def verify_output(returncode, output: str, contract: Contract) -> None:
             raise LaneError(f"path marker count {len(seen)} != {count}: {marker}")
         if max(seen) > done:
             raise LaneError(f"completion appeared before the required path: {marker}")
+    # GIGE-MEL-QA-003 (PR #80 finding): the markers must also appear in their
+    # declared order, each repeated marker contiguously in the sequence.
+    declared = [marker for marker, count in contract.path_markers for _ in range(count)]
+    markers = {marker for marker, _ in contract.path_markers}
+    observed = [line for line in lines if line in markers]
+    if observed != declared:
+        wrong = next(i for i, (a, b) in enumerate(zip(observed, declared)) if a != b)
+        raise LaneError(f"path markers out of declared order at position {wrong + 1}: "
+                        f"{observed[wrong][:100]!r} where {declared[wrong][:100]!r} is required")
     if done != len(lines) - 1:
         raise LaneError(f"output after the completion line: {lines[done + 1][:120]}")
     expected = {contract.completion, *(marker for marker, _ in contract.path_markers)}
     for line in lines:
         if line not in expected and not line.startswith(contract.allowed_prefixes or ("\0",)):
             raise LaneError(f"unexpected output line: {line[:160]}")
+
+
+# --------------------------------------------------------------------------
+# Process tree, loopback port and serialization (GIGE-MEL-QA-003)
+# --------------------------------------------------------------------------
+
+GVCP_PORT = 3956
+PORT_LOCK = Path(tempfile.gettempdir()) / "gige-mel-gvcp-3956.lock"
+# GIGE-MEL-QA-003-R1 process-tree retirement bounds (seconds, monotonic):
+# SIGTERM to the root and every member, CLEANUP_GRACE to exit, then SIGKILL to
+# everything still alive; retirement (root reaped through Popen, every member
+# gone or reaped) must be complete CLEANUP_BOUND after the first signal.
+CLEANUP_GRACE = 2.0
+CLEANUP_BOUND = 15.0
+CLEANUP_POLL = 0.02
+# Last-resort bound on reaping a SIGKILLed root when retirement itself raised.
+ROOT_REAP_BOUND = 5.0
+# The root's combined output, written directly into the run's work area.
+ROOT_OUTPUT = "root-output.txt"
+
+
+def set_child_subreaper(enabled: bool) -> None:
+    """Orphaned descendants (e.g. the collector's own-session diagnostics)
+    are re-parented to this runner, so it can always find and reap them."""
+    import ctypes
+    if ctypes.CDLL(None, use_errno=True).prctl(36, int(enabled), 0, 0, 0) != 0:
+        raise LaneError("PR_SET_CHILD_SUBREAPER failed")
+
+
+def process_table() -> dict[int, tuple[int, int, str, int]]:
+    """pid -> (ppid, pgid, state, start time in clock ticks) from /proc."""
+    table = {}
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            stat = Path(f"/proc/{entry}/stat").read_text()
+        except OSError:
+            continue
+        fields = stat[stat.rfind(")") + 2:].split()
+        table[int(entry)] = (int(fields[1]), int(fields[2]), fields[0], int(fields[19]))
+    return table
+
+
+def descendants(ancestor: int, table: dict | None = None) -> list[int]:
+    table = table if table is not None else process_table()
+    found, frontier = [], [ancestor]
+    while frontier:
+        parent = frontier.pop()
+        for pid, (ppid, *_) in table.items():
+            if ppid == parent and pid not in found:
+                found.append(pid)
+                frontier.append(pid)
+    return found
+
+
+def preexisting() -> dict[int, int]:
+    """The runner's descendants before a run, keyed pid -> start time, so a
+    recycled PID is never mistaken for one of them (QA-003-R1)."""
+    table = process_table()
+    return {pid: table[pid][3] for pid in descendants(os.getpid(), table)}
+
+
+def excluded(pid: int, start: int, exclude: dict[int, int]) -> bool:
+    return exclude.get(pid) == start
+
+
+def command_line(pid: int) -> list[str]:
+    try:
+        return [a.decode(errors="replace") for a in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0") if a]
+    except OSError:
+        return []
+
+
+def tree_members(exclude: dict[int, int], table: dict | None = None) -> list[int]:
+    """Live or zombie processes of the qualification tree: descendants of this
+    runner that are neither one of EXCLUDE (the runner's pre-existing
+    descendants, pid -> start time; never part of the run) nor below one. As
+    a child subreaper the runner adopts orphans (e.g. the collector's
+    own-session diagnostics), so they remain members. Includes the root while
+    it exists."""
+    table = table if table is not None else process_table()
+    found, frontier = [], [os.getpid()]
+    while frontier:
+        parent = frontier.pop()
+        for pid, (ppid, _, _, start) in table.items():
+            if ppid == parent and not excluded(pid, start, exclude) and pid not in found:
+                found.append(pid)
+                frontier.append(pid)
+    return found
+
+
+def in_tree(pid: int, exclude: dict[int, int]) -> bool:
+    """Whether PID descends from this runner without passing through an
+    excluded process, re-read from /proc (parent chain)."""
+    me, seen = os.getpid(), set()
+    while pid not in seen and pid > 1:
+        seen.add(pid)
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            return False
+        fields = stat[stat.rfind(")") + 2:].split()
+        if excluded(pid, int(fields[19]), exclude):
+            return False
+        pid = int(fields[1])
+        if pid == me:
+            return True
+    return False
+
+
+def signal_member(pid: int, sig: int, exclude: dict[int, int]) -> bool:
+    """Signal ONE non-root tree member through a pidfd. The descriptor pins
+    the process, and membership is re-verified once it is held, so a recycled
+    PID of an unrelated process is never signalled. False if it is gone or no
+    longer a member."""
+    import signal as signals
+    try:
+        fd = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return False
+    try:
+        if not in_tree(pid, exclude):
+            return False
+        signals.pidfd_send_signal(fd, sig)
+        return True
+    except ProcessLookupError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def reap_adopted(exclude: dict[int, int], root: int, table: dict) -> list[int]:
+    """Reap exited members that are children of this runner (adopted orphans),
+    each by its own PID; never waitpid(-1). The root is NEVER reaped here: it
+    stays owned by its Popen object, which alone reaps it."""
+    reaped = []
+    for pid in tree_members(exclude, table):
+        if pid != root and table[pid][0] == os.getpid() and table[pid][2] == "Z":
+            try:
+                if os.waitpid(pid, os.WNOHANG)[0] == pid:
+                    reaped.append(pid)
+            except ChildProcessError:
+                pass
+    return reaped
+
+
+def retire_tree(process: subprocess.Popen, exclude: dict[int, int], grace: float | None = None,
+                bound: float | None = None) -> dict:
+    """GIGE-MEL-QA-003-R1 bounded retirement of the WHOLE qualification tree:
+    the root, owned and reaped only through PROCESS (Popen), and every other
+    member, including adopted descendants (reaped here by PID).
+
+    SIGTERM goes to the live root and every live member (and to members that
+    appear later), then after GRACE SIGKILL goes to everything still alive,
+    repeated until retirement. Every wait is a non-blocking poll against one
+    monotonic deadline, BOUND after the start. Retirement is complete only
+    when the root has been reaped by Popen and no member, live or zombie,
+    remains. Survivors never raise here: the outcome is returned and the
+    caller rejects an incomplete retirement explicitly."""
+    grace = CLEANUP_GRACE if grace is None else grace
+    bound = CLEANUP_BOUND if bound is None else bound
+    started = time.monotonic()
+    root = process.pid
+    exited_before = process.poll() is not None
+    signalled: dict[int, dict] = {}
+    adopted: set[int] = set()
+    reaped: set[int] = set()
+
+    def note(pid: int, sig: int, argv: list[str]) -> None:
+        entry = signalled.setdefault(pid, {"pid": pid, "argv": argv, "root": pid == root, "signals": []})
+        entry["signals"].append(sig)
+
+    def signal_all(sig: int, new_only: bool) -> None:
+        # Popen.send_signal polls first, so a reaped root (whose PID could be
+        # reused) is never signalled; an unreaped root's PID cannot be reused.
+        if process.poll() is None and not (new_only and root in signalled):
+            argv = command_line(root)
+            process.send_signal(sig)
+            note(root, sig, argv)
+        table = process_table()
+        for pid in tree_members(exclude, table):
+            if pid == root or table[pid][2] == "Z" or (new_only and pid in signalled):
+                continue
+            argv = command_line(pid)
+            if signal_member(pid, sig, exclude):
+                note(pid, sig, argv)
+
+    def retired() -> bool:
+        process.poll()
+        table = process_table()
+        adopted.update(p for p in tree_members(exclude, table) if p != root and table[p][0] == os.getpid())
+        reaped.update(reap_adopted(exclude, root, table))
+        return process.returncode is not None and not [p for p in tree_members(exclude) if p != root]
+
+    escalated_at = None
+    if not retired():
+        signal_all(15, new_only=False)
+        while not retired():
+            elapsed = time.monotonic() - started
+            if elapsed >= bound:
+                break
+            if elapsed >= grace:
+                escalated_at = escalated_at if escalated_at is not None else round(elapsed, 3)
+                signal_all(9, new_only=False)
+            else:
+                signal_all(15, new_only=True)
+            time.sleep(CLEANUP_POLL)
+    table = process_table()
+    survivors = [{"pid": p, "ppid": table[p][0], "state": table[p][2], "argv": command_line(p)}
+                 for p in tree_members(exclude, table) if p != root]
+    if process.returncode is None:
+        survivors.insert(0, {"pid": root, "root": True, "state": table.get(root, (0, 0, "?"))[2],
+                             "argv": command_line(root)})
+    root_signals = signalled.get(root, {}).get("signals", [])
+    disposition = ("exited before cleanup" if exited_before else "NOT REAPED" if process.returncode is None
+                   else "killed (SIGKILL)" if 9 in root_signals else "terminated (SIGTERM)")
+    return {"complete": not survivors, "grace_seconds": grace, "bound_seconds": bound,
+            "seconds": round(time.monotonic() - started, 3), "escalated_to_sigkill_at": escalated_at,
+            "root": {"pid": root, "disposition": disposition, "returncode": process.returncode,
+                     "reaped_by": "Popen" if process.returncode is not None else None},
+            "signalled": list(signalled.values()), "adopted": sorted(adopted), "reaped_adopted": sorted(reaped),
+            "survivors": survivors}
+
+
+def emergency_retirement(process: subprocess.Popen, exclude: dict[int, int], error: BaseException) -> dict:
+    """retire_tree() itself raised. Best effort, still bounded: SIGKILL the
+    root through Popen and reap it within ROOT_REAP_BOUND, SIGKILL every
+    member still found, then record what remains. Always incomplete: a
+    cleanup error rejects the run whatever happened afterwards."""
+    started = time.monotonic()
+    notes: list[str] = []
+    survivors: list[dict] = []
+    try:
+        if process.poll() is None:
+            process.kill()
+    except OSError as failure:
+        notes.append(f"root: {type(failure).__name__}: {failure}")
+    try:
+        # Poll (never block) until the root is reaped and no member remains,
+        # or ROOT_REAP_BOUND expires: SIGKILL live members, reap adopted ones.
+        while True:
+            process.poll()
+            table = process_table()
+            for pid in tree_members(exclude, table):
+                if pid != process.pid and table[pid][2] != "Z":
+                    signal_member(pid, 9, exclude)
+            reap_adopted(exclude, process.pid, table)
+            table = process_table()
+            survivors = [{"pid": p, "ppid": table[p][0], "state": table[p][2], "argv": command_line(p)}
+                         for p in tree_members(exclude, table) if p != process.pid]
+            if (process.returncode is not None and not survivors) or time.monotonic() - started >= ROOT_REAP_BOUND:
+                break
+            time.sleep(CLEANUP_POLL)
+    except Exception as failure:  # noqa: BLE001 - recorded; the run is rejected regardless
+        notes.append(f"members: {type(failure).__name__}: {failure}")
+    if process.returncode is None:
+        survivors.insert(0, {"pid": process.pid, "root": True, "state": "?", "argv": command_line(process.pid)})
+    return {"complete": False, "error": f"{type(error).__name__}: {error}", "emergency_notes": notes,
+            "seconds": round(time.monotonic() - started, 3), "bound_seconds": ROOT_REAP_BOUND,
+            "root": {"pid": process.pid, "disposition": "emergency SIGKILL" if process.returncode is not None
+                     else "NOT REAPED", "returncode": process.returncode,
+                     "reaped_by": "Popen" if process.returncode is not None else None},
+            "signalled": [], "adopted": [], "reaped_adopted": [], "survivors": survivors}
+
+
+def cleanup_failure(outcome: dict) -> str:
+    """The explicit rejection reason for an incomplete retirement."""
+    names = ", ".join(f"{'root ' if s.get('root') else ''}{s['pid']} [{s['state']}] "
+                      f"{' '.join(s['argv'][:2])[:80]}" for s in outcome["survivors"])
+    error = f"; cleanup raised {outcome['error']}" if outcome.get("error") else ""
+    return (f"process-tree cleanup INCOMPLETE after {outcome['seconds']} s (bound {outcome['bound_seconds']} s)"
+            f"{error}: {len(outcome['survivors'])} process(es) not retired" + (f": {names}" if names else ""))
+
+
+def udp_port_holders(port: int = GVCP_PORT) -> list[str]:
+    """Local UDP endpoints bound to PORT in this network namespace."""
+    holders = []
+    for table in ("/proc/net/udp", "/proc/net/udp6"):
+        try:
+            lines = Path(table).read_text().splitlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            local = line.split()[1]
+            if int(local.rsplit(":", 1)[1], 16) == port:
+                holders.append(f"{table}:{local}")
+    return holders
+
+
+def await_port_free(bound: float) -> list[str]:
+    end = time.monotonic() + bound
+    while (holders := udp_port_holders()) and time.monotonic() < end:
+        time.sleep(0.1)
+    return holders
+
+
+# --------------------------------------------------------------------------
+# E3 native-child plan (GIGE-MEL-QA-003). Fixed: it mirrors
+# tests/aravis_gige_loopback_contract.cpp evidence_collection() and
+# scripts/aravis_evidence.py collect(); nothing here is caller-selected.
+# --------------------------------------------------------------------------
+
+E3_DEVICE = "Aravis-Fake-GVTest"
+E3_INTERFACE = "lo"
+NO_DISCOVERY = "Add interface"
+# (role, arguments after the diagnostic path, expected exit, required output, discovery expected)
+E3_DIRECT = (
+    ("help", ("--help",), 0, HELP_COMPLETION, False),
+    ("help-restricted", ("--discovery-interface", E3_INTERFACE, "--help"), 0, HELP_COMPLETION, False),
+    ("invalid-missing-name", ("--discovery-interface",), 2,
+     "--discovery-interface requires a network interface name (IFNAME)", False),
+    ("invalid-empty-name", ("--discovery-interface", "", "list"), 2,
+     "--discovery-interface requires a network interface name (IFNAME)", False),
+    ("invalid-repeated", ("--discovery-interface", E3_INTERFACE, "--discovery-interface", E3_INTERFACE, "list"), 2,
+     "--discovery-interface was given more than once", False),
+    ("invalid-malformed", ("--discovery-interface=lo", "list"), 2,
+     "malformed option '--discovery-interface=lo'", False),
+    ("nonexistent-interface", ("--discovery-interface", "gige-no-such0", "list"), 1,
+     "error (discovery_interface): network interface 'gige-no-such0' does not exist", False),
+    ("wrong-device-id", ("--discovery-interface", E3_INTERFACE, "inspect", "NOT-" + E3_DEVICE), 1,
+     "no other device or alias was tried", True),
+)
+E3_COLLECTED = ("inspect", "capture", "time-probe")
+E3_COLLECTED_OUTPUT = {
+    "inspect": f"Device {E3_DEVICE} via GigEVision (read-only inspection)",
+    "capture": f"Captured device {E3_DEVICE}: 64x48 Mono8",
+    "time-probe": f"Observed 8 frame(s) from {E3_DEVICE} via ArvGvDevice; wrote ",
+}
+EVIDENCE_SUCCESS = "EVIDENCE_COLLECTED_AND_VERIFIED (NOT hardware/timestamp qualification)"
+
+
+def read_jsonl(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def without_flag_dumps(text: str) -> str:
+    """Remove every complete help=1 flag dump (one per TSan process)."""
+    while "Available flags for ThreadSanitizer:\n" in text:
+        try:
+            _, text = split_flags(text)
+        except LaneError:
+            break
+    return text
+
+
+def scan_child_reports(records: Path) -> None:
+    """Any sanitizer/runtime diagnostic in ANY retained child output rejects
+    the run, whatever the orchestration concluded (checked first)."""
+    outputs = sorted(records.glob("e3-launch-*.log")) + sorted((records / "e3-bundle").glob("*.std*.txt"))
+    for path in outputs:
+        for line in without_flag_dumps(path.read_text(errors="replace")).splitlines():
+            if DIAGNOSTIC.search(line):
+                raise LaneError(f"native child {path.name}: sanitizer/runtime diagnostic: {line.strip()[:160]}")
+
+
+@dataclass
+class ChildContext:
+    """Per-run facts shared by every child check."""
+    prefix: Path
+    digests: dict
+    build: Path
+    repository: Path
+    runtime: str
+    hooks: tuple
+    traces: Path
+    diagnostic: str
+    python: str
+    script: str
+    audited: dict = field(default_factory=dict)
+
+
+def native_child(ctx: ChildContext, pid: int, role: str, argv: list, output: str, exit_code, expected_exit: int,
+                 required: str, discovery: bool | None) -> dict:
+    """Complete evidence for ONE native diagnostic invocation: its own loader
+    trace, runtime, hooks, single flag dump, dependencies, exit and output."""
+    try:
+        if not argv or argv[0] != ctx.diagnostic:
+            raise LaneError(f"launched {argv[:1]}, not the admitted diagnostic {ctx.diagnostic}")
+        trace = process_trace(ctx.traces, pid)
+        verify_program(trace, ctx.diagnostic)
+        paths = initialized(trace)
+        evidence = {"role": role, "pid": pid, "argv": argv, "exit_code": exit_code, "expected_exit": expected_exit,
+                    "tsan_runtime": verify_runtime(paths, ctx.digests["tsan-runtime"])}
+        evidence["hook_bindings"] = verify_hook_bindings(trace, ctx.runtime, ctx.hooks)
+        if output.count("Available flags for ThreadSanitizer:\n") != 1:
+            raise LaneError("reporting configuration not established: expected exactly one effective-flag dump")
+        flags, rest = split_flags(output)
+        evidence["effective_flags"] = verify_flags(flags)
+        evidence["libraries"] = verify_loaded(ctx.prefix, trace, ctx.digests)
+        key = tuple(sorted(set(paths)))
+        if key not in ctx.audited:
+            ctx.audited[key] = audit_loaded_objects(paths, ctx.runtime, ctx.build, ctx.repository)
+        evidence["loaded_objects"] = ctx.audited[key]
+        diagnostics = [line for line in rest.splitlines() if DIAGNOSTIC.search(line)]
+        if diagnostics:
+            raise LaneError(f"sanitizer/runtime diagnostic: {diagnostics[0].strip()[:160]}")
+        if exit_code != expected_exit:
+            raise LaneError(f"exit status {exit_code}, expected {expected_exit}")
+        if required not in rest:
+            raise LaneError(f"required output missing: {required!r}")
+        if discovery is False and NO_DISCOVERY in rest:
+            raise LaneError("device discovery started in a case that must refuse before any discovery")
+        if discovery and (f"{NO_DISCOVERY} 127.0.0.1 " not in rest
+                          or f"discovery restricted to interface {E3_INTERFACE} (UP, IPv4" not in rest):
+            raise LaneError("restricted loopback discovery is not evidenced")
+        evidence["functional"] = required
+        return evidence
+    except LaneError as error:
+        raise LaneError(f"native child {role} (pid {pid}): {error}") from None
+
+
+def orchestration_child(ctx: ChildContext, pid: int, role: str, argv: list, exit_code, expected_exit: int,
+                        output: str, required: str) -> dict:
+    """A Python collector/verifier: identity and role only. NOT instrumented."""
+    where = f"orchestration child {role} (pid {pid})"
+    if argv[:2] != [ctx.python, ctx.script]:
+        raise LaneError(f"{where}: launched {argv[:2]}, not {ctx.python} {ctx.script}")
+    verify_program(process_trace(ctx.traces, pid), ctx.python)
+    if exit_code != expected_exit:
+        raise LaneError(f"{where}: exit status {exit_code}, expected {expected_exit}")
+    if required not in output:
+        raise LaneError(f"{where}: required output missing: {required!r}")
+    return {"role": role, "pid": pid, "argv": argv, "exit_code": exit_code, "expected_exit": expected_exit,
+            "interpreter": {"path": ctx.python, "sha256": sha256_path(ctx.python)},
+            "script": {"path": ctx.script, "sha256": sha256_path(ctx.script)},
+            "tsan_instrumented": False, "functional": required}
+
+
+def collect_argv(ctx: ChildContext, bundle: str) -> list[str]:
+    return [ctx.python, ctx.script, "collect", "--diagnostic", ctx.diagnostic, "--device-id", E3_DEVICE,
+            "--discovery-interface", E3_INTERFACE, "--output", bundle, "--acquire", "--frames", "8"]
+
+
+def collected_argv(ctx: ChildContext, bundle: str, name: str) -> list[str]:
+    argv = [ctx.diagnostic, "--discovery-interface", E3_INTERFACE, name, E3_DEVICE]
+    if name == "capture":
+        argv.append(f"{bundle}/capture.pgm")
+    if name == "time-probe":
+        argv += ["8", f"{bundle}/time-probe.jsonl"]
+    return argv
+
+
+def verify_e3_children(ctx: ChildContext, records: Path, root_pid: int) -> dict:
+    """Associate and check every E3 launch against the fixed plan: 8 direct
+    diagnostics, collect (3 native diagnostics), repeated collect (none),
+    offline verify (none). Nothing unexamined may have run."""
+    launches = read_jsonl(records / "e3-launches.jsonl")
+    plan = len(E3_DIRECT) + 3
+    if len(launches) != plan:
+        raise LaneError(f"E3 launch records: {len(launches)} != {plan} (missing or extra child evidence)")
+    for index, launch in enumerate(launches, 1):
+        if launch.get("launch") != index or not launch.get("exited") or "signal" in launch:
+            raise LaneError(f"E3 launch {index}: abnormal or out-of-order record {launch}")
+        if Path(launch["log"]) != records / f"e3-launch-{index:02d}.log" or not Path(launch["log"]).is_file():
+            raise LaneError(f"E3 launch {index}: own output log missing")
+    native, orchestration = [], []
+    for launch, (role, args, expected, required, discovery) in zip(launches, E3_DIRECT):
+        if launch["argv"] != [ctx.diagnostic, *args]:
+            raise LaneError(f"E3 launch {launch['launch']} ({role}): argv {launch['argv'][1:]} != {list(args)}")
+        native.append(native_child(ctx, launch["pid"], role, launch["argv"], Path(launch["log"]).read_text(
+            errors="replace"), launch["exit_code"], expected, required, discovery))
+    first, repeat, offline = launches[len(E3_DIRECT):]
+    bundle = first["argv"][10] if len(first["argv"]) > 10 else ""
+    if Path(bundle).name != "bundle" or first["argv"] != collect_argv(ctx, bundle) or repeat["argv"] != first["argv"]:
+        raise LaneError(f"E3 collector argv differs from the fixed plan: {first['argv'][2:]}")
+    moved = str(Path(bundle).parent / "moved")
+    if offline["argv"] != [ctx.python, ctx.script, "verify", "--input", moved]:
+        raise LaneError(f"E3 offline verification argv differs from the fixed plan: {offline['argv'][2:]}")
+    for launch, role, expected, required in ((first, "collect", 0, EVIDENCE_SUCCESS),
+                                             (repeat, "collect-existing-output", 1, "File exists"),
+                                             (offline, "verify-offline", 0, EVIDENCE_SUCCESS)):
+        orchestration.append(orchestration_child(ctx, launch["pid"], role, launch["argv"], launch["exit_code"],
+                                                 expected, Path(launch["log"]).read_text(errors="replace"), required))
+    # The collector's own launch records (scripts/aravis_evidence.py).
+    events = read_jsonl(records / "collector-launches.jsonl")
+    expected_events = [(event, name) for name in E3_COLLECTED for event in ("started", "finished")]
+    if [(e.get("event"), e.get("name")) for e in events] != expected_events:
+        raise LaneError(f"collector launch records {[(e.get('event'), e.get('name')) for e in events]} "
+                        f"!= {expected_events} (a repeated collection or verification must launch none)")
+    collected_pids = []
+    for name in E3_COLLECTED:
+        started, finished = [e for e in events if e["name"] == name]
+        if (started["collector_pid"], finished["collector_pid"]) != (first["pid"], first["pid"]):
+            raise LaneError(f"collected {name} was not launched by the first collector")
+        if started["argv"] != collected_argv(ctx, bundle, name) or started["pid"] != finished["pid"]:
+            raise LaneError(f"collected {name}: argv/PID differs from the fixed plan: {started['argv'][1:]}")
+        if (finished.get("exit_code"), finished.get("status")) != (0, "succeeded"):
+            raise LaneError(f"collected {name}: {finished.get('status')} (exit {finished.get('exit_code')})")
+        streams = [records / "e3-bundle" / f"{name}.{s}.txt" for s in ("stderr", "stdout")]
+        if not all(p.is_file() for p in streams):
+            raise LaneError(f"collected {name}: retained stdout/stderr missing")
+        output = "".join(p.read_text(errors="replace") for p in streams)
+        native.append(native_child(ctx, started["pid"], name, started["argv"], output, finished["exit_code"], 0,
+                                   E3_COLLECTED_OUTPUT[name], True))
+        collected_pids.append(started["pid"])
+    # Every loader trace must belong to an examined process.
+    known = {root_pid, *(launch["pid"] for launch in launches), *collected_pids}
+    traced = {int(p.name.split(".", 1)[1]) for p in ctx.traces.glob("ld.*")}
+    if traced - known:
+        raise LaneError(f"unexamined process(es) ran (loader traces without an E3 plan entry): "
+                        f"{sorted(traced - known)}")
+    return {"native_diagnostic_invocations": len(native), "orchestration_invocations": len(orchestration),
+            "native": native, "orchestration": orchestration}
 
 
 # --------------------------------------------------------------------------
@@ -677,19 +1366,130 @@ def child_environment(environment: dict[str, str], contract: Contract, prefix: P
     return env
 
 
-def execute(admitted: Admitted, contract: Contract, env: dict, timeout: int) -> tuple[int | None, str, float, int]:
+@dataclass
+class Execution:
+    """One bounded execution: the root's own status within the deadline (None
+    on timeout), its complete output, and the process-tree retirement outcome."""
+    returncode: int | None
+    raw: str
+    seconds: float
+    pid: int
+    cleanup: dict
+    process: subprocess.Popen | None = field(default=None, repr=False)  # the root's owner (Popen)
+
+
+def execute(admitted: Admitted, contract: Contract, env: dict, timeout: int,
+            extra: tuple[str, ...], output: Path) -> Execution:
+    """Run the admitted inode with every wait bounded (QA-003-R1).
+
+    As a child subreaper the runner adopts every orphaned descendant. After
+    the root exits, or when the deadline expires, retire_tree() retires the
+    whole tree (root through Popen, adopted members by PID) within
+    CLEANUP_BOUND. If retirement itself raises, emergency_retirement() still
+    kills and reaps the root within a bound. Output goes to OUTPUT, a file in
+    the run's work area (not a pipe: an orphan holding the descriptor can never
+    block collection), so it is retained whatever happens afterwards."""
     started = time.monotonic()
-    process = subprocess.Popen([admitted.path, *contract.arguments], executable=f"/proc/self/fd/{admitted.fd}",
-                               pass_fds=(admitted.fd,), cwd=os.path.dirname(admitted.path), env=env,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    before = preexisting()
+    set_child_subreaper(True)
     try:
-        raw, _ = process.communicate(timeout=timeout)
-        returncode = process.returncode
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, 9)
-        raw, _ = process.communicate()
+        with open(output, "wb") as out:
+            process = subprocess.Popen([admitted.path, *contract.arguments, *extra],
+                                       executable=f"/proc/self/fd/{admitted.fd}", pass_fds=(admitted.fd,),
+                                       cwd=os.path.dirname(admitted.path), env=env, stdout=out,
+                                       stderr=subprocess.STDOUT, start_new_session=True)
         returncode = None
-    return returncode, raw.decode(errors="replace"), time.monotonic() - started, process.pid
+        try:
+            returncode = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            pass
+        finally:
+            try:
+                outcome = retire_tree(process, before)
+            except Exception as error:  # noqa: BLE001 - converted into an explicit rejection
+                outcome = emergency_retirement(process, before, error)
+    finally:
+        set_child_subreaper(False)
+    raw = output.read_bytes().decode(errors="replace")
+    return Execution(returncode, raw, time.monotonic() - started, process.pid, outcome, process)
+
+
+def build_python(build: Path) -> str:
+    """The interpreter the build tree records (CTest's ${Python3_EXECUTABLE})."""
+    cache = read_cache(build)
+    python = cache.get("_Python3_EXECUTABLE") or cache.get("Python3_EXECUTABLE", "")
+    if not python or not os.path.isfile(python):
+        raise LaneError("build tree records no Python3 interpreter for orchestration")
+    return python
+
+
+def post_validate(contract: Contract, output_directory: Path, home: Path, python: str,
+                  observed: dict | None = None, timeout: float | None = None) -> str:
+    """Fixed post-run functional validation of the runner-created directory.
+
+    QA-003-R1: the shared validate() of tests/aravis_selected_timing_compatibility.py
+    runs the analyzer under PYTHON (the build's recorded interpreter, as in
+    CTest) with that module's documented ANALYZER_TIMEOUT. OBSERVED receives
+    the invocation as UNINSTRUMENTED orchestration (interpreter, compatibility
+    script and analyzer paths with SHA-256, argv, deadline, status, duration
+    and outcome), on failure too. A timeout or a failed check rejects."""
+    observed = {} if observed is None else observed
+    if contract.post_validation != "selected-timing":
+        raise LaneError(f"unknown post-run validation {contract.post_validation!r}")
+    import importlib.util
+    path = home / "tests" / "aravis_selected_timing_compatibility.py"
+    spec = importlib.util.spec_from_file_location("aravis_selected_timing_compatibility", path)
+    if spec is None or spec.loader is None or not path.is_file():
+        raise LaneError(f"selected-timing analyzer validation unavailable: {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    deadline = module.ANALYZER_TIMEOUT if timeout is None else timeout
+    observed.update(role="selected-timing-analyzer", tsan_instrumented=False,
+                    interpreter={"path": python, "sha256": sha256_path(python)},
+                    compatibility_script={"path": str(path), "sha256": sha256_path(path)},
+                    script={"path": str(module.ANALYZER), "sha256": sha256_path(module.ANALYZER)})
+    observed["invocation"] = invocation = {}
+    try:
+        summary = module.validate(output_directory, python=python, timeout=deadline, observed=invocation)
+    except SystemExit as failure:
+        invocation.setdefault("outcome", "rejected before the analyzer ran")
+        raise LaneError(f"selected-timing analyzer validation failed: {failure}") from None
+    if not isinstance(summary, str) or not summary.startswith("Selected observer/analyzer: 3 reports validated"):
+        raise LaneError("selected-timing analyzer validation produced no result")
+    return summary
+
+
+def e3_context(contract: Contract, build: Path, repository: Path, prefix: Path, digests: dict,
+               runtime: str, traces: Path) -> tuple[ChildContext, Admitted]:
+    """Admit the diagnostic that E3 launches (same build tree, same checks as
+    the root) and fix the interpreter/script identities of the orchestration."""
+    diagnostic = admit(replace(contract, executable="gige_mel_aravis_diagnostic"),
+                       build / "gige_mel_aravis_diagnostic", prefix, repository)
+    python = build_python(build)
+    script = str(Path(read_cache(build).get("CMAKE_HOME_DIRECTORY") or repository) / "scripts" / "aravis_evidence.py")
+    return ChildContext(prefix, digests, build, repository, runtime, runtime_hooks(runtime), traces,
+                        diagnostic.path, python, script), diagnostic
+
+
+class PortLock:
+    """Serializes UDP 3956 users across runner invocations (flock), and
+    requires the port to be free before execution."""
+
+    def __init__(self, enabled: bool):
+        self.enabled, self.stream = enabled, None
+
+    def __enter__(self):
+        if self.enabled:
+            import fcntl
+            self.stream = open(PORT_LOCK, "a+")
+            fcntl.flock(self.stream, fcntl.LOCK_EX)
+            if holders := await_port_free(10):
+                raise LaneError(f"UDP {GVCP_PORT} is occupied before execution: {holders}")
+        return self
+
+    def __exit__(self, *_):
+        if self.stream:
+            self.stream.close()
 
 
 def verify_unchanged(admitted: Admitted) -> None:
@@ -707,7 +1507,9 @@ def run(contract: Contract, executable: Path, prefix: Path, environment: dict[st
                       "completion": contract.completion, "path_markers": dict(contract.path_markers),
                       "required_libraries": list(contract.libraries), "tsan_options": TSAN_OPTIONS,
                       "stage": "admission", "verdict": "REJECTED"}
-    admitted = None
+    admitted = diagnostic = None
+    executed = False
+    work = Path(tempfile.mkdtemp(prefix="gige-tsan-lane-"))
     try:
         verify_environment(environment)
         digests = provenance(prefix)
@@ -716,24 +1518,62 @@ def run(contract: Contract, executable: Path, prefix: Path, environment: dict[st
         if expect_sha256 and admitted.sha256 != expect_sha256:
             raise LaneError(f"executable SHA-256 {admitted.sha256} differs from expected {expect_sha256}")
         build = Path(admitted.path).parent
-        with tempfile.TemporaryDirectory() as directory:
-            env = child_environment(environment, contract, prefix, Path(directory))
+        traces, records, outdir, scratch = work / "traces", work / "records", work / "output", work / "tmp"
+        for directory in (traces, records, outdir, scratch):
+            directory.mkdir(mode=0o700)
+        env = child_environment(environment, contract, prefix, traces)
+        # Every temporary file of the tree (e.g. E3's evidence directory) lives
+        # in the run's own work area: retained with the evidence, then removed,
+        # even when a timeout kills the test before its own cleanup.
+        env["TMPDIR"] = str(scratch)
+        ctx = None
+        if contract.children == "e3":
+            # The diagnostic E3 will launch is admitted like the root, before execution.
+            ctx, diagnostic = e3_context(contract, build, repository, prefix, digests,
+                                         digests["tsan-runtime"], traces)
+            evidence["diagnostic_executable"] = diagnostic.record
+            env["GIGE_EVIDENCE_QUALIFICATION_RECORDS"] = str(records)
+        extra = (str(outdir),) if contract.output_directory else ()
+        evidence["stage"] = "execution"
+        deadline = timeout or contract.timeout
+        with PortLock(contract.udp_3956):
             verify_unchanged(admitted)
-            evidence["stage"] = "execution"
-            deadline = timeout or contract.timeout
-            returncode, raw, seconds, pid = execute(admitted, contract, env, deadline)
-            evidence.update(returncode=returncode, seconds=round(seconds, 3), pid=pid, deadline=deadline)
-            if log:
-                log.write_text(raw)
-            try:
-                trace = process_trace(Path(directory), pid)
-            finally:
-                if log:
-                    for item in Path(directory).glob("ld.*"):
-                        Path(f"{log}.{item.name}").write_bytes(item.read_bytes())
+            if diagnostic:
+                verify_unchanged(diagnostic)
+            executed = True
+            result = execute(admitted, contract, env, deadline, extra, work / ROOT_OUTPUT)
+            returncode, raw, pid, cleanup = result.returncode, result.raw, result.pid, result.cleanup
+            evidence.update(returncode=returncode, seconds=round(result.seconds, 3), pid=pid, deadline=deadline,
+                            cleanup=cleanup,
+                            terminated_descendants=[{"pid": s["pid"], "argv": s["argv"]} for s in cleanup["signalled"]])
+            if contract.udp_3956:
+                evidence["udp_3956_after"] = await_port_free(5)
+        if not cleanup["complete"]:
+            # QA-003-R1: an unretired root or member (or a cleanup error)
+            # rejects the run before anything else is concluded.
+            raise LaneError((f"timed out after {deadline} s; " if returncode is None else "")
+                            + cleanup_failure(cleanup))
+        trace = process_trace(traces, pid)
         verify_unchanged(admitted)
+        if diagnostic:
+            verify_unchanged(diagnostic)
         if returncode is None:
-            raise LaneError(f"timed out after {deadline} s")
+            # A hang in any descendant (e.g. a collector-launched diagnostic)
+            # fails the run; the record names what had to be terminated
+            # (the root first) and how the tree was retired.
+            signalled = cleanup["signalled"]
+            raise LaneError(f"timed out after {deadline} s; terminated {len(signalled)} descendant process(es)"
+                            + (f": {' '.join(signalled[0]['argv'][:4])}" if signalled else "")
+                            + f"; root {cleanup['root']['disposition']}, tree retired in {cleanup['seconds']} s")
+        if contract.udp_3956 and evidence["udp_3956_after"]:
+            raise LaneError(f"UDP {GVCP_PORT} still bound after the run: {evidence['udp_3956_after']}")
+        if contract.single_process:
+            others = sorted(int(p.name.split(".", 1)[1]) for p in traces.glob("ld.*")) != [pid]
+            if others:
+                raise LaneError("a single-process target launched other processes")
+        if ctx:
+            evidence["stage"] = "child-processes"
+            scan_child_reports(records)
         evidence["stage"] = "runtime-configuration"
         verify_program(trace, admitted.path)
         paths = initialized(trace)
@@ -747,19 +1587,60 @@ def run(contract: Contract, executable: Path, prefix: Path, environment: dict[st
         evidence["loaded_objects"] = audit_loaded_objects(paths, runtime, build, repository)
         evidence["stage"] = "functional-output"
         verify_output(returncode, output, contract)
+        if ctx:
+            evidence["stage"] = "child-processes"
+            evidence["children"] = verify_e3_children(ctx, records, pid)
+        if contract.post_validation:
+            evidence["stage"] = "post-validation"
+            evidence["post_validation_orchestration"] = analyzer = {}
+            evidence["post_validation"] = post_validate(contract, outdir, repository_home(build, repository),
+                                                        build_python(build), analyzer)
         if contract.negative_control:
             evidence["stage"] = "control-undetected"
             raise LaneError("deliberate race control completed WITHOUT a sanitizer report (detection failed)")
         evidence.update(stage="complete", verdict="PASS")
         return evidence
-    except LaneError as error:
-        evidence["reason"] = str(error)
+    except BaseException as error:
+        evidence["reason"] = str(error) if isinstance(error, LaneError) else f"{type(error).__name__}: {error}"
         raise
     finally:
         if admitted:
             os.close(admitted.fd)
+        if diagnostic:
+            os.close(diagnostic.fd)
+        evidence["retention"] = retain(work, log, executed, evidence["verdict"] == "PASS")
         if record:
             record.write_text(json.dumps(evidence, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def retain(work: Path, log: Path | None, executed: bool, passed: bool) -> dict:
+    """QA-003-R1 evidence retention, run on EVERY exit path (including a
+    cleanup error). With --log L: the root output to L, each loader trace to
+    L.ld.<pid> and the complete work area (traces, launch records, per-launch
+    logs, collector output, the run's temporary tree) to L.children/. The
+    work area is removed only once every item was copied, or when nothing was
+    executed, or for a pass; otherwise it is kept in place and its path is
+    recorded, so the only copy of failure evidence is never deleted."""
+    outcome: dict = {"log": str(log) if log else None, "errors": []}
+    copied = False
+    if log and executed:
+        try:
+            root_output = work / ROOT_OUTPUT
+            log.write_bytes(root_output.read_bytes() if root_output.is_file() else b"")
+            shutil.copytree(work, Path(f"{log}.children"), dirs_exist_ok=True)
+            for item in (work / "traces").glob("ld.*"):
+                shutil.copyfile(item, f"{log}.{item.name}")
+            outcome["children"] = f"{log}.children"
+            copied = True
+        except OSError as error:
+            outcome["errors"].append(f"{type(error).__name__}: {error}")
+    if copied or passed or not executed:
+        shutil.rmtree(work, ignore_errors=True)
+        outcome["work_area"] = "removed"
+    else:
+        outcome["work_area"] = f"KEPT (only copy of the failure evidence): {work}"
+        print(f"instrumented-dependency TSan lane: failure evidence kept in {work}", file=sys.stderr)
+    return outcome
 
 
 def main() -> int:
