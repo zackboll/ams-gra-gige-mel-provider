@@ -44,6 +44,11 @@
 // executable is not instrumented-SDK coverage and not race coverage of the
 // SDK buffer-handoff boundary; byte-stability of held leases is asserted
 // functionally instead (scenarios C, D1, M1).
+// GIGE-MEL-QA-002: the fixture's own ArvFakeCamera register accesses are now
+// ordered through the simulator thread (tests/support/aravis_gv_loopback.hpp)
+// and qualified WITHOUT this file by the opt-in
+// aravis_gige_loopback_unsuppressed_tests (every scenario except E3). This
+// file still governs the ordinary executable and E3's child processes.
 extern "C" const char* __tsan_default_suppressions();
 extern "C" const char* __tsan_default_suppressions() {
     return "race:g_queue_pop_tail\n"

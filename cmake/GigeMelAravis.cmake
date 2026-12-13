@@ -113,6 +113,31 @@ if(BUILD_TESTING)
   # another process that binds it (ctest -j).
   set_tests_properties(aravis_gige_loopback_contract PROPERTIES TIMEOUT 600 RESOURCE_LOCK gige_gvcp_loopback_3956)
 
+  # GIGE-MEL-QA-002: OPT-IN unsuppressed qualification build of the SAME
+  # loopback sources without tsan_gige_loopback_sdk.cpp. It runs only the
+  # fixed in-process selection (every scenario except E3, whose diagnostic
+  # child processes are outside it) and accepts no arguments. Meaningful only
+  # under GIGE_MEL_SANITIZERS=thread with the instrumented GLib/Aravis prefix
+  # through scripts/instrumented_tsan_lane.py --target aravis-loopback-fixture.
+  # Not registered with CTest: stock-library TSan is not its qualification.
+  option(GIGE_MEL_ARAVIS_UNSUPPRESSED_LOOPBACK
+    "Build the opt-in unsuppressed loopback fixture qualification executable (instrumented TSan lane only)" OFF)
+  if(GIGE_MEL_ARAVIS_UNSUPPRESSED_LOOPBACK)
+    if(NOT GIGE_MEL_SANITIZERS STREQUAL "thread")
+      message(FATAL_ERROR "GIGE_MEL_ARAVIS_UNSUPPRESSED_LOOPBACK=ON requires GIGE_MEL_SANITIZERS=thread")
+    endif()
+    add_executable(aravis_gige_loopback_unsuppressed_tests tests/aravis_gige_loopback_contract.cpp
+      tests/support/aravis_gv_loopback.cpp tests/support/aravis_virtual_clock.cpp)
+    target_include_directories(aravis_gige_loopback_unsuppressed_tests SYSTEM PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/third_party/nlohmann-json/include)
+    target_link_libraries(aravis_gige_loopback_unsuppressed_tests PRIVATE gige_mel_provider
+      gige_mel_aravis_test_support gige_mel_build_options Threads::Threads)
+    target_compile_definitions(aravis_gige_loopback_unsuppressed_tests PRIVATE GIGE_LOOPBACK_UNSUPPRESSED_SELECTION=1
+      GIGE_EVIDENCE_PYTHON="${Python3_EXECUTABLE}"
+      GIGE_EVIDENCE_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/scripts/aravis_evidence.py"
+      GIGE_EVIDENCE_DIAGNOSTIC="$<TARGET_FILE:gige_mel_aravis_diagnostic>")
+  endif()
+
   add_executable(aravis_multistream_contract_tests tests/aravis_multistream_contract.cpp
     tests/support/aravis_multistream_wire.cpp tests/support/aravis_virtual_clock.cpp
     tests/support/tsan_gige_loopback_sdk.cpp)

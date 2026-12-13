@@ -187,6 +187,84 @@ class OutputContractTests(unittest.TestCase):
         self.assertIn(lane.ARAVIS, lane.CONTRACTS["aravis-open-close"].libraries)
 
 
+LOOPBACK = lane.CONTRACTS["aravis-loopback-fixture"]
+LOOPBACK_PASS = [f"PASS {name}" for name in lane.LOOPBACK_SCENARIOS]
+LOOPBACK_HEAD = ("Aravis runtime 0.8.36 (compiled 0.8.36) loaded from /p/lib/libaravis-0.8.so.0; adapter ...\n"
+                 "Server: in-process ArvGvFakeCamera on 127.0.0.1:3956 (simulated network camera; ...)\n")
+
+
+def loopback_output(passes=None, completion=lane.COMPLETION_LOOPBACK, detail="  socket audit ...: PASS\n") -> str:
+    passes = LOOPBACK_PASS if passes is None else passes
+    return LOOPBACK_HEAD + "".join(f"{detail}{line}\n" for line in passes) + (f"{completion}\n" if completion else "")
+
+
+class LoopbackFixtureContractTests(unittest.TestCase):
+    """GIGE-MEL-QA-002 fixed unsuppressed loopback selection (SDK-free)."""
+
+    def test_complete_fixed_selection_passes(self):
+        lane.verify_output(0, loopback_output(), LOOPBACK)
+        # The host-dependent production receive-buffer advisory is permitted...
+        advisory = "gige_mel aravis WARNING: GVSP receive buffer insufficient for stream generation 1: ...\n"
+        lane.verify_output(0, loopback_output(detail=advisory), LOOPBACK)
+        # ...but never as a carrier for a sanitizer or GLib diagnostic.
+        for line in ("gige_mel aravis WARNING: GVSP receive buffer x ThreadSanitizer: data race\n",
+                     "gige_mel aravis WARNING: GVSP receive buffer (x:1): GLib-CRITICAL **: y\n"):
+            with self.assertRaisesRegex(lane.LaneError, "diagnostic"):
+                lane.verify_output(0, loopback_output(detail=line), LOOPBACK)
+
+    def test_contract_is_fixed_and_excludes_only_e3(self):
+        self.assertEqual(LOOPBACK.arguments, ())
+        self.assertEqual(LOOPBACK.executable, "aravis_gige_loopback_unsuppressed_tests")
+        self.assertEqual(len(lane.LOOPBACK_SCENARIOS), 20)
+        self.assertFalse(any(name.startswith("E3") for name in lane.LOOPBACK_SCENARIOS))
+        for q in ("Q1", "Q2", "Q3", "Q4", "Q5", "Q6"):
+            self.assertEqual(sum(name.startswith(q + " ") for name in lane.LOOPBACK_SCENARIOS), 1, q)
+        self.assertTrue(all(count == 1 for _, count in LOOPBACK.path_markers))
+        self.assertIn(("GIGE_MEL_ARAVIS_UNSUPPRESSED_LOOPBACK", "ON"), LOOPBACK.required_options)
+        self.assertFalse(LOOPBACK.negative_control)
+        self.assertLessEqual(LOOPBACK.timeout, 300)
+
+    def test_missing_scenario_fails(self):
+        for missing in ("Q6", "Q3", "S "):
+            passes = [line for line in LOOPBACK_PASS if not line.startswith(f"PASS {missing}")]
+            with self.assertRaisesRegex(lane.LaneError, "path marker missing"):
+                lane.verify_output(0, loopback_output(passes), LOOPBACK)
+
+    def test_wrong_selection_or_count_fails(self):
+        # A filtered run of one scenario cannot satisfy the larger contract.
+        with self.assertRaisesRegex(lane.LaneError, "path marker missing"):
+            lane.verify_output(0, loopback_output(LOOPBACK_PASS[13:14]), LOOPBACK)
+        # A repeated scenario (REPEAT) or the E3 scenario (default selection).
+        with self.assertRaisesRegex(lane.LaneError, "count 2 != 1"):
+            lane.verify_output(0, loopback_output(LOOPBACK_PASS + LOOPBACK_PASS[14:15]), LOOPBACK)
+        e3 = LOOPBACK_PASS[:9] + ["PASS E3 actual diagnostic collector and offline verification"] + LOOPBACK_PASS[9:]
+        with self.assertRaisesRegex(lane.LaneError, "unexpected output line: PASS E3"):
+            lane.verify_output(0, loopback_output(e3), LOOPBACK)
+        # The ordinary executable's summary line is not this completion.
+        summary = "20 Aravis GigE loopback transport scenarios and 1 socket-audit control case(s) passed (...)"
+        with self.assertRaisesRegex(lane.LaneError, "completion line missing"):
+            lane.verify_output(0, loopback_output(completion=summary), LOOPBACK)
+        with self.assertRaisesRegex(lane.LaneError, "substring"):
+            lane.verify_output(0, loopback_output(completion=lane.COMPLETION_LOOPBACK + " (x2)"), LOOPBACK)
+
+    def test_premature_completion_fails(self):
+        text = LOOPBACK_HEAD + "".join(f"{line}\n" for line in LOOPBACK_PASS[:-1])
+        text += f"{lane.COMPLETION_LOOPBACK}\n{LOOPBACK_PASS[-1]}\n"
+        with self.assertRaisesRegex(lane.LaneError, "before the required path"):
+            lane.verify_output(0, text, LOOPBACK)
+        with self.assertRaisesRegex(lane.LaneError, "completion line missing"):
+            lane.verify_output(0, loopback_output(completion=""), LOOPBACK)
+
+    def test_failed_scenario_or_report_fails(self):
+        failed = loopback_output(LOOPBACK_PASS[:5], completion="") + "FAIL D1 ...: lease\n"
+        with self.assertRaisesRegex(lane.LaneError, "exited"):
+            lane.verify_output(1, failed, LOOPBACK)
+        with self.assertRaisesRegex(lane.LaneError, "diagnostic"):
+            lane.verify_output(66, RACE + loopback_output(), LOOPBACK)
+        with self.assertRaisesRegex(lane.LaneError, "unexpected output line"):
+            lane.verify_output(0, "FAIL GLib warning [Aravis]: x\n" + loopback_output(), LOOPBACK)
+
+
 class RuntimeConfigurationTests(unittest.TestCase):
     """Effective flags, hook bindings and runtime identity (SDK-free)."""
 
@@ -402,6 +480,23 @@ class CompiledAdmissionTests(unittest.TestCase):
         self.assertEqual((direct.returncode, direct.stdout), (0, "PROBE_PATH\nPROBE_COMPLETE\n"))
         self.assertNotIn("ThreadSanitizer", direct.stderr)
         self.assertRejected("suppressed", "embedded __tsan_default_suppressions")
+
+    def test_suppressed_executable_under_the_loopback_contract_is_rejected(self):
+        # QA-002: the fixed loopback contract, bound to a suppressed ELF of the
+        # required name, is refused at admission before anything runs.
+        named = self.builds / "loopback_named"
+        named.mkdir(exist_ok=True)
+        target = named / LOOPBACK.executable
+        shutil.copy(self.exe("suppressed"), target)
+        shutil.copy(self.builds / "suppressed/CMakeCache.txt", named / "CMakeCache.txt")
+        record = named / "record.json"
+        with self.assertRaisesRegex(lane.LaneError, "embedded __tsan_default_suppressions"):
+            lane.run(LOOPBACK, target, self.prefix.root, {}, self.source, record=record)
+        evidence = lane.json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual((evidence["stage"], evidence["verdict"]), ("admission", "REJECTED"))
+        # The probe under its own name is refused for the wrong executable.
+        with self.assertRaisesRegex(lane.LaneError, "requires executable aravis_gige_loopback_unsuppressed_tests"):
+            lane.run(LOOPBACK, self.exe("good"), self.prefix.root, {}, self.source)
 
     def test_unapproved_embedded_default_options_are_rejected(self):
         self.assertRejected("options", "unapproved embedded __tsan_default_options")

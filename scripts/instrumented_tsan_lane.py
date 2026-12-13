@@ -120,8 +120,56 @@ _COMBINED = dict(executable="pleora_multistream_contract", arguments=(), complet
                  allowed_prefixes=("controlled reversed batch, retirement and rejoin: ",
                                    "controlled failed preparation/command: "),
                  required_options=(("GIGE_MEL_BUILD_ARAVIS", "ON"), ("GIGE_MEL_BUILD_PLEORA", "ON")))
+
+# GIGE-MEL-QA-002: the opt-in unsuppressed loopback fixture executable
+# (cmake/GigeMelAravis.cmake GIGE_MEL_ARAVIS_UNSUPPRESSED_LOOPBACK). It accepts
+# no arguments and runs ONE fixed selection: every scenario of
+# tests/aravis_gige_loopback_contract.cpp except E3, whose diagnostic child
+# processes are outside this campaign. Each scenario's PASS line must appear
+# exactly once, in this order, before the single final completion line.
+LOOPBACK_SCENARIOS = (
+    "T  register and exact memory transport over GVCP",
+    "A  GigE discovery, exact identity and device ownership (GVCP)",
+    "B  configuration through real GVCP",
+    "C  real GVSP Mono8 transfer through ArvGvStream (every pixel)",
+    "C2 Float32 real GVSP loopback, SDK extent and test-clock MEL delivery",
+    "D1 GVCP AcquisitionStart/Stop, restart, lease lifetime and reopen",
+    "D2 bounded cancellation of a blocked network receive",
+    "E1 production capture_one() over GigE",
+    "E2 production time_probe() over GigE (JSONL)",
+    "M1 positive MEL publication of network pixels (TEST-ONLY virtual time)",
+    "M2 negative control: production timestamps rejected",
+    "L  SIMULATED GVSP packet loss (gvsp-lost-ratio 0.0 / 1.0)",
+    "R  GVSP socket receive buffer: sufficient, insufficient (kernel clamp) and unknown",
+    "Q1 confirmed control loss: blocked receive, sticky refusal and explicit recovery",
+    "Q2 confirmed control loss: no writes/streams, exact source lease cleanup",
+    "Q3 confirmed control loss: concurrent close and actual SDK emission",
+    "Q4 confirmed control loss: MEL publication failure and destination ownership",
+    "Q5 confirmed control loss: popped frame refused at admission",
+    "Q6 confirmed control loss: validation-time open refusal and cleanup",
+    "S  socket audit: documented wildcard discovery listener; unrelated wildcard rejected",
+)
+COMPLETION_LOOPBACK = ("QA002_LOOPBACK_FIXTURE_COMPLETE 19 transport scenarios (E3 excluded) "
+                       "and 1 socket-audit case")
+# Deadline: the suppressed complete default run takes about 93 s under TSan
+# with instrumented dependencies, of which E3 is a minority; each scenario has
+# its own 90 s in-process watchdog. 300 s bounds a hang well before the
+# watchdog total while leaving 3x margin over the measured selection.
+_LOOPBACK = dict(executable="aravis_gige_loopback_unsuppressed_tests", arguments=(),
+                 completion=COMPLETION_LOOPBACK,
+                 path_markers=tuple((f"PASS {name}", 1) for name in LOOPBACK_SCENARIOS),
+                 # Scenario detail lines ("  ..."), the two header lines, and the
+                 # production GIGE-MEL-019 receive-buffer advisory
+                 # (src/backends/aravis/aravis_stream.cpp), which depends on the
+                 # host net.core.rmem_max. Sanitizer lines are rejected before this.
+                 allowed_prefixes=("  ", "Aravis runtime 0.8.36 (compiled 0.8.36) loaded from ",
+                                   "Server: in-process ArvGvFakeCamera on 127.0.0.1:3956 ",
+                                   "gige_mel aravis WARNING: GVSP receive buffer "),
+                 required_options=(("GIGE_MEL_BUILD_ARAVIS", "ON"), ("GIGE_MEL_ARAVIS_UNSUPPRESSED_LOOPBACK", "ON")),
+                 timeout=300)
 CONTRACTS = {c.name: c for c in (
     Contract("combined-cross-backend", **_COMBINED),
+    Contract("aravis-loopback-fixture", **_LOOPBACK),
     _repro("aravis-open-close", "aravis_gv_close", "open-close", "5", LIBRARIES),
     _repro("aravis-open-io-close", "aravis_gv_close", "open-io-close", "5", LIBRARIES),
     _repro("glib-cancel-join", "glib_cancellable_lifetime", "cancel-join", "200", GLIB_ONLY),
@@ -134,6 +182,11 @@ CONTRACTS = {c.name: c for c in (
            GLIB_ONLY, True),
     _repro("control-glib-project-race", "glib_cancellable_lifetime", "project-race", "200", GLIB_ONLY, True),
     _repro("control-aravis-project-race", "aravis_gv_close", "project-race", "5", LIBRARIES, True),
+    # QA-002 regression control: the same fixed selection built from an
+    # untracked scratch copy whose revoke_control() restores the original
+    # direct arv_fake_camera_set_control_channel_privilege() write. It must be
+    # admitted, run, and be rejected because of the resulting report.
+    Contract("control-aravis-loopback-direct-revoke", **_LOOPBACK, negative_control=True, scratch_source=True),
 )}
 
 
@@ -329,8 +382,9 @@ def verify_build(contract: Contract, build: Path, repository: Path, prefix: Path
     home = os.path.realpath(cache.get("CMAKE_HOME_DIRECTORY", ""))
     expected_home = os.path.realpath(repository / contract.source_home)
     if contract.scratch_source:
-        # The combined race control is built from an untracked scratch copy whose
-        # only difference is the environment-gated race block.
+        # Race controls are built from an untracked scratch copy of the provider
+        # tree whose only difference is the documented race (QA-001: the
+        # environment-gated block; QA-002: the restored direct fixture write).
         if not Path(home, "tests/pleora_multistream_contract.cpp").is_file():
             raise LaneError(f"control build source {home} is not a provider tree")
     elif home != expected_home:

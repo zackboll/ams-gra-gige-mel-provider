@@ -32,6 +32,25 @@
 //
 // This is software-simulated GigE transport. It qualifies no physical
 // camera, NIC, switch, exposure timing or timestamp.
+//
+// REGISTER-MEMORY OWNERSHIP (GIGE-MEL-QA-002). The pinned ArvFakeCamera
+// register memory has no lock (src/arvfakecamera.c:98-145 memcpy). After
+// arv_gv_fake_camera_new() returns, its only runtime owner is the simulator
+// thread (_thread, src/arvgvfakecamera.c:244-), which performs every GVCP
+// read/write in _handle_control_packet. The fixture therefore never touches
+// that memory directly while the simulator runs:
+//  - observations are GVCP READMEM transactions on a transient fixture UDP
+//    socket, so the simulator thread itself copies the bytes into its ack;
+//    READMEM (not READREG) never refreshes the controller heartbeat window
+//    (pinned src/arvgvfakecamera.c:195-196);
+//  - fixture register writes are GVCP WRITEREG transactions, accepted by the
+//    pinned simulator only while NO client holds control (write_access); they
+//    are refused here before sending when a controller exists;
+//  - revoke_control() writes CCP=0 over the CONTROLLING client's own GVCP
+//    channel (the only connection with write access), never the fixture's.
+// Immutable data (the GenICam XML, set before the thread starts) and the
+// fill-pattern callback (its own fill_pattern_mutex on both sides) are the
+// only direct ArvFakeCamera accesses.
 
 #include <gige_mel/backend.hpp>
 
@@ -169,8 +188,11 @@ public:
     Simulator(const Simulator&) = delete;
     Simulator& operator=(const Simulator&) = delete;
 
-    // The simulator's own ArvFakeCamera (transfer none; owned by the simulator).
-    ArvFakeCamera* camera() const;
+    // Replaces the simulator's frame fill pattern through the pinned
+    // arv_fake_camera_set_fill_pattern(), which takes fill_pattern_mutex; the
+    // simulator thread's arv_fake_camera_fill_buffer() takes the same mutex.
+    // The callback runs on the simulator thread.
+    void set_fill_pattern(ArvFakeCameraFillPattern callback, void* data);
     // Name of the loopback interface discovery is restricted to (e.g. "lo").
     const std::string& discovery_interface() const noexcept { return interface_name_; }
     std::optional<double> gvsp_lost_ratio() const noexcept { return options_.gvsp_lost_ratio; }
@@ -183,24 +205,44 @@ public:
     SocketAudit require_socket_audit(std::string_view where) const;
 
     // SERVER-SIDE observations of the simulator's own register memory,
-    // independent of frame arrival and of the client.
+    // independent of frame arrival and of the client: each is one bounded
+    // GVCP READMEM transaction from a transient fixture socket (see above),
+    // answered by the simulator thread. Throws on timeout or a bad ack.
+    std::vector<std::uint8_t> read_memory(std::uint32_t address, std::uint32_t size) const; // size % 4 == 0, <= 512
     std::uint32_t read_register(std::uint32_t address) const; // any 32-bit big-endian register
     std::uint32_t acquisition_status() const; // AcquisitionStart/Stop register (0x124)
     std::uint32_t control_privilege() const;  // GVBS CCP (0x0A00): nonzero while a client controls it
     std::uint32_t stream_port() const;        // GVBS SCP0 host port (0x0D00, low 16 bits)
     std::string stream_destination() const;   // GVBS SCDA0 (0x0D18) as dotted IPv4
     std::uint64_t tick_frequency_hz() const;  // GVBS 0x093C/0x0940
-    std::size_t payload_bytes() const;        // pinned arv_fake_camera_get_payload()
-    bool free_running() const;                // pinned arv_fake_camera_is_in_free_running_mode()
+    // The pinned arv_fake_camera_get_payload() formula, from ONE READMEM
+    // snapshot of Width (0x100), Height (0x104) and PixelFormat (0x128).
+    std::size_t payload_bytes() const;
+    bool free_running() const;                // pinned arv_fake_camera_is_in_free_running_mode() formula
+    // Immutable: loaded by arv_fake_camera_new_full() before the simulator
+    // thread is created, never written afterwards.
     std::size_t genicam_xml_bytes() const;
     std::string genicam_xml_sha256() const;   // of the XML the simulator serves
-    void write_test_register(std::uint32_t value); // TestRegister (0x1F0), server memory
-    // Explicit SERVER-side privilege revocation, not a network outage. Uses
-    // the pinned public Fake-camera API; never injects a client-side signal.
-    void revoke_control();
-    // Server-side housekeeping AFTER the failed client has closed. The client
-    // cannot assert AcquisitionStop after loss; reset the simulated acquisition
-    // register explicitly before recovery/checked simulator destruction.
+    // TestRegister (0x1F0) through GVCP WRITEREG from the fixture socket, then
+    // READMEM readback. Requires that no client holds control (the pinned
+    // simulator ignores writes from a non-controller); throws otherwise.
+    void write_test_register(std::uint32_t value);
+    // The same while `controller` (an ArvGvDevice) holds control: a raw GVCP
+    // WRITEREG on the controller's own channel (it bypasses the client's
+    // GenICam nodes), then READMEM readback over the fixture socket.
+    void write_test_register(std::uint32_t value, ArvDevice* controller);
+    // Explicit privilege revocation, not a network outage: CCP=0 is written
+    // over `controller`, the CONTROLLING client's own ArvGvDevice GVCP channel
+    // (serialized with its heartbeat by the SDK's io_data->mutex). The
+    // simulator thread applies it and drops its controller record; the client
+    // SDK's is_controller is untouched, so the client's heartbeat discovers
+    // the loss and Aravis emits its own control-lost signal. Readback zero is
+    // verified independently over the fixture socket. Never injects a signal.
+    void revoke_control(ArvDevice* controller);
+    // Server-side housekeeping AFTER the failed client has closed (no
+    // controller): GVCP WRITEREG AcquisitionStart/Stop = 0 from the fixture
+    // socket and READMEM readback. The client cannot assert AcquisitionStop
+    // after loss; this precedes recovery and checked simulator destruction.
     void reset_after_control_loss();
 
     // Bounded discovery through the given backend's ordinary enumerate()
@@ -228,6 +270,10 @@ private:
     // in `preexisting`) as exactly the pinned GVSP, GVCP and global-discovery
     // sockets, and the subnet-discovery socket as absent; throws otherwise.
     void identify_sockets(const std::set<std::uint64_t>& preexisting);
+    void require_live(const char* operation) const;
+    void write_register_without_controller(const char* operation, std::uint32_t address, std::uint32_t value);
+    void write_register_as_controller(const char* operation, ArvDevice* controller, std::uint32_t address,
+                                      std::uint32_t value);
 
     Options options_;
     SimulatorSockets sockets_;
