@@ -1325,9 +1325,39 @@ It also terminates and reaps the whole process tree on a timeout, including
 the collector's own-session diagnostics.
 
 The ordinary stock-library configuration, and the opt-in physical-camera test,
-keep their existing suppressions. Hosted CI has not adopted the new lane. See
-the [QA-003 design](tasks/GIGE-MEL-QA-003-design.md) and
+keep their existing suppressions. See the
+[QA-003 design](tasks/GIGE-MEL-QA-003-design.md) and
 [validation](tasks/GIGE-MEL-QA-003-validation.md).
+
+**GIGE-MEL-QA-004 (hosted CI).** The hosted check `Aravis instrumented TSan`
+(`.github/workflows/aravis-instrumented-tsan.yml`) runs on every pull request
+and every push to `main`. On a clean `ubuntu-24.04` runner it:
+
+1. provisions TSan-instrumented GLib 2.84.4 and Aravis 0.8.36 with GCC 14,
+   using `scripts/provision_tsan_dependencies.sh --download-dir`. The official
+   archives are checksum-verified before extraction, and Meson 1.7.0 is pinned
+   by hash.
+2. builds the unsuppressed software configuration.
+3. runs the 13 targets once, serially, through
+   `scripts/instrumented_tsan_matrix.py`.
+
+The matrix script:
+
+- withholds inherited `TSAN_OPTIONS` and loader variables, so the runner uses
+  only its own approved configuration;
+- re-checks every record and the retained evidence independently;
+- writes a manifest, which is verified again after upload.
+
+The artifact is kept for 14 days.
+
+QA-004 also corrects a retention gap. A pass whose requested evidence cannot
+be retained is now rejected at stage `evidence-retention`, and its work area
+is kept.
+
+The stock-library `sanitizers (tsan)` job in `ci.yml` is unchanged. It is the
+compatibility lane, not SDK race coverage. See the
+[QA-004 design](tasks/GIGE-MEL-QA-004-design.md) and
+[validation](tasks/GIGE-MEL-QA-004-validation.md).
 
 ## Native timestamp provenance (GIGE-MEL-010)
 

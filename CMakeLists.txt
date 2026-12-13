@@ -342,6 +342,11 @@ if(BUILD_TESTING)
   add_test(NAME instrumented_tsan_lane_guard
     COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/instrumented_tsan_lane_tests.py)
   set_tests_properties(instrumented_tsan_lane_guard PROPERTIES TIMEOUT 120)
+  # GIGE-MEL-QA-004: selection, acceptance and fresh-evidence checks of the
+  # complete-matrix orchestrator (SDK-free, synthetic records).
+  add_test(NAME instrumented_tsan_matrix_guard
+    COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/instrumented_tsan_matrix_tests.py)
+  set_tests_properties(instrumented_tsan_matrix_guard PROPERTIES TIMEOUT 60)
   add_test(NAME gentl_default_isolation
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/gentl_isolation_tests.py)
   set_tests_properties(gentl_default_isolation PROPERTIES TIMEOUT 30)

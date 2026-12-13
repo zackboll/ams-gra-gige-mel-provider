@@ -1,0 +1,173 @@
+name: Aravis instrumented TSan
+
+# GIGE-MEL-QA-004: unsuppressed software Aravis qualification with
+# ThreadSanitizer-instrumented GLib 2.84.4 / Aravis 0.8.36. See
+# docs/tasks/GIGE-MEL-QA-004-design.md. This is independent of the
+# stock-library compatibility TSan job in ci.yml, which keeps its suppressions.
+# No credentials, proprietary SDKs, cameras or self-hosted runners are used,
+# and nothing is cached: each run provisions from verified upstream archives.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aravis-instrumented-tsan-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
+jobs:
+  qualification:
+    name: Aravis instrumented TSan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      # One compiler/runtime family for the dependencies and the provider:
+      # GCC 14, whose libtsan.so.2 is the Ubuntu 24.04 runtime (as GCC 14.2
+      # was for the Debian 13 qualification).
+      CC: gcc-14
+      CXX: g++-14
+      # 4 vCPU / 16 GB hosted runner: at most four TSan compilations at once.
+      JOBS: 4
+      ARTIFACT_NAME: aravis-instrumented-tsan-${{ github.run_id }}-${{ github.run_attempt }}
+      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Record the tested source and the runner environment
+        run: |
+          root="$RUNNER_TEMP/aravis-instrumented-tsan"
+          echo "QA_ROOT=$root" >> "$GITHUB_ENV"
+          # Only $root/artifact is published: no source tree, credentials or user data.
+          mkdir -p "$root/artifact/provisioning" "$root/artifact/build"
+          test -z "$(git status --porcelain)"
+          {
+            echo "tested commit: $(git rev-parse HEAD)"
+            echo "tested tree: $(git rev-parse 'HEAD^{tree}')"
+            echo "event: $GITHUB_EVENT_NAME; ref: $GITHUB_REF; sha: $GITHUB_SHA"
+            echo "pull request head: ${PR_HEAD_SHA:-n/a}"
+            echo "run: $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT"
+          } | tee "$root/artifact/source-identity.txt"
+      - name: Install build prerequisites
+        timeout-minutes: 10
+        run: |
+          packages="gcc-14 g++-14 ninja-build pkg-config libffi-dev libpcre2-dev zlib1g-dev libxml2-dev
+            python3-venv binutils curl xz-utils"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $packages
+          dpkg-query -W $packages libtsan2 | tee "$QA_ROOT/artifact/provisioning/packages.txt"
+          # GLib 2.84 needs meson >= 1.4 (Ubuntu 24.04 ships 1.3.2). Pinned and
+          # hash-verified, in an environment used only for provisioning.
+          python3 -m venv "$QA_ROOT/meson"
+          "$QA_ROOT/meson/bin/pip" install --quiet --no-deps --require-hashes -r scripts/tsan_meson_requirements.txt
+          echo "meson $("$QA_ROOT/meson/bin/meson" --version)" | tee -a "$QA_ROOT/artifact/provisioning/packages.txt"
+          {
+            echo "image: ${ImageOS:-?} ${ImageVersion:-?}"
+            grep -E '^(PRETTY_NAME|VERSION_ID)=' /etc/os-release
+            uname -srm
+            echo "cpus: $(nproc)"
+            free -m | head -n 2
+            "$CC" --version | head -n 1
+            "$CXX" --version | head -n 1
+            echo "tsan runtime: $(readlink -f "$("$CC" -print-file-name=libtsan.so.2)")"
+            python3 --version
+            cmake --version | head -n 1
+            echo "ninja $(ninja --version)"
+          } | tee "$QA_ROOT/artifact/provisioning/runner-environment.txt"
+          # TSan's shadow layout needs vm.mmap_rnd_bits <= 28 (the hosted
+          # image normally sets 28). Record the value; lower it only if larger.
+          bits="$(cat /proc/sys/vm/mmap_rnd_bits)"
+          if test "$bits" -gt 28; then sudo sysctl -w vm.mmap_rnd_bits=28; fi
+          echo "vm.mmap_rnd_bits: $bits -> $(cat /proc/sys/vm/mmap_rnd_bits)" \
+            | tee -a "$QA_ROOT/artifact/provisioning/runner-environment.txt"
+      - name: Provision instrumented GLib 2.84.4 and Aravis 0.8.36 (clean, checksum-verified)
+        timeout-minutes: 30
+        run: |
+          start=$SECONDS
+          PATH="$QA_ROOT/meson/bin:$PATH" TSAN_DEPS_JOBS="$JOBS" \
+            scripts/provision_tsan_dependencies.sh "$QA_ROOT/prefix" \
+            --download-dir "$QA_ROOT/archives" --log-dir "$QA_ROOT/artifact/provisioning"
+          sha256sum "$QA_ROOT"/archives/*.tar.xz | tee "$QA_ROOT/artifact/provisioning/archives.sha256"
+          cp "$QA_ROOT/prefix/PROVENANCE.txt" "$QA_ROOT/artifact/provisioning/"
+          echo "provisioning seconds: $((SECONDS - start))" | tee "$QA_ROOT/artifact/provisioning/duration.txt"
+      - name: Configure the unsuppressed software qualification build
+        run: |
+          # No implicit downloads: dependencies come only from the verified prefix.
+          PKG_CONFIG_PATH="$QA_ROOT/prefix/lib/pkgconfig" cmake --preset tsan -B "$QA_ROOT/build" \
+            -DCMAKE_CXX_COMPILER="$CXX" \
+            -DGIGE_MEL_BUILD_ARAVIS=ON -DGIGE_MEL_BUILD_PLEORA=OFF \
+            -DGIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE=ON -DGIGE_MEL_ARAVIS_HARDWARE_TESTS=OFF \
+            2>&1 | tee "$QA_ROOT/artifact/build/configure.log"
+      - name: Build
+        timeout-minutes: 40
+        run: |
+          start=$SECONDS
+          cmake --build "$QA_ROOT/build" --parallel "$JOBS" > "$QA_ROOT/artifact/build/build.log" 2>&1 \
+            || { tail -n 100 "$QA_ROOT/artifact/build/build.log"; exit 1; }
+          tail -n 3 "$QA_ROOT/artifact/build/build.log"
+          echo "build seconds: $((SECONDS - start))" | tee "$QA_ROOT/artifact/build/duration.txt"
+          grep -E '^(CMAKE_BUILD_TYPE|CMAKE_CXX_COMPILER|BUILD_TESTING|GIGE_MEL_[A-Z_]+):[A-Z]+=' \
+            "$QA_ROOT/build/CMakeCache.txt" > "$QA_ROOT/artifact/build/cache-options.txt"
+      - name: Run the complete 13-target unsuppressed matrix
+        timeout-minutes: 30
+        run: |
+          # The orchestrator passes only an allowlisted environment to the
+          # runner; the runner sets its own approved TSan reporting options.
+          python3 -B scripts/instrumented_tsan_matrix.py run --build "$QA_ROOT/build" --prefix "$QA_ROOT/prefix" \
+            --output "$QA_ROOT/artifact/qualification"
+      - name: Publish the qualification evidence
+        id: upload
+        if: always() && env.QA_ROOT != ''
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ env.QA_ROOT }}/artifact
+          if-no-files-found: error
+          # Every manifest entry must be published (the directory is dedicated).
+          include-hidden-files: true
+          retention-days: 14
+      - name: Download the published evidence
+        id: download
+        if: always() && steps.upload.outcome == 'success'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ runner.temp }}/published-evidence
+      - name: Verify the published evidence against its manifest
+        id: verify
+        if: always() && steps.download.outcome == 'success'
+        run: |
+          if test -f "$QA_ROOT/artifact/qualification/MANIFEST.sha256"; then
+            python3 -B scripts/instrumented_tsan_matrix.py verify --evidence "$RUNNER_TEMP/published-evidence/qualification"
+          else
+            # The matrix did not complete; the published files must still equal the local ones.
+            diff -r "$QA_ROOT/artifact" "$RUNNER_TEMP/published-evidence"
+            echo "published provisioning/build evidence equals the local evidence (no matrix manifest)"
+          fi
+      - name: Job summary
+        if: always()
+        env:
+          UPLOAD: ${{ steps.upload.outcome }}
+          VERIFY: ${{ steps.verify.outcome }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          if test "$UPLOAD" = success && test "$VERIFY" = success; then
+            status="retained and verified (artifact $ARTIFACT_ID, $ARTIFACT_NAME, 14 days)"
+          else
+            status="FAILED (upload: ${UPLOAD:-not run}; published-evidence verification: ${VERIFY:-not run})"
+          fi
+          python3 -B scripts/instrumented_tsan_matrix.py summary \
+            --evidence "${QA_ROOT:-$RUNNER_TEMP/none}/artifact/qualification" \
+            --artifact-status "$status" --artifact-url "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
+          # A failed or unverifiable publication fails the qualification job.
+          test "$UPLOAD" = success && test "$VERIFY" = success

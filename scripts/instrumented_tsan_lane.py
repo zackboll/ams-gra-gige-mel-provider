@@ -33,6 +33,11 @@ unretired process or a cleanup error rejects the run explicitly, and failure
 evidence is retained on every exit path. The selected-timing analyzer runs
 under a documented deadline and is recorded as uninstrumented orchestration.
 
+GIGE-MEL-QA-004 makes requested evidence part of the verdict: when --log was
+given and copying it fails, an otherwise passing run is rejected at stage
+evidence-retention and its work area is kept. The complete software matrix
+is orchestrated by scripts/instrumented_tsan_matrix.py (also in hosted CI).
+
 It never accepts any sanitizer report and is not an exception mechanism. Symbol
 and DWARF inspection cannot prove that every instruction of every translation
 unit was instrumented (see docs/tasks/GIGE-MEL-QA-001-R1-design.md).
@@ -1599,7 +1604,6 @@ def run(contract: Contract, executable: Path, prefix: Path, environment: dict[st
             evidence["stage"] = "control-undetected"
             raise LaneError("deliberate race control completed WITHOUT a sanitizer report (detection failed)")
         evidence.update(stage="complete", verdict="PASS")
-        return evidence
     except BaseException as error:
         evidence["reason"] = str(error) if isinstance(error, LaneError) else f"{type(error).__name__}: {error}"
         raise
@@ -1608,22 +1612,36 @@ def run(contract: Contract, executable: Path, prefix: Path, environment: dict[st
             os.close(admitted.fd)
         if diagnostic:
             os.close(diagnostic.fd)
-        evidence["retention"] = retain(work, log, executed, evidence["verdict"] == "PASS")
+        evidence["retention"] = retention = retain(work, log, executed, evidence["verdict"] == "PASS")
+        if evidence["verdict"] == "PASS" and not retention["complete"]:
+            # GIGE-MEL-QA-004 (PR #81 review): requested evidence that could not
+            # be retained turns an otherwise passing run into a rejection.
+            evidence.update(stage="evidence-retention", verdict="REJECTED", reason=(
+                "every execution check passed, but the requested evidence could not be retained: "
+                + "; ".join(retention["errors"])))
         if record:
             record.write_text(json.dumps(evidence, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    if evidence["verdict"] != "PASS":
+        raise LaneError(evidence["reason"])
+    return evidence
 
 
 def retain(work: Path, log: Path | None, executed: bool, passed: bool) -> dict:
     """QA-003-R1 evidence retention, run on EVERY exit path (including a
     cleanup error). With --log L: the root output to L, each loader trace to
     L.ld.<pid> and the complete work area (traces, launch records, per-launch
-    logs, collector output, the run's temporary tree) to L.children/. The
-    work area is removed only once every item was copied, or when nothing was
-    executed, or for a pass; otherwise it is kept in place and its path is
-    recorded, so the only copy of failure evidence is never deleted."""
-    outcome: dict = {"log": str(log) if log else None, "errors": []}
+    logs, collector output, the run's temporary tree) to L.children/.
+
+    The work area is removed only when every requested item was copied, or
+    when nothing was executed, or for a pass for which no copy was requested.
+    Otherwise it is kept in place and its path is recorded, so the only copy
+    of the evidence is never deleted. GIGE-MEL-QA-004: a requested copy that
+    failed keeps the work area even for a pass and sets complete=False, which
+    run() turns into a rejection (stage evidence-retention)."""
+    requested = bool(log and executed)
+    outcome: dict = {"log": str(log) if log else None, "requested": requested, "errors": []}
     copied = False
-    if log and executed:
+    if requested:
         try:
             root_output = work / ROOT_OUTPUT
             log.write_bytes(root_output.read_bytes() if root_output.is_file() else b"")
@@ -1634,12 +1652,14 @@ def retain(work: Path, log: Path | None, executed: bool, passed: bool) -> dict:
             copied = True
         except OSError as error:
             outcome["errors"].append(f"{type(error).__name__}: {error}")
-    if copied or passed or not executed:
+    outcome["complete"] = copied or not requested
+    if copied or not executed or (passed and not requested):
         shutil.rmtree(work, ignore_errors=True)
         outcome["work_area"] = "removed"
     else:
-        outcome["work_area"] = f"KEPT (only copy of the failure evidence): {work}"
-        print(f"instrumented-dependency TSan lane: failure evidence kept in {work}", file=sys.stderr)
+        kind = "evidence whose requested copy failed" if requested else "the failure evidence"
+        outcome["work_area"] = f"KEPT (only copy of {kind}): {work}"
+        print(f"instrumented-dependency TSan lane: evidence kept in {work}", file=sys.stderr)
     return outcome
 
 

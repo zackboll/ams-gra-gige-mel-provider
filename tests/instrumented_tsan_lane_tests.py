@@ -989,6 +989,32 @@ class CompiledAdmissionTests(unittest.TestCase):
         finally:
             lane.retire_tree = saved
 
+    def test_passing_run_whose_requested_evidence_cannot_be_written_is_rejected(self):
+        # GIGE-MEL-QA-004 (PR #81 review): every execution check passes, but
+        # the requested --log destination cannot be written. The run must be
+        # rejected, its record must say why, and the work area must be kept.
+        log = self.builds / "no-such-directory" / "pass.log"
+        with self.assertRaisesRegex(lane.LaneError, "requested evidence could not be retained"):
+            self.run_lane("good", log=log)
+        self.assertEqual((self.record["stage"], self.record["verdict"]), ("evidence-retention", "REJECTED"))
+        self.assertTrue(self.record["cleanup"]["complete"])
+        self.assertEqual(self.record["effective_flags"]["report_bugs"], "true")
+        retention = self.record["retention"]
+        self.assertEqual((retention["requested"], retention["complete"]), (True, False))
+        self.assertTrue(retention["errors"])
+        kept = retention["work_area"]
+        self.assertTrue(kept.startswith("KEPT"), kept)
+        work = Path(kept.split(": ", 1)[1])
+        self.assertIn("PROBE_COMPLETE", (work / lane.ROOT_OUTPUT).read_text(encoding="utf-8"))
+        self.assertTrue((work / "traces" / f"ld.{self.record['pid']}").is_file())
+        shutil.rmtree(work)
+        # The same passing run with a writable destination remains a pass.
+        log = self.builds / "pass.log"
+        self.assertEqual(self.run_lane("good", log=log)["verdict"], "PASS")
+        self.assertEqual((self.record["retention"]["complete"], self.record["retention"]["work_area"]),
+                         (True, "removed"))
+        self.assertIn("PROBE_COMPLETE", log.read_text(encoding="utf-8"))
+
     def test_complete_child_output_is_retained_on_failure(self):
         log = self.builds / "race.log"
         with self.assertRaises(lane.LaneError):
