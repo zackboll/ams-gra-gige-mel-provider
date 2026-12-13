@@ -161,8 +161,12 @@ pkg-config --exact-version="$ARAVIS_VERSION" aravis-0.8
 [[ "$(pkg-config --variable=prefix aravis-0.8)" == "$prefix" ]] || fail "pkg-config does not select $prefix"
 
 for library in libglib-2.0.so.0 libgio-2.0.so.0 libgobject-2.0.so.0 libgmodule-2.0.so.0 libaravis-0.8.so.0; do
-    nm -D --undefined-only "$prefix/lib/$library" | grep -q '__tsan_func_entry' ||
-        fail "$library is not TSan-instrumented"
+    # No pipe into `grep -q`: under pipefail, grep's early exit can kill nm
+    # with SIGPIPE (status 141), which would report an instrumented library
+    # as uninstrumented. QA-004-R1 measured this with Ubuntu 24.04's
+    # binutils 2.42 (251 of 300 trials). nm's own failure is still fatal.
+    symbols="$(nm -D --undefined-only "$prefix/lib/$library")" || fail "nm failed on $library"
+    [[ $'\n'"$symbols" == *[[:space:]]__tsan_func_entry* ]] || fail "$library is not TSan-instrumented"
 done
 
 tsan_runtime="$("$CC" -print-file-name=libtsan.so.2)"
