@@ -18,7 +18,12 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import instrumented_tsan_lane as lane
+# GIGE-MEL-QA-003-R1 retirement, retention and analyzer-bound cases run as
+# part of this guard suite (CTest instrumented_tsan_lane_guard).
+from instrumented_tsan_lane_cleanup_tests import (  # noqa: E402,F401
+    EvidenceRetentionTests, ProcessTreeRetirementTests, SelectedTimingAnalyzerTests)
 
 MARKER = lane.COMPLETION_COMBINED
 PATH = lane.CROSS_BACKEND
@@ -70,8 +75,22 @@ void spawn(const char* mark) {
     }
     for (;;) pause();
 }
+// QA-003-R1: the ROOT itself ignores SIGTERM (and keeps an own-session
+// grandchild), so retirement must escalate on the root as well.
+void stubborn(const char* mark) {
+    signal(SIGTERM, SIG_IGN);
+    spawn(mark);
+}
+// QA-003-R1 finding, exact shape: the root ignores SIGTERM and no other
+// member survives it. The reviewed runner then waited on the root unbounded.
+void ignore_term() {
+    signal(SIGTERM, SIG_IGN);
+    for (;;) pause();
+}
 int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "spawn") == 0) spawn(argv[2]);
+    if (argc == 3 && std::strcmp(argv[1], "stubborn") == 0) stubborn(argv[2]);
+    if (argc == 2 && std::strcmp(argv[1], "ignore-term") == 0) ignore_term();
     const char* mode = argc == 2 ? argv[1] : "";
     if (std::strcmp(mode, "race") == 0) race();
     if (std::strcmp(mode, "sleep") == 0) std::this_thread::sleep_for(std::chrono::seconds(20));
@@ -344,9 +363,9 @@ class ScenarioOrderAndCoverageTests(unittest.TestCase):
         timing = lane.CONTRACTS["aravis-selected-timing"]
         with tempfile.TemporaryDirectory() as empty:
             with self.assertRaisesRegex(lane.LaneError, "analyzer validation failed: .*exactly the three reports"):
-                lane.post_validate(timing, Path(empty), Path(lane.__file__).resolve().parents[1])
+                lane.post_validate(timing, Path(empty), Path(lane.__file__).resolve().parents[1], sys.executable)
         with self.assertRaisesRegex(lane.LaneError, "unknown post-run validation"):
-            lane.post_validate(replace(timing, post_validation="none"), Path("."), Path("."))
+            lane.post_validate(replace(timing, post_validation="none"), Path("."), Path("."), sys.executable)
 
     def test_runner_owned_variables_cannot_be_inherited(self):
         for key in ("GIGE_EVIDENCE_QUALIFICATION_RECORDS", "ARV_DEBUG"):
@@ -689,6 +708,9 @@ class CompiledAdmissionTests(unittest.TestCase):
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory()
         root = Path(cls.temp.name)
+        # QA-003-R1: a failed run without --log keeps its work area (the only
+        # copy of its evidence); these deliberate failures keep theirs here.
+        cls.saved_tempdir, tempfile.tempdir = tempfile.tempdir, str(root)
         cls.source = root / "src"
         cls.source.mkdir()
         (cls.source / "probe.cpp").write_text(PROBE, encoding="utf-8")
@@ -705,6 +727,7 @@ class CompiledAdmissionTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        tempfile.tempdir = cls.saved_tempdir
         cls.temp.cleanup()
 
     def exe(self, name: str) -> Path:
@@ -889,9 +912,82 @@ class CompiledAdmissionTests(unittest.TestCase):
                 os.kill(grandchild, 0)  # terminated AND reaped (no zombie left)
             self.assertIsNone(unrelated.poll(), "cleanup must not affect unrelated processes")
             self.assertEqual(lane.descendants(os.getpid()), [unrelated.pid])
+            self.assertTrue(self.record["cleanup"]["complete"])
+            self.assertEqual(self.record["cleanup"]["root"]["reaped_by"], "Popen")
         finally:
             unrelated.kill()
             unrelated.wait()
+
+    def test_compiled_root_alone_ignoring_sigterm_is_killed_and_reaped_within_the_bound(self):
+        # QA-003-R1 finding, exact shape: the instrumented root ignores SIGTERM
+        # and nothing else survives it. The reviewed runner stopped after
+        # SIGTERM and then called process.wait() without a timeout (it never
+        # returned under an outer watchdog; see the R1 validation record).
+        started = lane.time.monotonic()
+        with self.assertRaisesRegex(lane.LaneError, r"timed out after 2 s; .*root killed \(SIGKILL\), tree retired"):
+            self.run_lane("good", contract=replace(PROBE_CONTRACT, arguments=("ignore-term",)), timeout=2)
+        self.assertLess(lane.time.monotonic() - started, 2 + lane.CLEANUP_BOUND + 10)
+        cleanup = self.record["cleanup"]
+        self.assertTrue(cleanup["complete"], cleanup)
+        self.assertEqual([(e["pid"], e["signals"]) for e in cleanup["signalled"]], [(self.record["pid"], [15, 9])])
+        self.assertEqual((cleanup["root"]["returncode"], cleanup["root"]["reaped_by"]), (-9, "Popen"))
+        self.assertEqual(lane.descendants(os.getpid()), [])
+
+    def test_compiled_root_ignoring_sigterm_is_killed_and_reaped_within_the_bound(self):
+        # The instrumented root ignores SIGTERM and keeps an own-session
+        # grandchild that ignores it too.
+        mark = self.builds / "stubborn-grandchild.pid"
+        tree = replace(PROBE_CONTRACT, arguments=("stubborn", str(mark)), timeout=60)
+        log = self.builds / "stubborn.log"
+        started = lane.time.monotonic()
+        with self.assertRaisesRegex(lane.LaneError, r"timed out after 1 s; .*root killed \(SIGKILL\), tree retired"):
+            self.run_lane("good", contract=tree, timeout=1, log=log)
+        self.assertLess(lane.time.monotonic() - started, 1 + lane.CLEANUP_BOUND + 10)
+        cleanup = self.record["cleanup"]
+        self.assertTrue(cleanup["complete"], cleanup)
+        self.assertEqual((cleanup["root"]["returncode"], cleanup["root"]["reaped_by"]), (-9, "Popen"))
+        root = cleanup["root"]["pid"]
+        self.assertEqual([e["signals"] for e in cleanup["signalled"] if e["pid"] == root], [[15, 9]])
+        for pid in (root, int(mark.read_text())):
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+        self.assertEqual(lane.descendants(os.getpid()), [])
+        self.assertEqual(self.record["retention"]["work_area"], "removed")
+        self.assertTrue(Path(f"{log}.ld.{root}").is_file())
+
+    def test_cleanup_failure_rejects_and_retains_all_evidence(self):
+        # Retirement itself raises: the run is rejected for the cleanup error,
+        # the root is still killed and reaped, and the output, loader traces
+        # and work area are retained (the work area is kept when not copied).
+        saved = lane.retire_tree
+
+        def broken(process, exclude):
+            raise RuntimeError("injected cleanup failure")
+        mark = self.builds / "broken-grandchild.pid"
+        tree = replace(PROBE_CONTRACT, arguments=("stubborn", str(mark)), timeout=60)
+        log = self.builds / "broken.log"
+        lane.retire_tree = broken
+        try:
+            with self.assertRaisesRegex(lane.LaneError, "cleanup raised RuntimeError: injected cleanup failure"):
+                self.run_lane("good", contract=tree, timeout=1, log=log)
+            self.assertEqual((self.record["stage"], self.record["verdict"]), ("execution", "REJECTED"))
+            self.assertFalse(self.record["cleanup"]["complete"])
+            self.assertEqual(self.record["cleanup"]["root"]["reaped_by"], "Popen")
+            self.assertIn("Available flags for ThreadSanitizer", log.read_text(encoding="utf-8"))
+            self.assertTrue(Path(f"{log}.ld.{self.record['pid']}").is_file())
+            self.assertTrue((Path(f"{log}.children") / "traces" / f"ld.{self.record['pid']}").is_file())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(mark.read_text()), 0)
+            # Without --log the work area is the only copy: it is kept.
+            with self.assertRaises(lane.LaneError):
+                self.run_lane("good", contract=tree, timeout=1)
+            kept = self.record["retention"]["work_area"]
+            self.assertTrue(kept.startswith("KEPT"), kept)
+            work = Path(kept.split(": ", 1)[1])
+            self.assertTrue((work / lane.ROOT_OUTPUT).is_file())
+            shutil.rmtree(work)
+        finally:
+            lane.retire_tree = saved
 
     def test_complete_child_output_is_retained_on_failure(self):
         log = self.builds / "race.log"

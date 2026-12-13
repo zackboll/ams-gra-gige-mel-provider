@@ -504,9 +504,23 @@ descendants. No sanitizer suppression was active in that declared scope.
 ## Final source
 
 - Tested commit: `d4352134864f23677a881bed0250c5325165ebf0`.
-- The commit after it changes **only** this record and
+- The commit after it, `a807d1d`, changes **only** this record and
   `docs/qualification-evidence.md`. These are documentation-only changes,
-  and no code, build or test file changed after the tested commit. The final
-  head and its hosted checks are recorded in the pull request.
+  and no code, build or test file changed after the tested commit.
 
-Local disposition: **READY_FOR_INDEPENDENT_REVIEW**.
+Local disposition at `a807d1d`: READY_FOR_INDEPENDENT_REVIEW.
+
+## Review correction (QA-003-R1)
+
+Independent review of `a807d1d` found a blocking P2 defect in the runner's
+process-tree cleanup: a root that survived `SIGTERM` was waited for without a
+bound. [QA-003-R1](GIGE-MEL-QA-003-R1-validation.md) demonstrates the defect
+against `a807d1d`, corrects it, and requalifies at a new tested commit. That
+requalification covers:
+
+- the complete matrix three times;
+- three child-timeout controls and three child-race controls;
+- the focused QA-001/QA-002 regressions and the guard suite.
+
+The campaigns above remain the QA-003 record of the reviewed runner. QA-003
+is qualified at the R1 tested commit.

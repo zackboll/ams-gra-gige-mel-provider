@@ -209,6 +209,14 @@ these are kept on failure too.
 
 ## Timeout cleanup
 
+> **Superseded by [QA-003-R1](GIGE-MEL-QA-003-R1-design.md).** Review of
+> `a807d1d` found that this cleanup excluded the root from its completion
+> check, never escalated the root, and then waited on it without a timeout.
+> A root that survived `SIGTERM` left the runner waiting forever. R1 retires
+> the root through `Popen` and every member within one bound, rejects
+> incomplete retirement, and retains failure evidence. The description
+> below is the QA-003 design as originally qualified.
+
 The collector starts each diagnostic in a new session. Killing the root's
 process group therefore does not reach it. The runner now:
 

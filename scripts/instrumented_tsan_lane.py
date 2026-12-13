@@ -26,6 +26,13 @@ qualification of every native process E3 launches (each with its own loader
 trace, hook bindings, flag dump, dependencies, exit status and output), with
 bounded termination and reaping of the whole process tree.
 
+GIGE-MEL-QA-003-R1 completes the bounded execution contract. Every wait is
+bounded. The root is signalled, escalated to SIGKILL when needed and reaped
+through its Popen object. Adopted descendants are reaped by PID. An
+unretired process or a cleanup error rejects the run explicitly, and failure
+evidence is retained on every exit path. The selected-timing analyzer runs
+under a documented deadline and is recorded as uninstrumented orchestration.
+
 It never accepts any sanitizer report and is not an exception mechanism. Symbol
 and DWARF inspection cannot prove that every instruction of every translation
 unit was instrumented (see docs/tasks/GIGE-MEL-QA-001-R1-design.md).
@@ -801,8 +808,17 @@ def verify_output(returncode, output: str, contract: Contract) -> None:
 
 GVCP_PORT = 3956
 PORT_LOCK = Path(tempfile.gettempdir()) / "gige-mel-gvcp-3956.lock"
+# GIGE-MEL-QA-003-R1 process-tree retirement bounds (seconds, monotonic):
+# SIGTERM to the root and every member, CLEANUP_GRACE to exit, then SIGKILL to
+# everything still alive; retirement (root reaped through Popen, every member
+# gone or reaped) must be complete CLEANUP_BOUND after the first signal.
 CLEANUP_GRACE = 2.0
 CLEANUP_BOUND = 15.0
+CLEANUP_POLL = 0.02
+# Last-resort bound on reaping a SIGKILLed root when retirement itself raised.
+ROOT_REAP_BOUND = 5.0
+# The root's combined output, written directly into the run's work area.
+ROOT_OUTPUT = "root-output.txt"
 
 
 def set_child_subreaper(enabled: bool) -> None:
@@ -813,8 +829,8 @@ def set_child_subreaper(enabled: bool) -> None:
         raise LaneError("PR_SET_CHILD_SUBREAPER failed")
 
 
-def process_table() -> dict[int, tuple[int, int, str]]:
-    """pid -> (ppid, pgid, state) from /proc."""
+def process_table() -> dict[int, tuple[int, int, str, int]]:
+    """pid -> (ppid, pgid, state, start time in clock ticks) from /proc."""
     table = {}
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
@@ -824,7 +840,7 @@ def process_table() -> dict[int, tuple[int, int, str]]:
         except OSError:
             continue
         fields = stat[stat.rfind(")") + 2:].split()
-        table[int(entry)] = (int(fields[1]), int(fields[2]), fields[0])
+        table[int(entry)] = (int(fields[1]), int(fields[2]), fields[0], int(fields[19]))
     return table
 
 
@@ -833,11 +849,22 @@ def descendants(ancestor: int, table: dict | None = None) -> list[int]:
     found, frontier = [], [ancestor]
     while frontier:
         parent = frontier.pop()
-        for pid, (ppid, _, _) in table.items():
+        for pid, (ppid, *_) in table.items():
             if ppid == parent and pid not in found:
                 found.append(pid)
                 frontier.append(pid)
     return found
+
+
+def preexisting() -> dict[int, int]:
+    """The runner's descendants before a run, keyed pid -> start time, so a
+    recycled PID is never mistaken for one of them (QA-003-R1)."""
+    table = process_table()
+    return {pid: table[pid][3] for pid in descendants(os.getpid(), table)}
+
+
+def excluded(pid: int, start: int, exclude: dict[int, int]) -> bool:
+    return exclude.get(pid) == start
 
 
 def command_line(pid: int) -> list[str]:
@@ -847,56 +874,205 @@ def command_line(pid: int) -> list[str]:
         return []
 
 
-def tree_members(exclude: set[int]) -> list[int]:
-    """Live or zombie descendants of this runner that are not in EXCLUDE (the
-    runner's pre-existing children: never part of the qualification tree)."""
-    return [p for p in descendants(os.getpid()) if p not in exclude]
+def tree_members(exclude: dict[int, int], table: dict | None = None) -> list[int]:
+    """Live or zombie processes of the qualification tree: descendants of this
+    runner that are neither one of EXCLUDE (the runner's pre-existing
+    descendants, pid -> start time; never part of the run) nor below one. As
+    a child subreaper the runner adopts orphans (e.g. the collector's
+    own-session diagnostics), so they remain members. Includes the root while
+    it exists."""
+    table = table if table is not None else process_table()
+    found, frontier = [], [os.getpid()]
+    while frontier:
+        parent = frontier.pop()
+        for pid, (ppid, _, _, start) in table.items():
+            if ppid == parent and not excluded(pid, start, exclude) and pid not in found:
+                found.append(pid)
+                frontier.append(pid)
+    return found
 
 
-def reap_tree(timeout: float, exclude: set[int], root: int) -> list[int]:
-    """Reap exited tree members re-parented to this runner (the root is left
-    to Popen); return the members still alive when the bound expires."""
-    end = time.monotonic() + timeout
-    while True:
-        table = process_table()
-        for pid in tree_members(exclude):
-            if pid != root and table.get(pid, (0, 0, ""))[0] == os.getpid() and table[pid][2] == "Z":
-                try:
-                    os.waitpid(pid, os.WNOHANG)
-                except ChildProcessError:
-                    pass
-        table = process_table()
-        pending = [p for p in tree_members(exclude) if p != root and p in table]
-        live = [p for p in pending if table[p][2] != "Z"]
-        if not pending or time.monotonic() >= end:
-            return live
-        time.sleep(0.05)
+def in_tree(pid: int, exclude: dict[int, int]) -> bool:
+    """Whether PID descends from this runner without passing through an
+    excluded process, re-read from /proc (parent chain)."""
+    me, seen = os.getpid(), set()
+    while pid not in seen and pid > 1:
+        seen.add(pid)
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            return False
+        fields = stat[stat.rfind(")") + 2:].split()
+        if excluded(pid, int(fields[19]), exclude):
+            return False
+        pid = int(fields[1])
+        if pid == me:
+            return True
+    return False
 
 
-def terminate_descendants(exclude: set[int], root: int) -> list[dict]:
-    """Bounded cleanup of the qualification process tree ONLY: SIGTERM, grace,
-    SIGKILL. Each own-session/group leader (an evidence-collector diagnostic)
-    is signalled as a group, so its own descendants are included. Unrelated
-    processes and the runner's pre-existing children are never targeted."""
-    killed: list[dict] = []
-    for sig, wait in ((15, CLEANUP_GRACE), (9, CLEANUP_BOUND)):
-        table = process_table()
-        for pid in tree_members(exclude):
-            if table.get(pid, (0, 0, "Z"))[2] == "Z":
-                continue
-            if sig == 15:
-                killed.append({"pid": pid, "argv": command_line(pid)})
+def signal_member(pid: int, sig: int, exclude: dict[int, int]) -> bool:
+    """Signal ONE non-root tree member through a pidfd. The descriptor pins
+    the process, and membership is re-verified once it is held, so a recycled
+    PID of an unrelated process is never signalled. False if it is gone or no
+    longer a member."""
+    import signal as signals
+    try:
+        fd = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return False
+    try:
+        if not in_tree(pid, exclude):
+            return False
+        signals.pidfd_send_signal(fd, sig)
+        return True
+    except ProcessLookupError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def reap_adopted(exclude: dict[int, int], root: int, table: dict) -> list[int]:
+    """Reap exited members that are children of this runner (adopted orphans),
+    each by its own PID; never waitpid(-1). The root is NEVER reaped here: it
+    stays owned by its Popen object, which alone reaps it."""
+    reaped = []
+    for pid in tree_members(exclude, table):
+        if pid != root and table[pid][0] == os.getpid() and table[pid][2] == "Z":
             try:
-                if table[pid][1] == pid:
-                    os.killpg(pid, sig)
-                else:
-                    os.kill(pid, sig)
-            except ProcessLookupError:
+                if os.waitpid(pid, os.WNOHANG)[0] == pid:
+                    reaped.append(pid)
+            except ChildProcessError:
                 pass
-        if not reap_tree(wait, exclude, root):
-            return killed
-    raise LaneError("process-tree cleanup failed: descendants survived SIGKILL: "
-                    + ", ".join(str(p) for p in reap_tree(0, exclude, root)))
+    return reaped
+
+
+def retire_tree(process: subprocess.Popen, exclude: dict[int, int], grace: float | None = None,
+                bound: float | None = None) -> dict:
+    """GIGE-MEL-QA-003-R1 bounded retirement of the WHOLE qualification tree:
+    the root, owned and reaped only through PROCESS (Popen), and every other
+    member, including adopted descendants (reaped here by PID).
+
+    SIGTERM goes to the live root and every live member (and to members that
+    appear later), then after GRACE SIGKILL goes to everything still alive,
+    repeated until retirement. Every wait is a non-blocking poll against one
+    monotonic deadline, BOUND after the start. Retirement is complete only
+    when the root has been reaped by Popen and no member, live or zombie,
+    remains. Survivors never raise here: the outcome is returned and the
+    caller rejects an incomplete retirement explicitly."""
+    grace = CLEANUP_GRACE if grace is None else grace
+    bound = CLEANUP_BOUND if bound is None else bound
+    started = time.monotonic()
+    root = process.pid
+    exited_before = process.poll() is not None
+    signalled: dict[int, dict] = {}
+    adopted: set[int] = set()
+    reaped: set[int] = set()
+
+    def note(pid: int, sig: int, argv: list[str]) -> None:
+        entry = signalled.setdefault(pid, {"pid": pid, "argv": argv, "root": pid == root, "signals": []})
+        entry["signals"].append(sig)
+
+    def signal_all(sig: int, new_only: bool) -> None:
+        # Popen.send_signal polls first, so a reaped root (whose PID could be
+        # reused) is never signalled; an unreaped root's PID cannot be reused.
+        if process.poll() is None and not (new_only and root in signalled):
+            argv = command_line(root)
+            process.send_signal(sig)
+            note(root, sig, argv)
+        table = process_table()
+        for pid in tree_members(exclude, table):
+            if pid == root or table[pid][2] == "Z" or (new_only and pid in signalled):
+                continue
+            argv = command_line(pid)
+            if signal_member(pid, sig, exclude):
+                note(pid, sig, argv)
+
+    def retired() -> bool:
+        process.poll()
+        table = process_table()
+        adopted.update(p for p in tree_members(exclude, table) if p != root and table[p][0] == os.getpid())
+        reaped.update(reap_adopted(exclude, root, table))
+        return process.returncode is not None and not [p for p in tree_members(exclude) if p != root]
+
+    escalated_at = None
+    if not retired():
+        signal_all(15, new_only=False)
+        while not retired():
+            elapsed = time.monotonic() - started
+            if elapsed >= bound:
+                break
+            if elapsed >= grace:
+                escalated_at = escalated_at if escalated_at is not None else round(elapsed, 3)
+                signal_all(9, new_only=False)
+            else:
+                signal_all(15, new_only=True)
+            time.sleep(CLEANUP_POLL)
+    table = process_table()
+    survivors = [{"pid": p, "ppid": table[p][0], "state": table[p][2], "argv": command_line(p)}
+                 for p in tree_members(exclude, table) if p != root]
+    if process.returncode is None:
+        survivors.insert(0, {"pid": root, "root": True, "state": table.get(root, (0, 0, "?"))[2],
+                             "argv": command_line(root)})
+    root_signals = signalled.get(root, {}).get("signals", [])
+    disposition = ("exited before cleanup" if exited_before else "NOT REAPED" if process.returncode is None
+                   else "killed (SIGKILL)" if 9 in root_signals else "terminated (SIGTERM)")
+    return {"complete": not survivors, "grace_seconds": grace, "bound_seconds": bound,
+            "seconds": round(time.monotonic() - started, 3), "escalated_to_sigkill_at": escalated_at,
+            "root": {"pid": root, "disposition": disposition, "returncode": process.returncode,
+                     "reaped_by": "Popen" if process.returncode is not None else None},
+            "signalled": list(signalled.values()), "adopted": sorted(adopted), "reaped_adopted": sorted(reaped),
+            "survivors": survivors}
+
+
+def emergency_retirement(process: subprocess.Popen, exclude: dict[int, int], error: BaseException) -> dict:
+    """retire_tree() itself raised. Best effort, still bounded: SIGKILL the
+    root through Popen and reap it within ROOT_REAP_BOUND, SIGKILL every
+    member still found, then record what remains. Always incomplete: a
+    cleanup error rejects the run whatever happened afterwards."""
+    started = time.monotonic()
+    notes: list[str] = []
+    survivors: list[dict] = []
+    try:
+        if process.poll() is None:
+            process.kill()
+    except OSError as failure:
+        notes.append(f"root: {type(failure).__name__}: {failure}")
+    try:
+        # Poll (never block) until the root is reaped and no member remains,
+        # or ROOT_REAP_BOUND expires: SIGKILL live members, reap adopted ones.
+        while True:
+            process.poll()
+            table = process_table()
+            for pid in tree_members(exclude, table):
+                if pid != process.pid and table[pid][2] != "Z":
+                    signal_member(pid, 9, exclude)
+            reap_adopted(exclude, process.pid, table)
+            table = process_table()
+            survivors = [{"pid": p, "ppid": table[p][0], "state": table[p][2], "argv": command_line(p)}
+                         for p in tree_members(exclude, table) if p != process.pid]
+            if (process.returncode is not None and not survivors) or time.monotonic() - started >= ROOT_REAP_BOUND:
+                break
+            time.sleep(CLEANUP_POLL)
+    except Exception as failure:  # noqa: BLE001 - recorded; the run is rejected regardless
+        notes.append(f"members: {type(failure).__name__}: {failure}")
+    if process.returncode is None:
+        survivors.insert(0, {"pid": process.pid, "root": True, "state": "?", "argv": command_line(process.pid)})
+    return {"complete": False, "error": f"{type(error).__name__}: {error}", "emergency_notes": notes,
+            "seconds": round(time.monotonic() - started, 3), "bound_seconds": ROOT_REAP_BOUND,
+            "root": {"pid": process.pid, "disposition": "emergency SIGKILL" if process.returncode is not None
+                     else "NOT REAPED", "returncode": process.returncode,
+                     "reaped_by": "Popen" if process.returncode is not None else None},
+            "signalled": [], "adopted": [], "reaped_adopted": [], "survivors": survivors}
+
+
+def cleanup_failure(outcome: dict) -> str:
+    """The explicit rejection reason for an incomplete retirement."""
+    names = ", ".join(f"{'root ' if s.get('root') else ''}{s['pid']} [{s['state']}] "
+                      f"{' '.join(s['argv'][:2])[:80]}" for s in outcome["survivors"])
+    error = f"; cleanup raised {outcome['error']}" if outcome.get("error") else ""
+    return (f"process-tree cleanup INCOMPLETE after {outcome['seconds']} s (bound {outcome['bound_seconds']} s)"
+            f"{error}: {len(outcome['survivors'])} process(es) not retired" + (f": {names}" if names else ""))
 
 
 def udp_port_holders(port: int = GVCP_PORT) -> list[str]:
@@ -1190,54 +1366,93 @@ def child_environment(environment: dict[str, str], contract: Contract, prefix: P
     return env
 
 
+@dataclass
+class Execution:
+    """One bounded execution: the root's own status within the deadline (None
+    on timeout), its complete output, and the process-tree retirement outcome."""
+    returncode: int | None
+    raw: str
+    seconds: float
+    pid: int
+    cleanup: dict
+    process: subprocess.Popen | None = field(default=None, repr=False)  # the root's owner (Popen)
+
+
 def execute(admitted: Admitted, contract: Contract, env: dict, timeout: int,
-            extra: tuple[str, ...] = (), cleanup: list | None = None) -> tuple[int | None, str, float, int]:
-    """Run the admitted inode. As a child subreaper the runner adopts every
-    orphaned descendant; after the root exits (or on timeout) the whole
-    remaining tree, including own-session diagnostics, is terminated and
-    reaped within a bound. Survivors are recorded in CLEANUP (QA-003)."""
+            extra: tuple[str, ...], output: Path) -> Execution:
+    """Run the admitted inode with every wait bounded (QA-003-R1).
+
+    As a child subreaper the runner adopts every orphaned descendant. After
+    the root exits, or when the deadline expires, retire_tree() retires the
+    whole tree (root through Popen, adopted members by PID) within
+    CLEANUP_BOUND. If retirement itself raises, emergency_retirement() still
+    kills and reaps the root within a bound. Output goes to OUTPUT, a file in
+    the run's work area (not a pipe: an orphan holding the descriptor can never
+    block collection), so it is retained whatever happens afterwards."""
     started = time.monotonic()
-    before = set(descendants(os.getpid()))
+    before = preexisting()
     set_child_subreaper(True)
     try:
-        # stdout goes to a file, not a pipe: an orphaned grandchild holding the
-        # descriptor can never block collection of the root's output.
-        with tempfile.TemporaryFile() as out:
+        with open(output, "wb") as out:
             process = subprocess.Popen([admitted.path, *contract.arguments, *extra],
                                        executable=f"/proc/self/fd/{admitted.fd}", pass_fds=(admitted.fd,),
                                        cwd=os.path.dirname(admitted.path), env=env, stdout=out,
                                        stderr=subprocess.STDOUT, start_new_session=True)
+        returncode = None
+        try:
+            returncode = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            pass
+        finally:
             try:
-                returncode = process.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                returncode = None
-            finally:
-                survivors = terminate_descendants(before, process.pid)
-                if process.returncode is None:
-                    process.wait()
-                if cleanup is not None:
-                    cleanup.extend(survivors)
-            out.seek(0)
-            raw = out.read()
+                outcome = retire_tree(process, before)
+            except Exception as error:  # noqa: BLE001 - converted into an explicit rejection
+                outcome = emergency_retirement(process, before, error)
     finally:
         set_child_subreaper(False)
-    return returncode, raw.decode(errors="replace"), time.monotonic() - started, process.pid
+    raw = output.read_bytes().decode(errors="replace")
+    return Execution(returncode, raw, time.monotonic() - started, process.pid, outcome, process)
 
 
-def post_validate(contract: Contract, output_directory: Path, home: Path) -> str:
-    """Fixed post-run functional validation of the runner-created directory."""
+def build_python(build: Path) -> str:
+    """The interpreter the build tree records (CTest's ${Python3_EXECUTABLE})."""
+    cache = read_cache(build)
+    python = cache.get("_Python3_EXECUTABLE") or cache.get("Python3_EXECUTABLE", "")
+    if not python or not os.path.isfile(python):
+        raise LaneError("build tree records no Python3 interpreter for orchestration")
+    return python
+
+
+def post_validate(contract: Contract, output_directory: Path, home: Path, python: str,
+                  observed: dict | None = None, timeout: float | None = None) -> str:
+    """Fixed post-run functional validation of the runner-created directory.
+
+    QA-003-R1: the shared validate() of tests/aravis_selected_timing_compatibility.py
+    runs the analyzer under PYTHON (the build's recorded interpreter, as in
+    CTest) with that module's documented ANALYZER_TIMEOUT. OBSERVED receives
+    the invocation as UNINSTRUMENTED orchestration (interpreter, compatibility
+    script and analyzer paths with SHA-256, argv, deadline, status, duration
+    and outcome), on failure too. A timeout or a failed check rejects."""
+    observed = {} if observed is None else observed
     if contract.post_validation != "selected-timing":
         raise LaneError(f"unknown post-run validation {contract.post_validation!r}")
     import importlib.util
     path = home / "tests" / "aravis_selected_timing_compatibility.py"
     spec = importlib.util.spec_from_file_location("aravis_selected_timing_compatibility", path)
-    if spec is None or spec.loader is None:
+    if spec is None or spec.loader is None or not path.is_file():
         raise LaneError(f"selected-timing analyzer validation unavailable: {path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    deadline = module.ANALYZER_TIMEOUT if timeout is None else timeout
+    observed.update(role="selected-timing-analyzer", tsan_instrumented=False,
+                    interpreter={"path": python, "sha256": sha256_path(python)},
+                    compatibility_script={"path": str(path), "sha256": sha256_path(path)},
+                    script={"path": str(module.ANALYZER), "sha256": sha256_path(module.ANALYZER)})
+    observed["invocation"] = invocation = {}
     try:
-        summary = module.validate(output_directory)
+        summary = module.validate(output_directory, python=python, timeout=deadline, observed=invocation)
     except SystemExit as failure:
+        invocation.setdefault("outcome", "rejected before the analyzer ran")
         raise LaneError(f"selected-timing analyzer validation failed: {failure}") from None
     if not isinstance(summary, str) or not summary.startswith("Selected observer/analyzer: 3 reports validated"):
         raise LaneError("selected-timing analyzer validation produced no result")
@@ -1250,11 +1465,8 @@ def e3_context(contract: Contract, build: Path, repository: Path, prefix: Path, 
     the root) and fix the interpreter/script identities of the orchestration."""
     diagnostic = admit(replace(contract, executable="gige_mel_aravis_diagnostic"),
                        build / "gige_mel_aravis_diagnostic", prefix, repository)
-    cache = read_cache(build)
-    python = cache.get("_Python3_EXECUTABLE") or cache.get("Python3_EXECUTABLE", "")
-    if not python or not os.path.isfile(python):
-        raise LaneError("build tree records no Python3 interpreter for E3 orchestration")
-    script = str(Path(cache.get("CMAKE_HOME_DIRECTORY") or repository) / "scripts" / "aravis_evidence.py")
+    python = build_python(build)
+    script = str(Path(read_cache(build).get("CMAKE_HOME_DIRECTORY") or repository) / "scripts" / "aravis_evidence.py")
     return ChildContext(prefix, digests, build, repository, runtime, runtime_hooks(runtime), traces,
                         diagnostic.path, python, script), diagnostic
 
@@ -1296,8 +1508,8 @@ def run(contract: Contract, executable: Path, prefix: Path, environment: dict[st
                       "required_libraries": list(contract.libraries), "tsan_options": TSAN_OPTIONS,
                       "stage": "admission", "verdict": "REJECTED"}
     admitted = diagnostic = None
+    executed = False
     work = Path(tempfile.mkdtemp(prefix="gige-tsan-lane-"))
-    retained = Path(f"{log}.children") if log else None
     try:
         verify_environment(environment)
         digests = provenance(prefix)
@@ -1324,33 +1536,35 @@ def run(contract: Contract, executable: Path, prefix: Path, environment: dict[st
         extra = (str(outdir),) if contract.output_directory else ()
         evidence["stage"] = "execution"
         deadline = timeout or contract.timeout
-        cleanup: list = []
         with PortLock(contract.udp_3956):
             verify_unchanged(admitted)
             if diagnostic:
                 verify_unchanged(diagnostic)
-            returncode, raw, seconds, pid = execute(admitted, contract, env, deadline, extra, cleanup)
-            evidence.update(returncode=returncode, seconds=round(seconds, 3), pid=pid, deadline=deadline,
-                            terminated_descendants=cleanup)
+            executed = True
+            result = execute(admitted, contract, env, deadline, extra, work / ROOT_OUTPUT)
+            returncode, raw, pid, cleanup = result.returncode, result.raw, result.pid, result.cleanup
+            evidence.update(returncode=returncode, seconds=round(result.seconds, 3), pid=pid, deadline=deadline,
+                            cleanup=cleanup,
+                            terminated_descendants=[{"pid": s["pid"], "argv": s["argv"]} for s in cleanup["signalled"]])
             if contract.udp_3956:
                 evidence["udp_3956_after"] = await_port_free(5)
-        if log:
-            log.write_text(raw)
-        if retained:
-            # Every trace, launch record, per-launch log and collector output,
-            # before any check (retained on failure too).
-            shutil.copytree(work, retained, dirs_exist_ok=True)
-            for item in traces.glob("ld.*"):
-                Path(f"{log}.{item.name}").write_bytes(item.read_bytes())
+        if not cleanup["complete"]:
+            # QA-003-R1: an unretired root or member (or a cleanup error)
+            # rejects the run before anything else is concluded.
+            raise LaneError((f"timed out after {deadline} s; " if returncode is None else "")
+                            + cleanup_failure(cleanup))
         trace = process_trace(traces, pid)
         verify_unchanged(admitted)
         if diagnostic:
             verify_unchanged(diagnostic)
         if returncode is None:
             # A hang in any descendant (e.g. a collector-launched diagnostic)
-            # fails the run; the record names what had to be terminated.
-            raise LaneError(f"timed out after {deadline} s; terminated {len(cleanup)} descendant process(es)"
-                            + (f": {' '.join(cleanup[0]['argv'][:4])}" if cleanup else ""))
+            # fails the run; the record names what had to be terminated
+            # (the root first) and how the tree was retired.
+            signalled = cleanup["signalled"]
+            raise LaneError(f"timed out after {deadline} s; terminated {len(signalled)} descendant process(es)"
+                            + (f": {' '.join(signalled[0]['argv'][:4])}" if signalled else "")
+                            + f"; root {cleanup['root']['disposition']}, tree retired in {cleanup['seconds']} s")
         if contract.udp_3956 and evidence["udp_3956_after"]:
             raise LaneError(f"UDP {GVCP_PORT} still bound after the run: {evidence['udp_3956_after']}")
         if contract.single_process:
@@ -1378,23 +1592,55 @@ def run(contract: Contract, executable: Path, prefix: Path, environment: dict[st
             evidence["children"] = verify_e3_children(ctx, records, pid)
         if contract.post_validation:
             evidence["stage"] = "post-validation"
-            evidence["post_validation"] = post_validate(contract, outdir, repository_home(build, repository))
+            evidence["post_validation_orchestration"] = analyzer = {}
+            evidence["post_validation"] = post_validate(contract, outdir, repository_home(build, repository),
+                                                        build_python(build), analyzer)
         if contract.negative_control:
             evidence["stage"] = "control-undetected"
             raise LaneError("deliberate race control completed WITHOUT a sanitizer report (detection failed)")
         evidence.update(stage="complete", verdict="PASS")
         return evidence
-    except LaneError as error:
-        evidence["reason"] = str(error)
+    except BaseException as error:
+        evidence["reason"] = str(error) if isinstance(error, LaneError) else f"{type(error).__name__}: {error}"
         raise
     finally:
         if admitted:
             os.close(admitted.fd)
         if diagnostic:
             os.close(diagnostic.fd)
-        shutil.rmtree(work, ignore_errors=True)
+        evidence["retention"] = retain(work, log, executed, evidence["verdict"] == "PASS")
         if record:
             record.write_text(json.dumps(evidence, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def retain(work: Path, log: Path | None, executed: bool, passed: bool) -> dict:
+    """QA-003-R1 evidence retention, run on EVERY exit path (including a
+    cleanup error). With --log L: the root output to L, each loader trace to
+    L.ld.<pid> and the complete work area (traces, launch records, per-launch
+    logs, collector output, the run's temporary tree) to L.children/. The
+    work area is removed only once every item was copied, or when nothing was
+    executed, or for a pass; otherwise it is kept in place and its path is
+    recorded, so the only copy of failure evidence is never deleted."""
+    outcome: dict = {"log": str(log) if log else None, "errors": []}
+    copied = False
+    if log and executed:
+        try:
+            root_output = work / ROOT_OUTPUT
+            log.write_bytes(root_output.read_bytes() if root_output.is_file() else b"")
+            shutil.copytree(work, Path(f"{log}.children"), dirs_exist_ok=True)
+            for item in (work / "traces").glob("ld.*"):
+                shutil.copyfile(item, f"{log}.{item.name}")
+            outcome["children"] = f"{log}.children"
+            copied = True
+        except OSError as error:
+            outcome["errors"].append(f"{type(error).__name__}: {error}")
+    if copied or passed or not executed:
+        shutil.rmtree(work, ignore_errors=True)
+        outcome["work_area"] = "removed"
+    else:
+        outcome["work_area"] = f"KEPT (only copy of the failure evidence): {work}"
+        print(f"instrumented-dependency TSan lane: failure evidence kept in {work}", file=sys.stderr)
+    return outcome
 
 
 def main() -> int:

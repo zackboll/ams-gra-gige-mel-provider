@@ -336,10 +336,12 @@ if(BUILD_TESTING)
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/pleora_tsan_exception_tests.py)
   set_tests_properties(pleora_tsan_exception_guard PROPERTIES TIMEOUT 30)
   # GIGE-MEL-QA-001 SDK-free fail-closed checks for the opt-in instrumented
-  # Aravis/GLib TSan lane runner; never launches a native test.
+  # Aravis/GLib TSan lane runner; never launches a native test. QA-003-R1 adds
+  # bounded process-tree retirement cases (about 35 s locally in total), so
+  # the bound allows slower hosted runners.
   add_test(NAME instrumented_tsan_lane_guard
     COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/instrumented_tsan_lane_tests.py)
-  set_tests_properties(instrumented_tsan_lane_guard PROPERTIES TIMEOUT 60)
+  set_tests_properties(instrumented_tsan_lane_guard PROPERTIES TIMEOUT 120)
   add_test(NAME gentl_default_isolation
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/gentl_isolation_tests.py)
   set_tests_properties(gentl_default_isolation PROPERTIES TIMEOUT 30)
