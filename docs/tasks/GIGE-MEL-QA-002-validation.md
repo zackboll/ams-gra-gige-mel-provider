@@ -110,17 +110,18 @@ is consistent with these runs and is preserved unchanged.
 ## Corrected focused unsuppressed campaign (campaign C)
 
 **Build.** Tree `build/qa002/build/fixture-tsan`, configured from this
-repository at commit `0107770756343a0aef97aee3de9ab91c4f46ea72` (the
-implementation commit). Later commits change only documentation, guard tests
-and a comment in `tsan_gige_loopback_sdk.cpp`, which is not part of this
-target. Settings: Debug, `GIGE_MEL_SANITIZERS=thread`,
+repository. The campaign below ran first at the implementation commit
+`0107770756343a0aef97aee3de9ab91c4f46ea72` (C-a). It was then repeated in full
+at `91b2ad582ae8536bf6679d11e95a33642761f51b` (C-b, the final source commit,
+tree `1291e598…`) after hosted Clang rejected an unused constant (see
+[Hosted CI](#hosted-ci)). Settings: Debug, `GIGE_MEL_SANITIZERS=thread`,
 `GIGE_MEL_BUILD_ARAVIS=ON`, `GIGE_MEL_BUILD_PLEORA=OFF`,
 `GIGE_MEL_ARAVIS_UNSUPPRESSED_LOOPBACK=ON`, with pkg-config resolved from the
 instrumented prefix.
 
-**Executable.** `aravis_gige_loopback_unsuppressed_tests`, SHA-256
+**Executable.** `aravis_gige_loopback_unsuppressed_tests` (C-a SHA-256
 `3b4e1ad26c10ad8cc4410df8b63e7e0df2308bc679a9c8f09a60de290240be67`, Build ID
-`f19ff43717e5…`. It has 12 instrumented project units, including
+`f19ff43717e5…`; C-b below). It has 12 instrumented project units, including
 `tests/aravis_gige_loopback_contract.cpp` and
 `tests/support/aravis_gv_loopback.cpp`. It does **not** include
 `tsan_gige_loopback_sdk.cpp`. `libgige_mel_provider.so.0.1.0` (20 instrumented
@@ -133,7 +134,8 @@ scenarios and 1 socket-audit case. **E3 is excluded.** Completion line:
 
 | Runs | Runner verdict | Reports | Exit | Child seconds | Deadline |
 | ---: | --- | ---: | ---: | --- | ---: |
-| 10 consecutive (`run-01` … `run-10`) | **10/10 PASS** (`stage=complete`) | **0** | 0 | 85.49–85.65 | 300 s |
+| C-a: 10 consecutive (`qual/corrected/run-01` … `run-10`), executable `3b4e1ad2…` | **10/10 PASS** (`stage=complete`) | **0** | 0 | 85.49–85.65 | 300 s |
+| C-b: 10 consecutive (`qual/corrected-final/run-01` … `run-10`), executable `71e66499f779974f862e3012888e3f912113dd0d44c6f1cb2f1e6044a97ee23d`, Build ID `ecb363eb722a…` | **10/10 PASS** (`stage=complete`) | **0** | 0 | 85.45–85.61 | 300 s |
 
 Every record verified all of the following:
 
@@ -156,7 +158,7 @@ python3 -B scripts/instrumented_tsan_lane.py --target aravis-loopback-fixture \
 
 **Genuine control loss in the unsuppressed runs.** Q1 printed the time from
 the server-side CCP readback of zero to the SDK `control-lost` emission:
-809–812 ms in all 10 runs. That is within the 1 s non-fast heartbeat period,
+809–812 ms in all 20 runs. That is within the 1 s non-fast heartbeat period,
 so the signal comes from the heartbeat poll, not from the fixture. The receive
 woke 0–4 ms after the signal. Q2–Q6 passed their unchanged assertions on the
 same SDK signal: no writes or streams after loss, exact lease cleanup, close
@@ -213,6 +215,7 @@ have them. They are functional results, not unsuppressed coverage.
 | SDK-free development suite (default build, no SDKs) | `dev`: Debug, `GIGE_MEL_TEST_CONTROL_AUTHORITY=ON` | **71/71** (38.3 s) |
 | Complete Aravis CTest, Debug, stock Aravis 0.8.36 (`~/sdk/aravis-0.8.36`) | `aravis-debug` | **84/84** (184.2 s), including `aravis_gige_loopback_contract` (92.5 s), `aravis_stream_contract`, `aravis_timestamp_contract`, `aravis_multistream_contract`, `aravis_selected_timing`, `aravis_auxiliary_payload`, `aravis_product_image_fov`, `aravis_mel_embedding`, mono12/16, adapter and register |
 | Complete Aravis CTest, GCC ASan/UBSan, stock Aravis | `aravis-asan` | **84/84** (186.7 s), loopback 92.7 s |
+| Repeated at the final source `91b2ad5` (after the Clang fix) | `aravis-clang` (Clang Debug, new), `aravis-debug`, `aravis-asan` | **84/84** each |
 | Instrumented runner guard (`instrumented_tsan_lane_guard`, run directly) | — | **47/47**: the 40 QA-001-R1 cases unchanged, plus 6 SDK-free loopback-contract cases and 1 compiled-ELF case |
 | Existing QA-001 instrumented targets (shared runner changed) | Retained `build/qa001-r1/build/repro-tsan` | `aravis-open-close` 3/3 PASS, `glib-cancel-join` 3/3 PASS, `control-aravis-project-race` 3/3 admitted, executed and **rejected** for the TSan report |
 | Documentation (pinned Doxygen 1.14.0, `check_docs` site checks) | `docs` | Generated; 1149 pages and the link checks passed |
@@ -271,6 +274,19 @@ processes still receive the embedded suppression list as a file. The ordinary
 executable, E3 and its process tree are **not** described as unsuppressed.
 Child-process qualification and the migration of the other Aravis
 executables remain QA-003 work.
+
+## Hosted CI
+
+| Head | Workflow runs | Result |
+| --- | --- | --- |
+| `75c8185` | C++ provider (push `49046273320`, pull request `49046297636`); C++ documentation `49046297678` | **Failed (retained):** `build (clang++, dev)` failed while compiling `tests/support/aravis_gv_loopback.cpp`, `error: unused variable 'gvbs_tick_low' [-Werror,-Wunused-const-variable]`. GCC does not warn on this. All other jobs passed. |
+| `91b2ad5` | C++ provider (push `49047247307`, pull request `49047251196`); C++ documentation `49047251176` | **All configured checks passed:** g++ dev and release, clang++ dev, ASan, TSan and the documentation build (`deploy`/`verify-live` skip on pull requests) |
+
+The fix derives the low-word offset from the constant, with a `static_assert`;
+the value is unchanged. A local Clang Aravis build was added. Campaign C
+(C-b) and the ordinary suites were repeated at `91b2ad5`. Commits after
+`91b2ad5` change only this record. The final CI state of the pushed head is
+recorded in the pull request.
 
 ## Remaining coverage limits
 
