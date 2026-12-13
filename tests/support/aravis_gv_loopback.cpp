@@ -592,8 +592,9 @@ std::uint32_t Simulator::control_privilege() const { return read_register(gvbs_c
 std::uint32_t Simulator::stream_port() const { return read_register(gvbs_scp0) & 0xffffu; }
 std::string Simulator::stream_destination() const { return ipv4_text(read_register(gvbs_scda0)); }
 std::uint64_t Simulator::tick_frequency_hz() const {
+    static_assert(gvbs_tick_low == gvbs_tick_high + 4, "pinned GVBS tick frequency words are adjacent");
     const auto words = read_memory(gvbs_tick_high, 8); // high and low in one snapshot
-    return (std::uint64_t{get32(words.data())} << 32) | get32(words.data() + 4);
+    return (std::uint64_t{get32(words.data())} << 32) | get32(words.data() + (gvbs_tick_low - gvbs_tick_high));
 }
 std::size_t Simulator::payload_bytes() const {
     // One snapshot 0x100..0x12B: Width, Height and PixelFormat are mutually
