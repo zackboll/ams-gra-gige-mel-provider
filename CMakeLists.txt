@@ -346,7 +346,7 @@ if(BUILD_TESTING)
   # complete-matrix orchestrator (SDK-free, synthetic records).
   add_test(NAME instrumented_tsan_matrix_guard
     COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/instrumented_tsan_matrix_tests.py)
-  set_tests_properties(instrumented_tsan_matrix_guard PROPERTIES TIMEOUT 60)
+  set_tests_properties(instrumented_tsan_matrix_guard PROPERTIES TIMEOUT 180)
   add_test(NAME gentl_default_isolation
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/gentl_isolation_tests.py)
   set_tests_properties(gentl_default_isolation PROPERTIES TIMEOUT 30)

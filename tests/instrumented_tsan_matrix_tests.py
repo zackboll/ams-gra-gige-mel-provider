@@ -24,6 +24,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import instrumented_tsan_lane as lane  # noqa: E402
 import instrumented_tsan_matrix as matrix  # noqa: E402
 
@@ -41,6 +42,17 @@ def flag_dump() -> str:
 def good_output(contract: lane.Contract) -> str:
     lines = [marker for marker, count in contract.path_markers for _ in range(count)] + [contract.completion]
     return flag_dump() + "\n".join(lines) + "\n"
+
+
+def outcome(returncode, bound, udp=False, **extra) -> dict:
+    """A launcher's supervision outcome: the runner's tree retired cleanly."""
+    result = {"returncode": returncode, "timed_out": returncode is None, "bound_seconds": bound,
+              "launch_error": None, "retirement": {"complete": True, "signalled": [], "survivors": [],
+                                                    "reaped_adopted": [], "seconds": 0.0, "bound_seconds": 15.0}}
+    if udp:
+        result["udp_3956_after"] = []
+    result.update(extra)
+    return result
 
 
 class Fixture(unittest.TestCase):
@@ -141,7 +153,7 @@ class Fixture(unittest.TestCase):
         rc = self.returncodes.get(target, 0)
         log.with_suffix(".runner").write_text(
             f"PASS: {target}: {executable} sha256=x\n" if rc == 0 else f"FAIL: lane [{target}]: rejected\n")
-        return rc
+        return outcome(rc, bound, udp=matrix.CONTRACTS[target].udp_3956)
 
     def run_matrix(self, targets=None, environment=None, launch=None):
         planned = matrix.plan(self.build) if targets is None else targets
@@ -295,7 +307,8 @@ class AcceptanceTests(Fixture):
 
     def test_runner_killed_at_the_outer_bound_fails(self):
         self.returncodes["aravis-stream-contract"] = None
-        self.failed("aravis-stream-contract", r"exit None")
+        _, summary = self.failed("aravis-stream-contract", r"exit None.*outer bound")
+        self.assertEqual(summary["outer_bound_expired"], ["aravis-stream-contract"])
 
     def test_incomplete_cleanup_fails_acceptance(self):
         self.mutate["aravis-gige-loopback-full"] = lambda r, log: r["cleanup"].update(complete=False)
@@ -418,11 +431,19 @@ class FreshEvidenceTests(Fixture):
 
     def test_inherited_sanitizer_and_loader_options_are_not_passed_to_the_runner(self):
         environment = {"PATH": "/usr/bin", "HOME": "/home/x", "TSAN_OPTIONS": "halt_on_error=1",
-                       "LD_PRELOAD": "/x.so", "ASAN_OPTIONS": "x", "GITHUB_TOKEN": "secret", "ARV_DEBUG": "all"}
+                       "LD_PRELOAD": "/x.so", "ASAN_OPTIONS": "x", "GITHUB_TOKEN": "secret", "ARV_DEBUG": "all",
+                       "TMPDIR": "/inherited"}
         self.run_matrix(environment=environment)
         self.assertTrue(self.environments)
+        scratch = set()
         for env in self.environments:
+            # QA-004-R1: TMPDIR is the matrix's own dedicated directory for
+            # this runner (never the inherited one), removed afterwards.
+            scratch.add(env.pop("TMPDIR"))
             self.assertEqual(env, {"PATH": "/usr/bin", "HOME": "/home/x"})
+        self.assertEqual(len(scratch), 13)
+        self.assertNotIn("/inherited", scratch)
+        self.assertFalse(any(Path(t).exists() for t in scratch))
         _, withheld = matrix.runner_environment(environment)
         self.assertEqual(withheld, ["ARV_DEBUG", "ASAN_OPTIONS", "LD_PRELOAD", "TSAN_OPTIONS"])
         # The runner's own admission check is unchanged: it still refuses them.
@@ -480,6 +501,13 @@ class RealRunnerTests(unittest.TestCase):
             # admission of the absent executable, not the environment check.
             self.assertNotIn("refusing inherited", runner)
             self.assertEqual(matrix.aggregate(results)["verdict"], "FAIL")
+
+
+# GIGE-MEL-QA-004-R1: matrix supervision (outer bound, tree retirement,
+# fallback evidence) and evidence publication run in this guard as well.
+from instrumented_tsan_matrix_supervision_tests import (  # noqa: E402,F401
+    FallbackEvidenceTests, MatrixDeadlineTests, OriginalDefectTests, OuterBoundTests)
+from published_evidence_tests import RetrievalTests, RuntimeProbeTests, VerificationTests  # noqa: E402,F401
 
 
 if __name__ == "__main__":

@@ -37,8 +37,10 @@ import os
 from pathlib import Path
 import platform
 import re
-import signal
+import shutil
+import stat
 import subprocess
+import tempfile
 import sys
 import time
 from typing import Callable
@@ -69,6 +71,7 @@ E3_OBJECT = "CMakeFiles/aravis_gige_loopback_contract_tests.dir/tests/aravis_gig
 # override it is given.
 ENVIRONMENT_ALLOWLIST = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "USER", "LOGNAME")
 OUTER_MARGIN = 180  # seconds beyond a target's own deadline (admission, cleanup, analyzer, retention)
+MINIMUM_TARGET_SECONDS = 30  # a target is not started with less than this left before the matrix deadline
 E3_NATIVE_ROLES = tuple(role for role, *_ in lane.E3_DIRECT) + tuple(lane.E3_COLLECTED)
 E3_ORCHESTRATION_ROLES = ("collect", "collect-existing-output", "verify-offline")
 ANALYZER_PREFIX = "Selected observer/analyzer: 3 reports validated"
@@ -390,6 +393,10 @@ def aggregate(results: list[dict]) -> dict:
             "analyzer_status": analyzer.get("outcome") or "missing",
             "cleanup_complete": bool(results) and all(r.get("cleanup_complete") for r in results),
             "retention_complete": bool(results) and all(r.get("retention_complete") for r in results),
+            "outer_bound_expired": sorted(str(r.get("target")) for r in results
+                                          if (r.get("supervision") or {}).get("timed_out")),
+            "fallback_evidence": sorted(str(r.get("target")) for r in results
+                                        if ((r.get("supervision") or {}).get("fallback") or {}).get("retained")),
             "matrix_problems": problems, "verdict": "PASS" if complete else "FAIL"}
 
 
@@ -405,46 +412,279 @@ def runner_environment(environment: dict[str, str]) -> tuple[dict[str, str], lis
     return clean, withheld
 
 
-Launcher = Callable[[str, Path, Path, Path, Path, dict, int], "int | None"]
+# A launcher returns the supervision outcome of one runner invocation (see
+# supervise()): returncode (None after the outer bound), timed_out,
+# bound_seconds, retirement (a lane.retire_tree() outcome), launch_error and,
+# for UDP 3956 users, udp_3956_after.
+Launcher = Callable[[str, Path, Path, Path, Path, dict, int], dict]
+PORT_LOCK_BOUND = 60.0  # seconds to obtain the cross-invocation UDP 3956 lock
+
+
+def supervise(argv: list[str], env: dict, output: Path, bound: float, cwd: str | None = None) -> dict:
+    """Run ARGV (a runner) with its output appended to OUTPUT, then retire
+    its whole tree (GIGE-MEL-QA-004-R1).
+
+    This reuses the accepted QA-003-R1 retirement of the runner itself.
+    While the runner runs, the matrix is a child subreaper. A descendant
+    orphaned by the runner's death, or by its own parent's exit, is
+    therefore adopted here, whatever its session or process group (native
+    test roots and collector-launched diagnostics have their own).
+
+    After the runner exits, or when BOUND expires, lane.retire_tree()
+    retires the runner and every descendant:
+    - SIGTERM, then SIGKILL after the grace period;
+    - members are signalled through a pidfd after their membership is
+      verified, so an unrelated process is never signalled;
+    - adopted members are reaped by PID.
+
+    Every wait is bounded: BOUND for the runner, lane.CLEANUP_BOUND for
+    retirement, and lane.ROOT_REAP_BOUND if retirement itself raises.
+    Retirement also runs after a normal exit, so it finds any process the
+    runner left behind."""
+    before = lane.preexisting()
+    outcome: dict = {"returncode": None, "timed_out": False, "bound_seconds": bound, "retirement": None,
+                     "launch_error": None}
+    lane.set_child_subreaper(True)
+    try:
+        try:
+            with open(output, "ab") as out:
+                process = subprocess.Popen(argv, env=env, stdout=out, stderr=subprocess.STDOUT,
+                                           start_new_session=True, cwd=cwd)
+        except OSError as error:
+            outcome["launch_error"] = f"{type(error).__name__}: {error}"
+            outcome["retirement"] = {"complete": True, "survivors": [], "signalled": [], "reaped_adopted": [],
+                                     "seconds": 0.0, "bound_seconds": lane.CLEANUP_BOUND}
+            return outcome
+        try:
+            outcome["returncode"] = process.wait(timeout=bound)
+        except subprocess.TimeoutExpired:
+            outcome["timed_out"] = True
+        finally:
+            # Also on an interruption (SIGINT/SIGTERM of the matrix): the tree
+            # is retired before the exception propagates.
+            try:
+                outcome["retirement"] = lane.retire_tree(process, before)
+            except Exception as error:  # noqa: BLE001 - converted into an explicit rejection
+                outcome["retirement"] = lane.emergency_retirement(process, before, error)
+    finally:
+        lane.set_child_subreaper(False)
+    retirement = outcome["retirement"]
+    if outcome["timed_out"] or retirement["signalled"] or not retirement["complete"]:
+        with open(output, "ab") as out:
+            if outcome["timed_out"]:
+                out.write(f"\nMATRIX: runner exceeded the outer bound of {bound} s\n".encode())
+            out.write((f"MATRIX: tree retirement {'complete' if retirement['complete'] else 'INCOMPLETE'} in "
+                       f"{retirement['seconds']} s; {len(retirement['signalled'])} process(es) signalled, "
+                       f"{len(retirement.get('reaped_adopted') or [])} adopted descendant(s) reaped, "
+                       f"{len(retirement['survivors'])} survivor(s)\n").encode())
+    return outcome
+
+
+def hold_port_lock(bound: float = PORT_LOCK_BOUND):
+    """The runner's cross-invocation UDP 3956 lock (lane.PORT_LOCK in the
+    matrix's own temporary directory), taken here because the runner gets a
+    dedicated TMPDIR. Bounded: a lock still held after BOUND is an error."""
+    import fcntl
+    stream = open(lane.PORT_LOCK, "a+")
+    deadline = time.monotonic() + bound
+    while True:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return stream
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                stream.close()
+                raise MatrixError(f"{lane.PORT_LOCK} still held after {bound} s") from None
+            time.sleep(0.1)
 
 
 def launch_runner(target: str, executable: Path, prefix: Path, log: Path, record: Path, env: dict,
-                  bound: int) -> int | None:
+                  bound: int) -> dict:
     """One runner invocation, with stdout/stderr in <target>.runner. The
-    runner bounds the test itself; this outer bound is a backstop, and on
-    expiry it kills the runner's whole process group."""
-    with open(log.with_suffix(".runner"), "wb") as out:
-        process = subprocess.Popen([sys.executable, "-B", str(RUNNER), "--target", target, "--executable",
-                                    str(executable), "--prefix", str(prefix), "--log", str(log), "--record",
-                                    str(record)], env=env, stdout=out, stderr=subprocess.STDOUT,
-                                   start_new_session=True, cwd=str(REPOSITORY))
+    runner bounds the test itself; the matrix's outer bound is a backstop.
+    Either way supervise() retires the runner's whole tree, and a UDP 3956
+    target must leave the port free."""
+    argv = [sys.executable, "-B", str(RUNNER), "--target", target, "--executable", str(executable),
+            "--prefix", str(prefix), "--log", str(log), "--record", str(record)]
+    if not CONTRACTS[target].udp_3956:
+        return supervise(argv, env, log.with_suffix(".runner"), bound, str(REPOSITORY))
+    try:
+        lock = hold_port_lock()
+    except (MatrixError, OSError) as error:
+        return {"returncode": None, "timed_out": False, "bound_seconds": bound, "launch_error": str(error),
+                "retirement": {"complete": True, "survivors": [], "signalled": [], "seconds": 0.0},
+                "udp_3956_after": lane.udp_port_holders()}
+    with lock:
+        outcome = supervise(argv, env, log.with_suffix(".runner"), bound, str(REPOSITORY))
+        outcome["udp_3956_after"] = lane.await_port_free(5)
+    return outcome
+
+
+# --------------------------------------------------------------------------
+# Fallback evidence (GIGE-MEL-QA-004-R1)
+# --------------------------------------------------------------------------
+
+FALLBACK_DIR = "fallback"
+
+
+def regular(path: Path) -> bool:
+    return stat.S_ISREG(path.lstat().st_mode)
+
+
+def copy_entry(source: Path, destination: Path) -> tuple[list[str], list[str]]:
+    """Copy SOURCE (a directory or regular file) to DESTINATION: directories
+    and regular files only. Symbolic links are never followed and special
+    files are never opened, so nothing outside SOURCE is read. Returns
+    (entries not copied, with the reason; errors)."""
+    skipped: list[str] = []
+    errors: list[str] = []
+    if source.is_symlink() or not source.is_dir():
+        if source.is_symlink() or not regular(source):
+            return [f"{source.name}: not a regular file or directory"], []
+        shutil.copyfile(source, destination, follow_symlinks=False)
+        return [], []
+    destination.mkdir(parents=True)
+    for directory, subdirectories, files in os.walk(source, followlinks=False):
+        relative = Path(directory).relative_to(source)
+        for name in sorted(subdirectories) + sorted(files):
+            path, target = Path(directory) / name, destination / relative / name
+            label = (Path(source.name) / relative / name).as_posix()
+            try:
+                if path.is_symlink():
+                    skipped.append(f"{label}: symbolic link (not followed)")
+                elif path.is_dir():
+                    target.mkdir()
+                elif regular(path):
+                    shutil.copyfile(path, target, follow_symlinks=False)
+                else:
+                    skipped.append(f"{label}: special file (not opened)")
+            except OSError as error:
+                errors.append(f"{label}: {type(error).__name__}: {error}")
+    return skipped, errors
+
+
+def retain_fallback(scratch: Path, output: Path, target: str) -> dict:
+    """Retain what a runner left in its DEDICATED temporary directory SCRATCH
+    in OUTPUT/fallback/TARGET. Examples are a work area kept after a failed
+    evidence copy or an outer-bound kill, or an interrupted analyzer
+    directory. Every entry in SCRATCH belongs to this target: targets run
+    serially and each runner has its own SCRATCH. The runner's own UDP 3956
+    lock file is ignored. Only directories and regular files are copied.
+
+    An entry is removed from SCRATCH only after a complete copy; otherwise
+    it stays in place and the error is recorded. 'complete' is True only when
+    nothing remains outside the evidence directory."""
+    outcome: dict = {"retained": [], "skipped": [], "errors": [], "left_in_place": []}
+    for entry in sorted(scratch.iterdir()):
+        if entry.name == lane.PORT_LOCK.name and not entry.is_symlink() and regular(entry):
+            entry.unlink()
+            continue
+        relative = f"{FALLBACK_DIR}/{target}/{entry.name}"
+        destination = output / relative
         try:
-            return process.wait(timeout=bound)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
-            out.write(f"\nMATRIX: runner exceeded the outer bound of {bound} s and was killed\n".encode())
-            return None
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            skipped, errors = copy_entry(entry, destination)
+        except OSError as error:
+            skipped, errors = [], [f"{entry.name}: {type(error).__name__}: {error}"]
+        outcome["skipped"] += skipped
+        if errors:
+            outcome["errors"] += errors
+            outcome["left_in_place"].append(str(entry))
+            continue
+        if destination.exists():
+            outcome["retained"].append(relative)
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
+        else:
+            entry.unlink(missing_ok=True)
+        if entry.exists() or entry.is_symlink():
+            outcome["left_in_place"].append(str(entry))
+    if outcome["skipped"]:
+        listing = output / FALLBACK_DIR / f"{target}.not-copied.txt"
+        listing.parent.mkdir(parents=True, exist_ok=True)
+        listing.write_text("".join(f"{line}\n" for line in outcome["skipped"]), encoding="utf-8")
+    outcome["complete"] = not outcome["errors"] and not outcome["left_in_place"]
+    return outcome
+
+
+def supervision_problems(result: dict, outcome: dict, fallback: dict) -> None:
+    """Fold the matrix's own supervision of one runner into its result: an
+    outer-bound expiry, an incomplete retirement of the runner's tree, an
+    occupied UDP 3956 or fallback evidence present or not retainable each
+    reject the target, whatever the runner's record says."""
+    problems = result["problems"]
+    retirement = outcome.get("retirement") or {"complete": False, "survivors": [], "signalled": []}
+    result["supervision"] = {
+        "outer_bound_seconds": outcome.get("bound_seconds"), "timed_out": bool(outcome.get("timed_out")),
+        "launch_error": outcome.get("launch_error"), "retirement": retirement,
+        "udp_3956_after": outcome.get("udp_3956_after"), "fallback": fallback}
+    if outcome.get("launch_error"):
+        problems.append(f"runner not launched: {outcome['launch_error']}")
+    if outcome.get("timed_out"):
+        problems.append(f"runner exceeded the matrix's outer bound of {outcome.get('bound_seconds')} s; "
+                        f"{len(retirement.get('signalled') or [])} process(es) of its tree retired")
+    if not retirement.get("complete"):
+        problems.append("matrix-level " + lane.cleanup_failure(retirement) if "seconds" in retirement
+                        else "matrix-level process-tree retirement not established")
+        result["cleanup_complete"] = False
+    elif retirement.get("signalled") and not outcome.get("timed_out"):
+        # The runner exited but left part of its tree running.
+        problems.append(f"runner left {len(retirement['signalled'])} process(es) running; retired by the matrix")
+        result["cleanup_complete"] = False
+    if outcome.get("udp_3956_after"):
+        problems.append(f"UDP {lane.GVCP_PORT} still bound after the runner's tree was retired: "
+                        f"{outcome['udp_3956_after']}")
+        result["cleanup_complete"] = False
+    if fallback["retained"] or fallback["skipped"]:
+        problems.append(f"runner left fallback evidence; retained in {FALLBACK_DIR}/{result['target']}/: "
+                        f"{fallback['retained']}")
+        result["retention_complete"] = False
+    if not fallback["complete"]:
+        problems.append(f"fallback evidence NOT completely retained (left in place: {fallback['left_in_place']}; "
+                        f"errors: {fallback['errors'][:3]})")
+        result["retention_complete"] = False
+    result["accepted"] = not problems
+
+
+def not_run(target: str, executable: Path, reason: str) -> dict:
+    result = accept(target, None, None, "", Path("/nonexistent"), executable, Path("/nonexistent"), {})
+    result["problems"].insert(0, f"not run: {reason}")
+    result.update(not_run=True, accepted=False)
+    return result
 
 
 def run_matrix(targets: list[tuple[str, Path]], prefix: Path, output: Path, environment: dict[str, str],
-               launch: Launcher = launch_runner) -> list[dict]:
+               launch: Launcher = launch_runner, deadline: float | None = None) -> list[dict]:
     """Run every planned target once, serially, into the FRESH directory OUTPUT.
     Nothing pre-existing can supply a result: OUTPUT must not exist, every
     target's files must be absent before it runs, and its record must have
-    been written after it was launched."""
+    been written after it was launched.
+
+    DEADLINE (seconds from the start, optional) bounds the whole matrix
+    below the CI step timeout. Each runner's outer bound is cut to the time
+    that remains, and a target that cannot start in time fails as not run.
+    Either way the summary and manifest are still written."""
+    matrix_started = time.monotonic()
     if output.exists():
         raise MatrixError(f"evidence directory {output} already exists; a fresh directory is required")
     digests = lane.provenance(prefix)
     output.mkdir(parents=True)
     directory = output / TARGET_DIR
     directory.mkdir()
-    env, _ = runner_environment(environment)
+    base_env, _ = runner_environment(environment)
     results = []
     for target, executable in targets:
         log, record = directory / f"{target}.log", directory / f"{target}.json"
         if any(directory.glob(f"{target}.*")):
             raise MatrixError(f"{target}: evidence exists before its execution")
+        bound = CONTRACTS[target].timeout + OUTER_MARGIN
+        if deadline is not None:
+            remaining = int(deadline - (time.monotonic() - matrix_started))
+            if remaining < MINIMUM_TARGET_SECONDS:
+                results.append(not_run(target, executable, f"the matrix deadline of {deadline} s expired"))
+                print(f"matrix: {target}: FAIL: not run (matrix deadline expired)", flush=True)
+                continue
+            bound = min(bound, remaining)
         # The launch reference comes from the evidence filesystem's own clock
         # (its timestamps can lag time.time_ns() by a scheduler tick).
         runner_file = log.with_suffix(".runner")
@@ -452,14 +692,26 @@ def run_matrix(targets: list[tuple[str, Path]], prefix: Path, output: Path, envi
         launched = runner_file.stat().st_mtime_ns
         started = time.monotonic()
         print(f"matrix: {target} ...", flush=True)
-        returncode = launch(target, executable, prefix, log, record, env, CONTRACTS[target].timeout + OUTER_MARGIN)
+        # QA-004-R1: a dedicated, initially empty TMPDIR per runner. Whatever
+        # the runner leaves there (e.g. a work area kept as the only copy of
+        # failure evidence) is this target's, and is retained below.
+        scratch = Path(tempfile.mkdtemp(prefix=f"gige-tsan-matrix-{target}-"))
+        env = dict(base_env, TMPDIR=str(scratch))
+        try:
+            outcome = launch(target, executable, prefix, log, record, env, bound)
+        finally:
+            fallback = retain_fallback(scratch, output, target)
+            if fallback["complete"]:
+                shutil.rmtree(scratch, ignore_errors=True)
         runner_output = read_text(log.with_suffix(".runner")) or ""
         try:
             stale = record.stat().st_mtime_ns < launched
             data = json.loads(record.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             stale, data = False, None
-        result = accept(target, data, returncode, runner_output, log, executable, prefix, digests, stale)
+        result = accept(target, data, outcome.get("returncode"), runner_output, log, executable, prefix, digests,
+                        stale)
+        supervision_problems(result, outcome, fallback)
         result["wall_seconds"] = round(time.monotonic() - started, 3)
         results.append(result)
         status = "PASS" if result["accepted"] else "FAIL: " + "; ".join(result["problems"])[:400]
@@ -574,6 +826,8 @@ def markdown(summary: dict | None, artifact_status: str = "", artifact_url: str 
         f"| Selected-timing analyzer | {m['analyzer_status']} |",
         f"| Process cleanup complete | {'yes' if m['cleanup_complete'] else 'NO'} |",
         f"| Requested evidence retained | {'yes' if m['retention_complete'] else 'NO'} |",
+        f"| Outer matrix bound expired | {', '.join(m.get('outer_bound_expired') or []) or 'none'} |",
+        f"| Fallback evidence retained | {', '.join(m.get('fallback_evidence') or []) or 'none'} |",
         f"| Artifact retention | {artifact_status or 'not recorded'} |",
         f"| Tested commit / tree | `{ident.get('commit', '?')}` / `{ident.get('tree', '?')}` |",
         f"| Compiler | {ident.get('compiler', {}).get('version', '?')} |",
@@ -608,7 +862,7 @@ def extract(output: Path, target: str, key: str, name: str) -> None:
         (output / name).write_text(json.dumps(record[key], indent=1, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def run(build: Path, prefix: Path, output: Path, environment: dict[str, str]) -> int:
+def run(build: Path, prefix: Path, output: Path, environment: dict[str, str], deadline: float | None = None) -> int:
     started = time.monotonic()
     started_at = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     if output.exists():
@@ -616,7 +870,7 @@ def run(build: Path, prefix: Path, output: Path, environment: dict[str, str]) ->
     build, prefix = build.resolve(strict=True), prefix.resolve(strict=True)
     build_check = check_build(build, prefix)
     ident = identity(build_check, prefix, environment)
-    results = run_matrix(plan(build), prefix, output, environment)
+    results = run_matrix(plan(build), prefix, output, environment, deadline=deadline)
     matrix = aggregate(results)
     (output / "provenance").mkdir()
     (output / "provenance" / "PROVENANCE.txt").write_bytes((prefix / "PROVENANCE.txt").read_bytes())
@@ -642,6 +896,9 @@ def main() -> int:
     run_parser.add_argument("--build", required=True, type=Path, help="qualified software build tree")
     run_parser.add_argument("--prefix", required=True, type=Path, help="instrumented dependency prefix")
     run_parser.add_argument("--output", required=True, type=Path, help="fresh (nonexistent) evidence directory")
+    run_parser.add_argument("--deadline", type=float,
+                            help="seconds for the whole matrix (below the CI step timeout); targets that cannot "
+                                 "start in time fail as not run, and the summary is still written")
     verify_parser = sub.add_parser("verify", help="verify an evidence directory against its manifest")
     verify_parser.add_argument("--evidence", required=True, type=Path)
     verify_parser.add_argument("--require-pass", action="store_true", help="also require the recorded PASS verdict")
@@ -653,7 +910,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         if args.command == "run":
-            return run(args.build, args.prefix, args.output, dict(os.environ))
+            return run(args.build, args.prefix, args.output, dict(os.environ), args.deadline)
         if args.command == "verify":
             outcome = verify_manifest(args.evidence)
             summary = json.loads((args.evidence / SUMMARY).read_text(encoding="utf-8"))

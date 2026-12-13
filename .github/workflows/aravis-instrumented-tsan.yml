@@ -29,6 +29,10 @@ jobs:
     name: Aravis instrumented TSan
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    permissions:
+      contents: read
+      # Read this run's artifact back by its ID (REST API, GITHUB_TOKEN).
+      actions: read
     env:
       # One compiler/runtime family for the dependencies and the provider:
       # GCC 14, whose libtsan.so.2 is the Ubuntu 24.04 runtime (as GCC 14.2
@@ -73,7 +77,7 @@ jobs:
           {
             echo "image: ${ImageOS:-?} ${ImageVersion:-?}"
             grep -E '^(PRETTY_NAME|VERSION_ID)=' /etc/os-release
-            uname -srm
+            uname -srvm
             echo "cpus: $(nproc)"
             free -m | head -n 2
             "$CC" --version | head -n 1
@@ -83,22 +87,37 @@ jobs:
             cmake --version | head -n 1
             echo "ninja $(ninja --version)"
           } | tee "$QA_ROOT/artifact/provisioning/runner-environment.txt"
-          # TSan's shadow layout needs vm.mmap_rnd_bits <= 28 (the hosted
-          # image normally sets 28). Record the value; lower it only if larger.
-          bits="$(cat /proc/sys/vm/mmap_rnd_bits)"
-          if test "$bits" -gt 28; then sudo sysctl -w vm.mmap_rnd_bits=28; fi
-          echo "vm.mmap_rnd_bits: $bits -> $(cat /proc/sys/vm/mmap_rnd_bits)" \
-            | tee -a "$QA_ROOT/artifact/provisioning/runner-environment.txt"
+      - name: Establish TSan runtime compatibility (instrumented probe)
+        timeout-minutes: 5
+        run: |
+          # QA-004-R1: TSan compatibility is established by EXECUTING a small
+          # instrumented program with the qualification compiler, not by a
+          # kernel setting. That program must initialize and run cleanly, and
+          # a deliberate race must be reported. No kernel setting is changed.
+          # Settings are recorded as verified, or as unavailable with the
+          # reason: vm.mmap_rnd_bits is root-only (0600) and is only READ,
+          # through sudo -n. A runtime initialization failure fails this step.
+          python3 -B scripts/tsan_runtime_probe.py --cxx "$CXX" --try-sudo \
+            --output "$QA_ROOT/artifact/provisioning/tsan-runtime-probe.txt"
       - name: Provision instrumented GLib 2.84.4 and Aravis 0.8.36 (clean, checksum-verified)
         timeout-minutes: 30
         run: |
           start=$SECONDS
+          status=0
           PATH="$QA_ROOT/meson/bin:$PATH" TSAN_DEPS_JOBS="$JOBS" \
             scripts/provision_tsan_dependencies.sh "$QA_ROOT/prefix" \
-            --download-dir "$QA_ROOT/archives" --log-dir "$QA_ROOT/artifact/provisioning"
-          sha256sum "$QA_ROOT"/archives/*.tar.xz | tee "$QA_ROOT/artifact/provisioning/archives.sha256"
-          cp "$QA_ROOT/prefix/PROVENANCE.txt" "$QA_ROOT/artifact/provisioning/"
-          echo "provisioning seconds: $((SECONDS - start))" | tee "$QA_ROOT/artifact/provisioning/duration.txt"
+            --download-dir "$QA_ROOT/archives" --log-dir "$QA_ROOT/artifact/provisioning" || status=$?
+          # Partial evidence is kept on failure too: what was downloaded and
+          # whatever provenance exists.
+          if compgen -G "$QA_ROOT/archives/*.tar.xz" > /dev/null; then
+            sha256sum "$QA_ROOT"/archives/*.tar.xz | tee "$QA_ROOT/artifact/provisioning/archives.sha256"
+          fi
+          if test -f "$QA_ROOT/prefix/PROVENANCE.txt"; then
+            cp "$QA_ROOT/prefix/PROVENANCE.txt" "$QA_ROOT/artifact/provisioning/"
+          fi
+          echo "provisioning seconds: $((SECONDS - start)) exit status: $status" \
+            | tee "$QA_ROOT/artifact/provisioning/duration.txt"
+          exit "$status"
       - name: Configure the unsuppressed software qualification build
         run: |
           # No implicit downloads: dependencies come only from the verified prefix.
@@ -112,21 +131,33 @@ jobs:
         run: |
           start=$SECONDS
           cmake --build "$QA_ROOT/build" --parallel "$JOBS" > "$QA_ROOT/artifact/build/build.log" 2>&1 \
-            || { tail -n 100 "$QA_ROOT/artifact/build/build.log"; exit 1; }
+            || { tail -n 100 "$QA_ROOT/artifact/build/build.log"
+                 echo "build seconds: $((SECONDS - start)) (FAILED)" > "$QA_ROOT/artifact/build/duration.txt"; exit 1; }
           tail -n 3 "$QA_ROOT/artifact/build/build.log"
           echo "build seconds: $((SECONDS - start))" | tee "$QA_ROOT/artifact/build/duration.txt"
           grep -E '^(CMAKE_BUILD_TYPE|CMAKE_CXX_COMPILER|BUILD_TESTING|GIGE_MEL_[A-Z_]+):[A-Z]+=' \
             "$QA_ROOT/build/CMakeCache.txt" > "$QA_ROOT/artifact/build/cache-options.txt"
       - name: Run the complete 13-target unsuppressed matrix
+        id: matrix
         timeout-minutes: 30
         run: |
           # The orchestrator passes only an allowlisted environment to the
           # runner; the runner sets its own approved TSan reporting options.
+          # The 25-minute matrix deadline leaves time to write the summary
+          # and manifest inside the step bound.
           python3 -B scripts/instrumented_tsan_matrix.py run --build "$QA_ROOT/build" --prefix "$QA_ROOT/prefix" \
-            --output "$QA_ROOT/artifact/qualification"
+            --output "$QA_ROOT/artifact/qualification" --deadline 1500
+      - name: Seal the evidence directory
+        id: seal
+        if: always() && env.QA_ROOT != ''
+        run: |
+          # EVIDENCE.sha256 lists every file of the dedicated directory. Its own
+          # SHA-256 (step output and job log) is the identity the published
+          # copy must match.
+          python3 -B scripts/published_evidence.py seal --evidence "$QA_ROOT/artifact"
       - name: Publish the qualification evidence
         id: upload
-        if: always() && env.QA_ROOT != ''
+        if: always() && steps.seal.outcome == 'success'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: ${{ env.ARTIFACT_NAME }}
@@ -135,24 +166,36 @@ jobs:
           # Every manifest entry must be published (the directory is dedicated).
           include-hidden-files: true
           retention-days: 14
-      - name: Download the published evidence
-        id: download
+      - name: Retrieve the exact published artifact
+        id: fetch
         if: always() && steps.upload.outcome == 'success'
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: ${{ env.ARTIFACT_NAME }}
-          path: ${{ runner.temp }}/published-evidence
-      - name: Verify the published evidence against its manifest
-        id: verify
-        if: always() && steps.download.outcome == 'success'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
         run: |
-          if test -f "$QA_ROOT/artifact/qualification/MANIFEST.sha256"; then
-            python3 -B scripts/instrumented_tsan_matrix.py verify --evidence "$RUNNER_TEMP/published-evidence/qualification"
-          else
-            # The matrix did not complete; the published files must still equal the local ones.
-            diff -r "$QA_ROOT/artifact" "$RUNNER_TEMP/published-evidence"
-            echo "published provisioning/build evidence equals the local evidence (no matrix manifest)"
-          fi
+          # By the uploaded artifact's ID through the documented REST API. A
+          # freshly finalized artifact can briefly be absent from the
+          # service's listing (actions/download-artifact#505). Only that
+          # absence and transient service errors are retried, with bounded
+          # delays.
+          python3 -B scripts/published_evidence.py fetch --repository "$GITHUB_REPOSITORY" \
+            --artifact-id "$ARTIFACT_ID" --name "$ARTIFACT_NAME" --run-id "$GITHUB_RUN_ID" \
+            --digest "$ARTIFACT_DIGEST" --destination "$RUNNER_TEMP/published-evidence"
+      - name: Verify the published evidence against the original
+        id: verify
+        if: always() && steps.fetch.outcome == 'success'
+        env:
+          SEAL_SHA256: ${{ steps.seal.outputs.seal-sha256 }}
+          MATRIX: ${{ steps.matrix.outcome }}
+        run: |
+          # The whole directory: the sealed manifest identity, every listed
+          # byte, equality with the retained original and the qualification
+          # MANIFEST.sha256. After a qualified run, the PASS verdict too.
+          require=()
+          if test "$MATRIX" = success; then require=(--require-pass); fi
+          python3 -B scripts/published_evidence.py verify --published "$RUNNER_TEMP/published-evidence" \
+            --original "$QA_ROOT/artifact" --seal-sha256 "$SEAL_SHA256" "${require[@]}"
       - name: Job summary
         if: always()
         env:
@@ -160,14 +203,19 @@ jobs:
           VERIFY: ${{ steps.verify.outcome }}
           ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
           ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+          SEAL_SHA256: ${{ steps.seal.outputs.seal-sha256 }}
         run: |
           if test "$UPLOAD" = success && test "$VERIFY" = success; then
-            status="retained and verified (artifact $ARTIFACT_ID, $ARTIFACT_NAME, 14 days)"
+            status="retained and verified (artifact $ARTIFACT_ID, $ARTIFACT_NAME, 14 days; EVIDENCE.sha256 $SEAL_SHA256)"
           else
             status="FAILED (upload: ${UPLOAD:-not run}; published-evidence verification: ${VERIFY:-not run})"
           fi
           python3 -B scripts/instrumented_tsan_matrix.py summary \
             --evidence "${QA_ROOT:-$RUNNER_TEMP/none}/artifact/qualification" \
             --artifact-status "$status" --artifact-url "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
+          if test -f "${QA_ROOT:-/nonexistent}/artifact/provisioning/tsan-runtime-probe.txt"; then
+            { echo; echo '```text'; cat "$QA_ROOT/artifact/provisioning/tsan-runtime-probe.txt"; echo '```'; } \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi
           # A failed or unverifiable publication fails the qualification job.
           test "$UPLOAD" = success && test "$VERIFY" = success
