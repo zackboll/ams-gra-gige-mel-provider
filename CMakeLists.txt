@@ -339,7 +339,7 @@ if(BUILD_TESTING)
   # Aravis/GLib TSan lane runner; never launches a native test.
   add_test(NAME instrumented_tsan_lane_guard
     COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/instrumented_tsan_lane_tests.py)
-  set_tests_properties(instrumented_tsan_lane_guard PROPERTIES TIMEOUT 30)
+  set_tests_properties(instrumented_tsan_lane_guard PROPERTIES TIMEOUT 60)
   add_test(NAME gentl_default_isolation
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/gentl_isolation_tests.py)
   set_tests_properties(gentl_default_isolation PROPERTIES TIMEOUT 30)

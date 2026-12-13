@@ -25,6 +25,9 @@
 // semantics; it did not discover a production adapter race. Other project
 // reports still halt with halt_on_error. TSAN_OPTIONS, presets and CI lanes
 // are unchanged. Project sanitizer coverage is not instrumented SDK coverage.
+// GIGE-MEL-QA-003: the opt-in GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE build
+// (instrumented GLib/Aravis lane only) omits this file; the ordinary
+// stock-library build still links it.
 extern "C" const char* __tsan_default_suppressions();
 extern "C" const char* __tsan_default_suppressions() {
     return "race:g_queue_pop_tail\n"

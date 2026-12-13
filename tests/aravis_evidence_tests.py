@@ -367,6 +367,29 @@ if name == 'time-probe':
         pid = int((self.root / "descendant").read_text())
         with self.assertRaises(ProcessLookupError): os.kill(pid, 0)
 
+    def test_qualification_launch_records_are_opt_in_and_outside_the_bundle(self):
+        # GIGE-MEL-QA-003: without the runner variable nothing is written.
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(e.QUALIFICATION_RECORDS, None)
+            plain = self.collect(name="plain")
+        self.assertFalse(list(self.root.glob("**/collector-launches.jsonl")))
+        records = self.root / "records"
+        records.mkdir()
+        with patch.dict(os.environ, {e.QUALIFICATION_RECORDS: str(records)}):
+            path = self.collect(name="recorded")
+        # The bundle and its offline verification are unchanged by the records.
+        self.assertEqual(sorted(p.name for p in path.iterdir()), sorted(p.name for p in plain.iterdir()))
+        self.assertEqual(e.verify(path)["status"], e.SUCCESS)
+        events = [json.loads(line) for line in (records / "collector-launches.jsonl").read_text().splitlines()]
+        self.assertEqual([(r["event"], r["name"]) for r in events],
+                         [(ev, n) for n in e.OPERATIONS for ev in ("started", "finished")])
+        calls = [json.loads(line) for line in (self.root / "calls").read_text().splitlines()]
+        for started, finished, call in zip(events[::2], events[1::2], calls[-3:]):
+            self.assertEqual(started["pid"], finished["pid"])
+            self.assertEqual(started["argv"][1:], call)
+            self.assertEqual((finished["exit_code"], finished["status"]), (0, "succeeded"))
+            self.assertEqual(started["collector_pid"], os.getpid())
+
     def test_checklist_tracks_existing_thirteen_items(self):
         section = (ROOT / "docs/aravis-integration.md").read_text().split("### Camera-timing qualification checklist", 1)[1].split("None of the following is evidence", 1)[0]
         items = []

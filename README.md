@@ -78,6 +78,7 @@ authoritative. `dev`, `release`, `asan` (Address/UndefinedBehaviorSanitizer) and
 | `GIGE_MEL_BUILD_PLEORA` | `OFF` | Internal adapter; requires external eBUS SDK and matching GenApi headers. [Setup, licensing and runtime](docs/pleora-integration.md) |
 | `GIGE_MEL_BUILD_GENTL_PROBE` | `OFF` | Uninstalled diagnostic probe/fixtures; requires explicitly provisioned EMVA GenTL.h. [Probe design/setup](docs/tasks/GIGE-MEL-GENTL-001-design.md) |
 | `GIGE_MEL_BUILD_GENTL_BACKEND` | `OFF` | Internal read-only foundation; requires the probe and Aravis 0.8.36 GenApi. [Backend design/setup](docs/tasks/GIGE-MEL-GENTL-002-design.md) |
+| `GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE` | `OFF` | Opt-in qualification build: software Aravis tests without TSan suppressions; requires `thread` and the instrumented GLib/Aravis prefix, and runs only through `scripts/instrumented_tsan_lane.py`. Not adopted by hosted CI. [QA-003](docs/tasks/GIGE-MEL-QA-003-design.md) |
 | `GIGE_MEL_PLEORA_STREAM_TRAFFIC_AUDIT` | `OFF` | Uninstalled isolated traffic audit; requires Pleora and explicit launch. [Scope and results](docs/pleora-stream-only-audit.md) |
 
 Enabling an SDK build does not change exported MEL factory selection. SDK paths,

@@ -49,6 +49,9 @@
 // and qualified WITHOUT this file by the opt-in
 // aravis_gige_loopback_unsuppressed_tests (every scenario except E3). This
 // file still governs the ordinary executable and E3's child processes.
+// GIGE-MEL-QA-003: the opt-in GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE build
+// omits this file (and E3's child suppression file) for every software test;
+// the ordinary stock-library build and the physical-camera test still use it.
 extern "C" const char* __tsan_default_suppressions();
 extern "C" const char* __tsan_default_suppressions() {
     return "race:g_queue_pop_tail\n"
