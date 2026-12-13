@@ -190,10 +190,20 @@ and are not part of the hosted matrix.
 
 ## Hosted qualification
 
-The hosted runs are recorded on the pull request: the clean provisioning
-duration, build and matrix durations, artifact name, ID and size, and the
-state of the existing checks. Making the check required in branch protection
-is left to the repository administrator.
+The first hosted run,
+[49172140043](https://github.com/zackboll/ams-gra-gige-mel-provider/actions/runs/49172140043)
+at PR head `1aa64bc`, **failed** before provisioning, on two counts:
+
+- `cat: /proc/sys/vm/mmap_rnd_bits: Permission denied`, because that
+  setting is root-only;
+- `Unable to download artifact(s): Artifact not found for name: aravis-instrumented-tsan-49172140043-1`,
+  0.25 s after the upload was finalized, during a documented visibility
+  delay.
+
+[QA-004-R1](GIGE-MEL-QA-004-R1-design.md) records and corrects both. It
+also corrects the matrix-level timeout cleanup and a provisioning check that
+its Ubuntu rehearsal exposed. The results of the corrected job are recorded
+on PR #82.
 
 ## Remaining limitations
 

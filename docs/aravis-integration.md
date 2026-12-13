@@ -1354,6 +1354,24 @@ QA-004 also corrects a retention gap. A pass whose requested evidence cannot
 be retained is now rejected at stage `evidence-retention`, and its work area
 is kept.
 
+**GIGE-MEL-QA-004-R1** corrects the hosted integration:
+
+- **TSan compatibility.** A small instrumented probe must run cleanly and
+  report a deliberate race. Kernel settings such as the root-only
+  `vm.mmap_rnd_bits` are only recorded, as verified or unavailable.
+- **Evidence publication.** The evidence directory is sealed, the exact
+  uploaded artifact is retrieved by ID with bounded retry over the
+  documented visibility delay, and the whole directory is verified against
+  the original identity.
+- **Matrix timeouts.** When a runner exceeds the matrix's outer bound, the
+  matrix retires the runner's whole tree with the QA-003-R1 machinery: child
+  subreaper, pidfd-verified signals, bounded reaping. It then requires UDP
+  3956 to be free.
+- **Fallback evidence.** A runner's fallback work area is retained inside
+  the artifact.
+
+See the [QA-004-R1 design](tasks/GIGE-MEL-QA-004-R1-design.md).
+
 The stock-library `sanitizers (tsan)` job in `ci.yml` is unchanged. It is the
 compatibility lane, not SDK race coverage. See the
 [QA-004 design](tasks/GIGE-MEL-QA-004-design.md) and

@@ -94,13 +94,17 @@ integration guides, not enabled by this quick start.
   **with** suppressions.
 - **`Aravis instrumented TSan`**
   ([aravis-instrumented-tsan.yml](.github/workflows/aravis-instrumented-tsan.yml)):
+  - checks that TSan runs on the runner, using a small instrumented probe;
   - provisions TSan-instrumented GLib 2.84.4 and Aravis 0.8.36 from verified
     upstream archives;
   - runs the complete 13-target unsuppressed software matrix;
-  - publishes the per-target evidence for 14 days.
+  - publishes the sealed evidence for 14 days, then reads back the exact
+    artifact by ID and verifies it against the original.
 
   See the [QA-004 design](docs/tasks/GIGE-MEL-QA-004-design.md) for coverage,
-  limits and how to run it locally.
+  limits and how to run it locally, and
+  [QA-004-R1](docs/tasks/GIGE-MEL-QA-004-R1-design.md) for the hosted
+  corrections.
 - **`C++ documentation`**
   ([documentation.yml](.github/workflows/documentation.yml)): the Doxygen site.
 

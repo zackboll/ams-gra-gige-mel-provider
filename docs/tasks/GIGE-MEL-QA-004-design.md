@@ -1,8 +1,22 @@
 # GIGE-MEL-QA-004: Unsuppressed Aravis TSan qualification in hosted CI
 
-Status: implemented. Local qualification is in the
-[validation record](GIGE-MEL-QA-004-validation.md). Hosted results are recorded
-on the pull request.
+Status: implemented and corrected by
+[QA-004-R1](GIGE-MEL-QA-004-R1-design.md).
+
+The first hosted run failed on two counts:
+
+- it tried to read the root-only `vm.mmap_rnd_bits`;
+- its download by name came too early, during the artifact service's
+  documented visibility delay.
+
+The review also found that the matrix's outer timeout did not retire the
+runner's whole process tree. The Workflow section below describes the
+corrected job.
+
+Local qualification is in the
+[validation record](GIGE-MEL-QA-004-validation.md) and the
+[R1 validation record](GIGE-MEL-QA-004-R1-validation.md). Hosted results are
+recorded on the pull request.
 
 QA-004 makes the existing QA-003 software qualification a hosted CI check that
 runs on every pull request and push to `main`. The qualification itself is
@@ -215,29 +229,44 @@ to `main` and `workflow_dispatch`.
 
 Configuration:
 
-- `contents: read` and `persist-credentials: false`.
+- `contents: read` and `persist-credentials: false`. The job also has
+  `actions: read`, used to read its own artifact back by ID (QA-004-R1).
 - Action pins are the same commits used by the existing workflows.
 - No `continue-on-error`.
 - The job is bounded at 90 minutes. Steps are bounded at 10 minutes
-  (prerequisites), 30 (provisioning), 40 (build) and 30 (matrix).
+  (prerequisites), 5 (TSan probe), 30 (provisioning), 40 (build) and 30
+  (matrix). The matrix has a 25-minute `--deadline` of its own.
 - `JOBS=4` for the 4 vCPU / 16 GB runner.
 
-Steps:
+Steps, as corrected by [QA-004-R1](GIGE-MEL-QA-004-R1-design.md):
 
-1. Record the tested commit and tree. Install prerequisites (recorded with
-   `dpkg-query`) and the pinned Meson. Record the runner image, kernel,
-   compiler, runtime and `vm.mmap_rnd_bits`.
-2. Provision into `$RUNNER_TEMP/aravis-instrumented-tsan/prefix`.
-3. Configure from the `tsan` preset with `-DCMAKE_CXX_COMPILER=g++-14`, the
+1. Record the tested commit and tree.
+2. Install the prerequisites (recorded with `dpkg-query`) and the pinned
+   Meson. Record the runner image, kernel, compiler and runtime.
+3. Run the TSan runtime compatibility probe
+   (`scripts/tsan_runtime_probe.py`). It compiles and runs a small
+   instrumented program, which must run cleanly, and a race control, which
+   must be reported. Kernel settings such as the root-only
+   `vm.mmap_rnd_bits` are recorded as verified or unavailable and are never
+   changed.
+4. Provision into `$RUNNER_TEMP/aravis-instrumented-tsan/prefix`. Partial
+   provisioning evidence is kept if this fails.
+5. Configure from the `tsan` preset with `-DCMAKE_CXX_COMPILER=g++-14`, the
    required options and `PKG_CONFIG_PATH` set to the prefix. Then build.
-4. Run `instrumented_tsan_matrix.py run`.
-5. Always upload `$RUNNER_TEMP/aravis-instrumented-tsan/artifact`, a dedicated
-   directory with no source tree, credentials or user data
-   (`if-no-files-found: error`, 14 days).
-6. Download the artifact again. Verify it against `MANIFEST.sha256`, or, if
-   the matrix never ran, byte for byte against the local files.
-7. Write the job summary. The job fails when the upload or verification
-   failed, so an unpublished qualification cannot pass.
+6. Run `instrumented_tsan_matrix.py run`.
+7. Always seal `$RUNNER_TEMP/aravis-instrumented-tsan/artifact`, a
+   dedicated directory with no source tree, credentials or user data.
+   `EVIDENCE.sha256` lists every file. Its SHA-256, the original identity,
+   becomes a step output.
+8. Upload the sealed directory (`if-no-files-found: error`, 14 days).
+9. Retrieve the exact artifact by its uploaded ID through the REST API,
+   checking its name, run, digest and zip SHA-256. Absence after
+   finalization is retried a bounded number of times.
+10. Verify the whole published directory against the sealed identity and
+    the retained original. After a successful matrix, also require PASS.
+11. Write the job summary, including the probe report. The job fails when
+    the upload or verification failed, so an unpublished qualification
+    cannot pass.
 
 `ci.yml` and `documentation.yml` are unchanged.
 
