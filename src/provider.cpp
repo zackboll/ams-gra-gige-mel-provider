@@ -5,8 +5,6 @@
 #include "provider/host_buffer.hpp"
 #include "provider/callback_context.hpp"
 
-#include <cmath>
-
 namespace gige_mel {
 namespace [[gnu::visibility("hidden")]] provider_detail {
 
@@ -30,10 +28,7 @@ std::shared_ptr<API_Manager> make_api_manager(ProviderSettings settings, std::sh
 
 std::shared_ptr<API_Manager> make_api_manager(ProviderSettings settings, std::shared_ptr<backend::ICameraBackend> backend,
                                              std::vector<ImageRepresentationAgreement> image_agreements) {
-    if (!backend || settings.instance.empty() || settings.device_id.empty() || settings.maximum_registered_buffers == 0 ||
-        settings.maximum_registered_buffers > 256 || !std::isfinite(settings.horizontal_radians_per_pixel) ||
-        !std::isfinite(settings.vertical_radians_per_pixel) || settings.horizontal_radians_per_pixel <= 0 ||
-        settings.vertical_radians_per_pixel <= 0 || settings.timestamp_domain == backend::ClockDomain::unspecified) return {};
+    if (!backend || !valid_provider_settings(settings)) return {};
     auto runtime = std::make_shared<Runtime>();
     runtime->settings = std::move(settings);
     runtime->image_agreements = std::move(image_agreements);

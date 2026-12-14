@@ -159,16 +159,16 @@ private:
     Snapshot snapshot_;
 };
 
-Snapshot capture(const char* library_path) {
+Snapshot capture(const char* library_path, const std::string& instance) {
     // Keep the DSO loaded until all MEL objects, callbacks, and deleters die.
     SharedLibrary library(library_path);
     const auto get_manager = library.symbol<decltype(&getAPI_Manager)>("getAPI_Manager");
     const auto get_control = library.symbol<decltype(&ir::getControl)>("getControl");
     const auto get_buffer = library.symbol<decltype(&ir::getBuffer)>("getBuffer");
     CaptureSession session;
-    session.manager = get_manager("synthetic");
-    check(session.manager != nullptr, "Could not create the synthetic provider instance");
-    session.control = get_control("synthetic", session.manager);
+    session.manager = get_manager(instance);
+    check(session.manager != nullptr, "Could not create the requested provider instance");
+    session.control = get_control(instance, session.manager);
     check(session.control != nullptr, "Could not create MEL Control");
     check(session.control->init("") == ir::Return::Success, "Provider initialization failed");
 
@@ -193,11 +193,13 @@ Snapshot capture(const char* library_path) {
     session.channel = session.control->attachChannel(config);
     check(session.channel != nullptr, "Could not attach image channel");
 
-    session.storage.resize(4);
+    // One slot is sufficient for a single snapshot and works even when the
+    // deployment sets maximum_registered_buffers to its minimum.
+    session.storage.resize(1);
     for (std::size_t i = 0; i < session.storage.size(); ++i) {
         auto& memory = session.storage[i];
         memory.resize(selected->getBufferSize());
-        auto buffer = get_buffer("synthetic", session.manager);
+        auto buffer = get_buffer(instance, session.manager);
         check(buffer != nullptr, "Could not create MEL Buffer");
         check(buffer->init(memory.data(), memory.size(), static_cast<std::int64_t>(i)) == ir::Return::Success,
               "Buffer initialization failed");
@@ -223,18 +225,19 @@ void write_pgm(const char* path, const Snapshot& snapshot) {
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2 || argc > 3) {
-        std::cerr << "Usage: " << argv[0] << " /path/to/libams_gige_mel.so [capture.pgm]\n";
+    if (argc < 2 || argc > 4) {
+        std::cerr << "Usage: " << argv[0] << " /path/to/libgige_mel_provider.so [capture.pgm [instance]]\n";
         return 2;
     }
     try {
-        const auto snapshot = capture(argv[1]);
-        const char* output = argc == 3 ? argv[2] : "capture.pgm";
+        const std::string instance = argc == 4 ? argv[3] : "synthetic";
+        const auto snapshot = capture(argv[1], instance);
+        const char* output = argc >= 3 ? argv[2] : "capture.pgm";
         write_pgm(output, snapshot);
         std::cout << "Wrote " << snapshot.header.getWidth() << 'x' << snapshot.header.getHeight()
                   << " Mono8 frame " << snapshot.header.getFrameID() << " to " << output << '\n'
                   << "Integration start: " << snapshot.header.getSystemTime().count()
-                  << " ns (synthetic monotonic clock; no UTC epoch).\n";
+                  << " ns (source clock; no UTC claim).\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "Capture failed: " << error.what() << '\n';

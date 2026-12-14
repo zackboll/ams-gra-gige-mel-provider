@@ -100,7 +100,7 @@
           "symbol": "gige_mel::make_api_manager"
         }
       ],
-      "behavior": "Exported C-linkage lookup with C++ ABI; synthetic only. Explicit C++ composition uses make_api_manager instead.",
+      "behavior": "Exported C-linkage lookup with C++ ABI; reserved legacy synthetic or an exact deployment name. The installed provider supports the synthetic backend; the opt-in uninstalled native composition supports the compiled Aravis/Pleora backends. Independent sessions do not open a device until Control::init.",
       "evidence": [
         {
           "path": "tests/loader_tests.cpp",
@@ -108,6 +108,13 @@
           "result": "positive",
           "level": "SDK-free",
           "demonstrates": "Resolves all three factory symbols with dlsym and exercises them using the matching synthetic instance."
+        },
+        {
+          "path": "tests/loader_tests.cpp",
+          "scenario": "run_named",
+          "result": "positive",
+          "level": "SDK-free",
+          "demonstrates": "Uses the exported MEL factories to run independent configured synthetic sessions, reject mismatched instances, and preserve a session across atomic file replacement."
         },
         {
           "path": "tests/provider_tests.cpp",

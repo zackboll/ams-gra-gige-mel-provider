@@ -318,15 +318,17 @@ advertised capability. See [disposition and remaining gates](pleora-consolidatio
 
 The optional [Pleora adapter](pleora-integration.md) reuses this project's shared
 camera profile and adds internal native acquisition with bounded host-copy
-leases. It is OFF by default, uninstalled, and not a MEL factory selection.
+leases. It is OFF by default and uninstalled.
 Timestamps remain invalid and no MEL capability changes. Explicit default-off
 watermarked evaluation delegates Connect permission to the SDK; real Cognex
 Mono8 reception succeeds. Development entitlement and production qualification
 remain unresolved; see the integration record for the scope of hardware tests.
 
-The standard factory instance is exactly `synthetic`; unknown names return null. The optional, internal
-Aravis camera-control foundation ([Aravis integration](aravis-integration.md))
-is not a factory selection and does not change this profile. Its GIGE-MEL-009
+The standard factory accepts reserved `synthetic` and exact
+[named deployment instances](deployment-configuration.md); unknown names return
+null. The installed provider is SDK-free; the opt-in native factory artifact can
+bind enabled Aravis or Pleora backends without changing this Image profile. The
+Aravis [GIGE-MEL-009](aravis-integration.md)
 source acquisition returns frames with an invalid `FrameTimestamp{}`, which the
 provider rejects under the rules below; no Aravis MEL profile is supported.
 GIGE-MEL-010 only observes raw SDK timestamps. Its positive Aravis-pixel MEL
@@ -344,7 +346,7 @@ null manager is rejected. `getBuffer` creates an uninitialized buffer associated
 with the manager's identity.
 
 `Control::init("")` and `init("mono8-bootstrap")` accept the same bootstrap
-profile, which opens `synthetic-0` in the default manager. Other aperture profile
+aperture, which opens the bound device (`synthetic-0` in the legacy manager). Other aperture profile
 names return NotSupported. Only a fully constructed discovery snapshot is
 published. If discovery construction fails, the prior snapshot is unchanged
 (empty before the first success). Retrying on the same Control reuses the

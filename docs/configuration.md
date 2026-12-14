@@ -9,6 +9,9 @@ Native SDK fixtures and limited physical Cognex Mono8 observations exist, but
 do not qualify production camera operation, MEL timing or other firmware. See
 [Qualification Evidence](qualification-evidence.md).
 
+This camera command is separate from the [deployment file](deployment-configuration.md)
+that binds a MEL instance before opening its device. That file cannot send commands.
+
 See also: <!-- subpage --> [ModeCmd and commanded Standby](mode-command.md).
 
 ## Schema version 1

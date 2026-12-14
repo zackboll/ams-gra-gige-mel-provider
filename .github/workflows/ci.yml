@@ -45,7 +45,10 @@ jobs:
       - name: Test contracts and native loading
         run: ctest --preset "${{ matrix.preset }}"
       - name: Capture a synthetic image
-        run: build/${{ matrix.preset }}/mel_capture build/${{ matrix.preset }}/libgige_mel_provider.so build/${{ matrix.preset }}/capture.pgm
+        run: |
+          build/${{ matrix.preset }}/mel_capture build/${{ matrix.preset }}/libgige_mel_provider.so build/${{ matrix.preset }}/capture.pgm
+          export GIGE_MEL_DEPLOYMENT_CONFIG="$PWD/examples/deployment.json"
+          build/${{ matrix.preset }}/mel_capture build/${{ matrix.preset }}/libgige_mel_provider.so build/${{ matrix.preset }}/named.pgm camera-test-a
       - name: Install and build a separate consumer
         run: |
           cmake --install build/${{ matrix.preset }} --prefix "$RUNNER_TEMP/gige-mel-install"
@@ -59,6 +62,9 @@ jobs:
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/gige-mel-install"
           cmake --build "$RUNNER_TEMP/installed-example-build"
           timeout 10s "$RUNNER_TEMP/installed-example-build/capture_one"
+          export GIGE_MEL_DEPLOYMENT_CONFIG="$PWD/examples/deployment.json"
+          timeout 10s "$RUNNER_TEMP/installed-example-build/capture_one" camera-test-a
+          timeout 10s "$RUNNER_TEMP/installed-example-build/capture_one" camera-test-b
           timeout 10s "$RUNNER_TEMP/installed-example-build/capture_multi"
           timeout 10s "$RUNNER_TEMP/installed-example-build/capture_mixed"
       - name: Installed MEL-only stacked-image consumer (SDK-free recording)
@@ -82,7 +88,8 @@ jobs:
       - name: Configure with the optional Aravis adapter
         run: |
           export PKG_CONFIG_PATH="$RUNNER_TEMP/aravis-0.8.36/lib/pkgconfig"
-          cmake --preset "${{ matrix.preset }}" -B "build/aravis-${{ matrix.preset }}" -DGIGE_MEL_BUILD_ARAVIS=ON
+          cmake --preset "${{ matrix.preset }}" -B "build/aravis-${{ matrix.preset }}" \
+            -DGIGE_MEL_BUILD_ARAVIS=ON -DGIGE_MEL_BUILD_NATIVE_FACTORY=ON
       - name: Build with the optional Aravis adapter
         run: cmake --build "build/aravis-${{ matrix.preset }}" --parallel 2
       - name: Test with the real Aravis SDK and its in-process Fake device

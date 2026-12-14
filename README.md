@@ -45,8 +45,10 @@ ctest --preset dev
 ```
 
 The native [capture example](examples/capture.cpp) demonstrates factory loading,
-channel setup, registered memory and release. The standard factory instance is
-exactly `synthetic`; an arbitrary instance string is not a backend selector.
+channel setup, registered memory and release. `synthetic` is the reserved legacy
+instance. To select a named instance with the same factories, use the
+[deployment configuration guide](docs/deployment-configuration.md) and
+[sample file](examples/deployment.json).
 
 For an installed CMake consumer, follow
 [Integrating a MEL Consumer](docs/consumer-integration.md) or build the
@@ -76,12 +78,13 @@ authoritative. `dev`, `release`, `asan` (Address/UndefinedBehaviorSanitizer) and
 | `GIGE_MEL_SANITIZERS` | empty | GCC/Clang sanitizer list; set by sanitizer presets |
 | `GIGE_MEL_BUILD_ARAVIS` | `OFF` | Internal adapter; requires exactly Aravis 0.8.36. [Setup and tests](docs/aravis-integration.md) |
 | `GIGE_MEL_BUILD_PLEORA` | `OFF` | Internal adapter; requires external eBUS SDK and matching GenApi headers. [Setup, licensing and runtime](docs/pleora-integration.md) |
+| `GIGE_MEL_BUILD_NATIVE_FACTORY` | `OFF` | Distinct, uninstalled factory DSO with the enabled Aravis/Pleora adapters. [Setup and limits](docs/deployment-configuration.md#build-local-native-composition) |
 | `GIGE_MEL_BUILD_GENTL_PROBE` | `OFF` | Uninstalled diagnostic probe/fixtures; requires explicitly provisioned EMVA GenTL.h. [Probe design/setup](docs/tasks/GIGE-MEL-GENTL-001-design.md) |
 | `GIGE_MEL_BUILD_GENTL_BACKEND` | `OFF` | Internal read-only foundation; requires the probe and Aravis 0.8.36 GenApi. [Backend design/setup](docs/tasks/GIGE-MEL-GENTL-002-design.md) |
 | `GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE` | `OFF` | Qualification build: software Aravis tests without TSan suppressions. Requires `thread` and the instrumented GLib/Aravis prefix. Runs only through `scripts/instrumented_tsan_matrix.py` / `instrumented_tsan_lane.py`, as the hosted `Aravis instrumented TSan` check does. [QA-003](docs/tasks/GIGE-MEL-QA-003-design.md), [QA-004](docs/tasks/GIGE-MEL-QA-004-design.md) |
 | `GIGE_MEL_PLEORA_STREAM_TRAFFIC_AUDIT` | `OFF` | Uninstalled isolated traffic audit; requires Pleora and explicit launch. [Scope and results](docs/pleora-stream-only-audit.md) |
 
-Enabling an SDK build does not change exported MEL factory selection. SDK paths,
+Enabling an SDK build does not change the common provider's backend availability. SDK paths,
 licensing, hardware-test opt-ins and network side effects are documented in the
 integration guides, not enabled by this quick start.
 
@@ -136,8 +139,9 @@ callbacks, futures and outstanding buffers have retired. See
 
 The installed CMake package exports `gige_mel::provider`, `gige_mel::backend`
 and `gige_mel::mel_headers`. Internal composition uses
-`gige_mel::make_api_manager(settings, backend)`; `getAPI_Manager("synthetic")`
-does not select optional adapters. See [internal runtime selection](docs/runtime-selection.md)
+`gige_mel::make_api_manager(settings, backend)`; standard factory calls can resolve
+configured names without consumer-side composition. Optional adapters are only
+available from the separate native artifact. See [internal runtime selection](docs/runtime-selection.md)
 and [matched-C++ profile authoring](docs/camera-profile-authoring.md).
 
 ## Backend and profile capabilities

@@ -2,6 +2,11 @@
 
 ## Scope and API
 
+[Named deployment instances](deployment-configuration.md) use this same catalog
+and session binding from the standard MEL manager factory. The installed DSO
+uses the SDK-free synthetic catalog; the opt-in build-local native DSO uses the
+compiled builtins. No deployment file can install a module or enable a backend.
+
 This is build-local C++20 composition, not a new MEL consumer interface, public
 provider ABI or stable cross-toolchain binary plugin contract. The opt-in
 matched-C++ module loader is described below. The built-in
@@ -68,8 +73,8 @@ Device locking, close, exclusive native control, same-adapter ownership
 reservations, native errors, source leases, cancellation, timestamps and MEL
 publication remain in their existing implementations. No SDK headers enter the
 catalog or installed common provider. The internal selection libraries and
-example are not installed/exported. `getAPI_Manager("synthetic")` and rejection
-of all other factory names remain unchanged.
+example are not installed/exported. `getAPI_Manager("synthetic")` retains its
+legacy defaults; named lookup never substitutes those defaults on failure.
 
 ## Profile and ownership boundaries
 
