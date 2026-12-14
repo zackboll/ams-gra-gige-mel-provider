@@ -16,6 +16,7 @@ import contextlib
 import hashlib
 import io
 import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -201,6 +202,47 @@ class VerificationTests(Fixture):
         (other / "A.txt").write_text("A")
         with self.assertRaisesRegex(pe.EvidenceError, "differ only in case"):
             pe.seal(other)
+
+
+WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "aravis-instrumented-tsan.yml"
+WRITER = r'(?:\btee(?: -a)?|>>?|\bcp "[^"]+"|--output)\s+"\$(?:QA_ROOT|root)/artifact/{}"'
+
+
+def unwritten_required_records(workflow: str) -> list[str]:
+    """Required records (published_evidence.REQUIRED_RECORDS) that no command
+    in the workflow text BEFORE the seal step writes, by their exact path,
+    into the evidence directory. Plain text, so no YAML dependency."""
+    seal = re.search(r"^\s+id: seal$", workflow, re.M)
+    if seal is None:
+        raise AssertionError("workflow has no seal step")
+    before = workflow[:seal.start()]
+    return [record for record in pe.REQUIRED_RECORDS if not re.search(WRITER.format(re.escape(record)), before)]
+
+
+class WorkflowContractTests(unittest.TestCase):
+    """GIGE-MEL-QA-004-R2. Every record that `verify --require-pass` demands
+    must be written, by its exact path, by a workflow step that runs before
+    the seal. Hosted run 49181510612 passed the matrix but failed
+    verification with "required evidence absent: ['provisioning/provision.log']".
+    The workflow never wrote that file; the R1 container rehearsal had written
+    it itself, outside the workflow."""
+
+    def test_every_required_record_is_written_before_the_seal(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(unwritten_required_records(workflow), [])
+        self.assertIn("scripts/published_evidence.py seal", workflow)
+
+    def test_a_required_record_that_is_not_written_is_detected(self):
+        # Negative control: the provisioning step without its log, as in the
+        # hosted run, and a record written only after the seal.
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        kept = ' 2>&1 \\\n            | tee "$QA_ROOT/artifact/provisioning/provision.log" || status=$?'
+        self.assertIn(kept, workflow)
+        self.assertEqual(unwritten_required_records(workflow.replace(kept, " || status=$?")),
+                         ["provisioning/provision.log"])
+        late = workflow.replace('> "$QA_ROOT/artifact/build/cache-options.txt"', "> /dev/null")
+        late = late.replace("        id: seal\n", '        id: seal\n        # cp "x" "$QA_ROOT/artifact/build/cache-options.txt"\n')
+        self.assertEqual(unwritten_required_records(late), ["build/cache-options.txt"])
 
 
 @unittest.skipUnless(shutil.which("g++") and probe.first_line(["g++", "-print-file-name=libtsan.so.2"]).startswith("/"),

@@ -104,16 +104,20 @@ jobs:
         run: |
           start=$SECONDS
           status=0
+          # The complete provisioning output is evidence (provision.log) and
+          # also appears in the job log. tee reads to EOF, and with pipefail
+          # the status is the provisioning script's.
           PATH="$QA_ROOT/meson/bin:$PATH" TSAN_DEPS_JOBS="$JOBS" \
             scripts/provision_tsan_dependencies.sh "$QA_ROOT/prefix" \
-            --download-dir "$QA_ROOT/archives" --log-dir "$QA_ROOT/artifact/provisioning" || status=$?
+            --download-dir "$QA_ROOT/archives" --log-dir "$QA_ROOT/artifact/provisioning" 2>&1 \
+            | tee "$QA_ROOT/artifact/provisioning/provision.log" || status=$?
           # Partial evidence is kept on failure too: what was downloaded and
           # whatever provenance exists.
           if compgen -G "$QA_ROOT/archives/*.tar.xz" > /dev/null; then
             sha256sum "$QA_ROOT"/archives/*.tar.xz | tee "$QA_ROOT/artifact/provisioning/archives.sha256"
           fi
           if test -f "$QA_ROOT/prefix/PROVENANCE.txt"; then
-            cp "$QA_ROOT/prefix/PROVENANCE.txt" "$QA_ROOT/artifact/provisioning/"
+            cp "$QA_ROOT/prefix/PROVENANCE.txt" "$QA_ROOT/artifact/provisioning/PROVENANCE.txt"
           fi
           echo "provisioning seconds: $((SECONDS - start)) exit status: $status" \
             | tee "$QA_ROOT/artifact/provisioning/duration.txt"
