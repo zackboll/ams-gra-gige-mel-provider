@@ -464,10 +464,10 @@ void mel_delivery(bool virtual_time) {
 
 constexpr std::string_view auxiliary_device_id = "ProjectFixture-AuxGvsp-MSTREAM003";
 auto auxiliary_backend(ar::TestHooks hooks = {}, std::string_view id = "controlled_two_gvsp_v1",
-                       std::shared_ptr<std::atomic<unsigned>> optics = {}) {
+                       std::shared_ptr<std::atomic<unsigned>> optics = {}, bool join = true) {
     return ar::make_backend_for_interface({"GigEVision", []() -> ArvInterface* { return arv_gv_interface_get_instance(); }},
         std::move(hooks), std::make_shared<native_image_test_profile::Profile>(
-            native_image_test_profile::auxiliary_plan(), "AuxGvsp", id, std::move(optics)));
+            native_image_test_profile::auxiliary_plan(join), "AuxGvsp", id, std::move(optics)));
 }
 
 void auxiliary_bytes(std::span<const std::byte> bytes, bool aux, std::uint32_t id, std::size_t stride) {
@@ -843,11 +843,19 @@ struct AuxiliaryListener final : ir::ImageListener {
     std::atomic<bool> correct{true}, hold{}, slow{}, blocked{}, resume{};
 };
 
-void auxiliary_mel(bool optics = false) {
+void auxiliary_mel(bool optics = false, bool prepared = false) {
     wire::Camera camera(wire::auxiliary_images, true);
     auto ledger = std::make_shared<vc::Ledger>();
     auto calls = optics ? std::make_shared<std::atomic<unsigned>>() : nullptr;
-    auto decorated = std::make_shared<vc::Backend>(auxiliary_backend({}, "controlled_two_gvsp_v1", calls),
+    unsigned start_checks = 0;
+    ar::TestHooks hooks;
+    if (prepared) hooks.before_command = [&](std::string_view command, ArvDevice*) {
+        if (command != "AcquisitionStart") return;
+        ++start_checks;
+        CHECK(camera.reg(wire::port(0)) && camera.reg(wire::port(1)) && camera.reg(wire::selector) == 0);
+        CHECK(camera.reg(wire::destination(0)) == 0x7f000001 && camera.reg(wire::destination(1)) == 0x7f000001);
+    };
+    auto decorated = std::make_shared<vc::Backend>(auxiliary_backend(hooks, "controlled_two_gvsp_v1", calls, !prepared),
                                                     std::make_shared<vc::Clock>(), ledger);
     const gige_mel::ProviderSettings settings{.instance = "auxiliary", .device_id = std::string(auxiliary_device_id),
         .timestamp_domain = b::ClockDomain::device};
@@ -860,6 +868,9 @@ void auxiliary_mel(bool optics = false) {
         CHECK(native && dynamic_cast<b::device_registers::IRegisterDevice*>(native.get()));
         CHECK((dynamic_cast<b::IProductImageFieldOfViewSource*>(native.get()) != nullptr) == optics);
         CHECK(!dynamic_cast<b::IImageFieldOfViewSource*>(native.get()));
+        const auto* coordination = dynamic_cast<b::IImageReceiverCoordination*>(native.get());
+        CHECK(coordination && coordination->image_receiver_coordination() == (prepared
+            ? b::ImageReceiverCoordination::PreparedAllReceivers : b::ImageReceiverCoordination::IndependentReceivers));
         CHECK(ar::with_native_device_for_testing(*native, [](ArvDevice* d) { CHECK(ARV_IS_GV_DEVICE(d)); }));
         CHECK(ar::read_timing_context(*native));
         if (optics) CHECK(ar::detail::read_selected_timing_context(*native));
@@ -890,8 +901,38 @@ void auxiliary_mel(bool optics = false) {
         CHECK(channels[i] && channels[i]->registerBuffer(buffers[i]) == ir::Return::Success);
     }
     CHECK(ids.size() == 3);
-    for (const auto& c : channels) CHECK(c->enable() == ir::Return::Success);
     auto& a = *listeners[0]; auto& z = *listeners[1]; auto& aux = *listeners[2];
+    const auto receiver_writes = [&] {
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> result;
+        for (const auto& w : camera.writes()) if (w.address == wire::selector || w.address == wire::port(0) ||
+            w.address == wire::port(1) || w.address == wire::destination(0) || w.address == wire::destination(1))
+            result.emplace_back(w.address, w.value);
+        return result;
+    };
+    const auto released = [&](unsigned product) {
+        const auto records = ledger->all();
+        return std::ranges::count_if(records, [&](const auto& record) { return record.retired && record.original.product.value == product; });
+    };
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> active_writes;
+    if (prepared) {
+        CHECK(ledger->runs() == 0 && commands(camera).empty()); idle(camera);
+        const auto before_writes = receiver_writes().size();
+        CHECK(channels[0]->enable() == ir::Return::Success);
+        CHECK(start_checks == 1 && ledger->runs() == 2 && commands(camera) == std::vector<unsigned>{1});
+        active_writes = receiver_writes();
+        for (unsigned ch = 0; ch < 2; ++ch) {
+            CHECK(std::count_if(active_writes.begin() + static_cast<std::ptrdiff_t>(before_writes), active_writes.end(), [&](const auto& write) {
+                return write.first == wire::port(ch) && write.second != 0;
+            }) == 1);
+        }
+        eventually([&] { return a.seen >= 2 && released(200) >= 8 && released(300) >= 8; }, "dormant native leases to drain");
+        CHECK(!z.seen && !aux.seen && gige_mel::provider_statistics(manager).dropped_no_buffer == 0);
+        for (const auto i : {1u, 2u}) CHECK(std::ranges::all_of(memory[i], [](auto byte) { return byte == std::byte{}; }));
+        CHECK(channels[1]->enable() == ir::Return::Success && channels[2]->enable() == ir::Return::Success);
+        CHECK(receiver_writes() == active_writes && ledger->runs() == 2);
+    } else {
+        for (const auto& c : channels) CHECK(c->enable() == ir::Return::Success);
+    }
     eventually([&] { return a.seen >= 2 && z.seen >= 2 && aux.seen >= 2; });
     if (optics) CHECK(*calls == 3 && ledger->runs() == 2);
     CHECK(camera.reg(wire::port(0)) && camera.reg(wire::port(1)) && commands(camera) == std::vector<unsigned>{1});
@@ -921,13 +962,37 @@ void auxiliary_mel(bool optics = false) {
     const auto next = aux.seen.load();
     eventually([&] { return aux.seen > next; });
     CHECK(camera.reg(wire::port(0)) && channels[2]->disable() == ir::Return::Success);
-    CHECK(!camera.reg(wire::port(0)) && camera.reg(wire::port(1)));
+    CHECK(static_cast<bool>(camera.reg(wire::port(0))) == prepared && camera.reg(wire::port(1)));
     const auto zc = z.seen.load();
     eventually([&] { return z.seen > zc; });
+    if (prepared) {
+        const auto before_dormant = released(300);
+        const auto before_aux = aux.seen.load(), before_primary = a.seen.load();
+        eventually([&] { return released(300) >= before_dormant + 8; }, "entire dormant transport to continue draining");
+        CHECK(aux.seen == before_aux && a.seen == before_primary);
+        CHECK(channels[2]->enable() == ir::Return::Success);
+        eventually([&] { return aux.seen > before_aux; }, "re-enabled multipart product");
+        CHECK(channels[2]->disable() == ir::Return::Success);
+        CHECK(receiver_writes() == active_writes && ledger->runs() == 2 && commands(camera) == std::vector<unsigned>{1});
+    }
     CHECK(channels[1]->disable() == ir::Return::Success && a.correct && z.correct && aux.correct);
     CHECK((commands(camera) == std::vector<unsigned>{1, 0})); idle(camera);
     CHECK(ledger->outstanding() == 0);
     if (optics) CHECK(*calls == 4);
+    if (prepared) {
+        const auto frames = ledger->all();
+        CHECK(!frames.empty());
+        const auto generation = frames.front().original.configuration_generation;
+        CHECK(generation != 0 && std::ranges::all_of(frames, [&](const auto& frame) {
+            return frame.original.configuration_generation == generation && frame.retired;
+        }));
+        control.reset();
+        for (auto& channel : channels) channel.reset();
+        manager.reset();
+        idle(camera);
+        CHECK((commands(camera) == std::vector<unsigned>{1, 0}));
+        std::cout << "PASS prepared MEL batch: 2 receivers, 3 products, 1 Start, 1 Stop, dormant leases retired\n";
+    }
 }
 
 void auxiliary_paced_measurement() {
@@ -975,6 +1040,7 @@ int main(int argc, char** argv) {
         else if (argc == 2 && std::string_view(argv[1]) == "optics") auxiliary_mel(true);
         else if (argc == 2 && std::string_view(argv[1]) == "auxiliary") {
             auxiliary_ownership(); auxiliary_negatives(); auxiliary_mel();
+            auxiliary_mel(false, true);
         } else if (argc == 2 && std::string_view(argv[1]) == "auxiliary-measure") auxiliary_paced_measurement();
         else {
             if (argc != 1) mode = "default (unrecognized arguments ignored)";

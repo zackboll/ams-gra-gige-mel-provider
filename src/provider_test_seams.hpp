@@ -48,9 +48,10 @@ using DiscoveryHook = void (*)(DiscoveryPoint, void* context);
 /// Set the per-thread discovery hook and borrowed context, or clear both with nulls.
 void set_discovery_hook(DiscoveryHook hook, void* context) noexcept;
 
-// Calling thread, after obtaining a receiver but before launching its worker.
-// May throw to exercise transactional rollback. Do not reenter the provider.
-using ImageStartupHook = void (*)();
+// Calling thread. May throw to exercise transactional rollback. Do not reenter
+// the provider. For prepared mode, auxiliary admission runs for each enable.
+enum class ImageStartupPoint { before_auxiliary, before_worker };
+using ImageStartupHook = void (*)(ImageStartupPoint);
 void set_image_startup_hook(ImageStartupHook hook) noexcept;
 
 // Pauses Image dispatch outside locks before callback admission. Install or

@@ -55,7 +55,26 @@ struct ImageTransport {
     std::uint64_t generation{};
     std::vector<ImageRoute> routes; // membership frozen before start
     std::atomic<bool> stopping{false}, failed{false};
-    std::atomic<std::size_t> faulted_subscriptions{0}; // writes under routing
+    // Writes under routing; prepared writers also hold state_mutex for a
+    // coherent Health capture with subscription membership and group phase.
+    std::atomic<std::size_t> faulted_subscriptions{0};
+    std::atomic<std::size_t> clock_faults{0}; // includes dormant products
+};
+
+/// One batch and its publication fence. Workers pin it only for their lifetime.
+/// Membership and token are immutable once the shared startup gate is released.
+struct PreparedImageGroup {
+    enum class Phase { preparing, active, faulted, retiring };
+    std::atomic<Phase> phase{Phase::preparing}; // transitions under state_mutex once published
+    std::atomic<bool> cancellation_requested{false};
+    std::latch ready{1};
+    std::vector<std::shared_ptr<ImageTransport>> receivers;
+    std::uint64_t generation{};
+    std::size_t subscriptions{}; // state_mutex and operations for writers
+    bool terminal_fault{false}; // state_mutex, remains visible during retirement
+
+    void cancel() noexcept;
+    void join_and_stop() noexcept;
 };
 
 } // namespace provider_detail

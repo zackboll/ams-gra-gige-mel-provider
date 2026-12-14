@@ -133,11 +133,15 @@ private:
         const auto s = health_snapshot(*runtime_, false, static_cast<bool>(bit_callback) || want_subsystem,
                                        want_subsystem);
         const auto state = !s.initialized ? mel::MFA_State::Unknown :
-            !s.configuration_valid || (s.active && s.failed) ? mel::MFA_State::Degraded :
+            !s.configuration_valid || s.failed ? mel::MFA_State::Degraded :
+            s.prepared_starting ? mel::MFA_State::Unknown :
             s.active || s.tasking ? mel::MFA_State::Operate : mel::MFA_State::Standby;
         const auto description = !s.initialized ? "Provider not initialized" :
             !s.configuration_valid ? "Actual camera configuration is not known valid" :
-            s.active && s.failed ? "Owned Image/Stack acquisition has observed a terminal failure; explicitly disable before recovery" :
+            s.prepared_cleanup_fault ? "Prepared native acquisition or cleanup unresolved; retire the manager session" :
+            s.failed ? "Owned Image/Stack acquisition has observed a terminal failure; explicitly disable before recovery" :
+            s.prepared_starting ? "Prepared Image startup is in progress; no receiver group is published" :
+            s.prepared_retiring ? "Prepared Image acquisition is retiring locally" :
             s.tasking ? "Virtual task-admission session owned; no physical sensor operation claimed" :
             s.active ? "Image/Stack acquisition is logically owned without an observed terminal failure" :
             "Idle with known valid configuration; explicit Image/Stack enable may be attempted (not a physical connection probe)";
@@ -154,13 +158,22 @@ private:
         add("device_id", runtime_->settings.device_id);
         add("configuration_valid", s.configuration_valid ? "true" : "false");
         add("configuration_generation", std::to_string(s.generation));
-        add("acquisition_state", !s.active ? "idle" : s.failed ? "faulted" : "running");
+        add("acquisition_state", s.prepared_cleanup_fault ? "retirement_unresolved" : s.prepared_starting ? "preparing" :
+            s.prepared_retiring ? "retiring" :
+            s.failed ? "faulted" : s.active ? "running" : "idle");
         add("delivered_frames", std::to_string(s.statistics.delivered_frames));
         add("dropped_no_buffer", std::to_string(s.statistics.dropped_no_buffer));
         add("rejected_frames", std::to_string(s.statistics.rejected_frames));
         add("callback_failures", std::to_string(s.statistics.callback_failures));
         add("stream_failures", std::to_string(s.statistics.stream_failures));
         add("last_error_history", s.statistics.last_error);
+        if (s.prepared) {
+            add("image_coordination", "prepared_all_receivers");
+            add("prepared_receivers_owned", std::to_string(s.prepared_receivers));
+            add("image_subscriptions_owned", std::to_string(s.image_subscriptions));
+            add("image_subscriptions_faulted", std::to_string(s.faulted_image_subscriptions));
+            add("image_route_clock_faults", std::to_string(s.image_clock_faults));
+        }
         invoke(status_callback, status, &publisher.running);
         invoke(detailed_callback, detailed, &publisher.running);
         // A failed canonical BIT preparation suppresses both BIT-derived

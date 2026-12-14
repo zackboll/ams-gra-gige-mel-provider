@@ -45,6 +45,27 @@ backend::Result<backend::ImageFieldOfView> resolve_image_field_of_view(
     return value;
 }
 
+std::shared_ptr<ImageTransport> make_image_transport(const Runtime& runtime, backend::StreamId source,
+    std::uint64_t generation, const backend::ImageProductDescriptor& initiating_product) {
+    auto receiver = std::make_shared<ImageTransport>();
+    receiver->source = source;
+    receiver->generation = generation;
+    for (const auto& p : runtime.topology.products) if (p.source == source) {
+        const auto& product = p.id == initiating_product.id ? initiating_product : p;
+        const auto layout = mel_image_layout(product.representation, product.configuration);
+        if (!layout) throw std::logic_error("Image transport has an invalid admitted route layout");
+        receiver->routes.push_back({product, *layout, {}, false, {}, {}});
+    }
+    return receiver;
+}
+
+ImageRoute& image_route(ImageTransport& receiver, backend::ImageProductId id) {
+    const auto route = std::find_if(receiver.routes.begin(), receiver.routes.end(),
+        [&](const auto& candidate) { return candidate.product.id == id; });
+    if (route == receiver.routes.end()) throw std::logic_error("Image product is missing its admitted receiver route");
+    return *route;
+}
+
 } // namespace
 
 ChannelCore::ChannelCore(std::shared_ptr<Runtime> runtime, ir::Config config,
@@ -140,7 +161,9 @@ ir::Return ChannelCore::enable() {
     if (is_detached()) return ir::Return::Fail;
     if (enabled_) {
         const bool failed = (stream_state_ && stream_state_->failed) ||
-            (image_subscription_ && (image_subscription_->failed || runtime_->image_receivers[receiver_index_]->failed));
+            (image_subscription_ && (image_subscription_->failed || (runtime_->prepared_images
+                ? runtime_->prepared_images->phase != PreparedImageGroup::Phase::active
+                : runtime_->image_receivers[receiver_index_]->failed.load())));
         return failed ? ir::Return::Fail : ir::Return::Success;
     }
     if (type() != ir::ChannelType::IRSTImage && type() != ir::ChannelType::StackedImage) { enabled_ = true; return ir::Return::Success; }
@@ -159,7 +182,8 @@ ir::Return ChannelCore::enable() {
     state->listener = config_.getImgLstnr();
     {
         std::lock_guard lock(runtime_->state_mutex);
-        if (!runtime_->configuration_valid || runtime_->acquisition_active_locked()) return ir::Return::Fail;
+        if (!runtime_->configuration_valid || runtime_->acquisition_active_locked() || runtime_->prepared_cleanup_fault)
+            return ir::Return::Fail;
         state->generation = runtime_->configuration_generation;
     }
     const auto bytes = static_cast<std::size_t>(runtime_->stack_support.packed_bytes);
@@ -199,6 +223,8 @@ ir::Return ChannelCore::enable() {
 
 ir::Return ChannelCore::start_image_locked() {
     if (!runtime_->configuration_valid || !runtime_->stack_acquisition.expired()) return ir::Return::Fail;
+    if (runtime_->prepared_cleanup_fault || (runtime_->prepared_images &&
+        runtime_->prepared_images->phase != PreparedImageGroup::Phase::active)) return ir::Return::Fail;
     auto product = *product_;
     if (runtime_->legacy_image) {
         const auto changed = product.configuration != runtime_->configuration;
@@ -222,15 +248,14 @@ ir::Return ChannelCore::start_image_locked() {
 
     const auto& sources = runtime_->topology.streams;
     const auto source = std::find_if(sources.begin(), sources.end(), [&](const auto& s) { return s.id == product.source; });
+    if (source == sources.end()) return ir::Return::Fail;
     const auto index = static_cast<std::size_t>(source - sources.begin());
+    if (runtime_->image_coordination == backend::ImageReceiverCoordination::PreparedAllReceivers)
+        return start_prepared_image_locked(index, product, sub);
     auto& slot = runtime_->image_receivers[index];
-    const auto route_for = [&](ImageTransport& receiver) -> ImageRoute& {
-        return *std::find_if(receiver.routes.begin(), receiver.routes.end(),
-            [&](const auto& route) { return route.product.id == product.id; });
-    };
     if (slot) {
         std::lock_guard routing(slot->routing);
-        auto& route = route_for(*slot);
+        auto& route = image_route(*slot, product.id);
         if (slot->stopping || slot->failed || route.clock_fault || route.subscription) return ir::Return::Fail;
         route.subscription = sub;
         image_subscription_ = std::move(sub);
@@ -239,22 +264,14 @@ ir::Return ChannelCore::start_image_locked() {
         return ir::Return::Success;
     }
 
-    auto receiver = std::make_shared<ImageTransport>();
-    receiver->source = product.source;
     if (!runtime_->legacy_image && runtime_->image_run_token == std::numeric_limits<std::uint64_t>::max())
         return ir::Return::Fail;
     // Fixed products have no mutable configuration transaction. Use a fresh
     // echoed token for each attempted start, including retries, so even the
     // first returned lease cannot replay an earlier run's token.
-    receiver->generation = runtime_->legacy_image ? runtime_->configuration_generation : ++runtime_->image_run_token;
-    for (const auto& p : runtime_->topology.products) if (p.source == receiver->source) {
-        const auto& admitted = p.id == product.id ? product : p;
-        const auto& geometry = admitted.configuration;
-        receiver->routes.push_back({admitted,
-            *mel_image_layout(admitted.representation, geometry),
-            {}, false, {}, {}});
-    }
-    route_for(*receiver).subscription = sub;
+    const auto generation = runtime_->legacy_image ? runtime_->configuration_generation : ++runtime_->image_run_token;
+    auto receiver = make_image_transport(*runtime_, product.source, generation, product);
+    image_route(*receiver, product.id).subscription = sub;
     const std::array selected{receiver->source};
     auto started = runtime_->device->start_acquisition(selected, receiver->generation);
     if (!started) { runtime_->report(started.error().message); return ir::Return::Fail; }
@@ -267,7 +284,7 @@ ir::Return ChannelCore::start_image_locked() {
     receiver->stream = std::move(streams.front());
     try {
         if (!start_auxiliary_locked()) throw std::runtime_error("auxiliary source subscription failed");
-        GIGE_MEL_IMAGE_STARTUP_SEAM();
+        GIGE_MEL_IMAGE_STARTUP_SEAM(before_worker);
         receiver->worker = std::thread([runtime = runtime_, receiver] {
             receiver->ready.wait();
             run_images(runtime, receiver);
@@ -288,6 +305,116 @@ ir::Return ChannelCore::start_image_locked() {
     return ir::Return::Success;
 }
 
+ir::Return ChannelCore::start_prepared_image_locked(std::size_t index, const backend::ImageProductDescriptor& product,
+                                                   const std::shared_ptr<ImageSubscription>& sub) {
+    using Phase = PreparedImageGroup::Phase;
+    const auto commit_channel = [&] {
+        image_subscription_ = sub;
+        receiver_index_ = index;
+        enabled_ = true;
+    };
+    if (runtime_->prepared_cleanup_fault) return ir::Return::Fail;
+    if (const auto group = runtime_->prepared_images) {
+        auto& receiver = *group->receivers[index];
+        auto& route = image_route(receiver, product.id);
+        const auto admissible = [&] {
+            return group->phase == Phase::active && !route.clock_fault && !route.subscription;
+        };
+        {
+            std::lock_guard routing(receiver.routing);
+            if (!admissible()) return ir::Return::Fail;
+        }
+        // No auxiliary startup under the route/state locks. The final check
+        // linearizes the subscription against a concurrent source/clock fault.
+        try {
+            GIGE_MEL_IMAGE_STARTUP_SEAM(before_auxiliary);
+            if (start_auxiliary_locked()) {
+                std::lock_guard state(runtime_->state_mutex);
+                std::lock_guard routing(receiver.routing);
+                if (admissible()) {
+                    route.subscription = sub;
+                    ++group->subscriptions;
+                    commit_channel();
+                    return ir::Return::Success;
+                }
+            }
+        } catch (...) {
+            stop_auxiliary_locked();
+            throw;
+        }
+        stop_auxiliary_locked();
+        return ir::Return::Fail;
+    }
+
+    if (runtime_->image_run_token == std::numeric_limits<std::uint64_t>::max()) return ir::Return::Fail;
+    const auto group = std::make_shared<PreparedImageGroup>();
+    group->generation = ++runtime_->image_run_token;
+    std::vector<backend::StreamId> selected;
+    for (const auto& source : runtime_->topology.streams) {
+        selected.push_back(source.id);
+        group->receivers.push_back(make_image_transport(*runtime_, source.id, group->generation, product));
+    }
+    image_route(*group->receivers[index], product.id).subscription = sub;
+
+    const auto report_startup = [&](const char* message) noexcept {
+        try { runtime_->report(message); } catch (...) {}
+    };
+    {
+        std::lock_guard state(runtime_->state_mutex);
+        runtime_->prepared_starting = true;
+    }
+    bool auxiliary_attempted = false;
+    try {
+        auto started = runtime_->device->start_acquisition(selected, group->generation);
+        if (!started) report_startup(started.error().message.c_str());
+        else {
+            auto streams = std::move(started).value();
+            if (streams.size() != selected.size() || std::ranges::any_of(streams, [](const auto& s) { return !s; })) {
+                report_startup("backend returned an invalid prepared receiver set");
+                for (const auto& stream : streams) if (stream) stream->request_stop();
+                for (const auto& stream : streams) if (stream) stream->stop();
+            } else {
+                for (std::size_t i = 0; i < streams.size(); ++i) group->receivers[i]->stream = std::move(streams[i]);
+                auxiliary_attempted = true;
+                GIGE_MEL_IMAGE_STARTUP_SEAM(before_auxiliary);
+                if (start_auxiliary_locked()) {
+                    for (const auto& receiver : group->receivers) {
+                        GIGE_MEL_IMAGE_STARTUP_SEAM(before_worker);
+                        receiver->worker = std::thread([runtime = runtime_, group, receiver] {
+                            group->ready.wait();
+                            if (group->phase == Phase::active) run_images(runtime, receiver, group.get());
+                        });
+                    }
+                    {
+                        std::lock_guard state(runtime_->state_mutex);
+                        commit_channel();
+                        group->subscriptions = 1;
+                        group->phase = Phase::active;
+                        runtime_->prepared_images = group;
+                        runtime_->prepared_starting = false;
+                    }
+                    group->ready.count_down();
+                    return ir::Return::Success;
+                }
+                // The auxiliary hook supplies its primary diagnostic, if any.
+            }
+        }
+    } catch (const std::exception& error) { report_startup(error.what()); }
+    catch (...) { report_startup("prepared Image startup threw an unknown exception"); }
+
+    group->phase = Phase::retiring;
+    group->cancel();
+    group->ready.count_down();
+    if (auxiliary_attempted) stop_auxiliary_locked();
+    group->join_and_stop();
+    runtime_->observe_prepared_cleanup_locked();
+    {
+        std::lock_guard state(runtime_->state_mutex);
+        runtime_->prepared_starting = false;
+    }
+    return ir::Return::Fail;
+}
+
 void ChannelCore::close_image_admission_locked() {
     if (image_subscription_) {
         std::lock_guard lock(callback_mutex_);
@@ -298,6 +425,25 @@ void ChannelCore::close_image_admission_locked() {
 void ChannelCore::stop_image_locked() {
     close_image_admission_locked();
     const auto sub = std::move(image_subscription_);
+    if (const auto group = runtime_->prepared_images) {
+        auto& receiver = *group->receivers[receiver_index_];
+        bool last;
+        {
+            std::lock_guard state(runtime_->state_mutex);
+            std::lock_guard routing(receiver.routing);
+            image_route(receiver, product_->id).subscription.reset();
+            if (sub->failed) --receiver.faulted_subscriptions;
+            last = --group->subscriptions == 0;
+            if (last) group->phase = PreparedImageGroup::Phase::retiring;
+        }
+        if (last) group->cancel();
+        {
+            std::unique_lock lock(callback_mutex_);
+            callback_cv_.wait(lock, [&] { return !sub->in_flight; });
+        }
+        if (last) runtime_->finish_prepared_retirement_locked();
+        return;
+    }
     const auto receiver = runtime_->image_receivers[receiver_index_];
     bool last;
     {
@@ -341,6 +487,7 @@ ir::Return ChannelCore::disable() {
     if (!control_pin) return ir::Return::Fail;
     std::lock_guard operation(runtime_->operations);
     if (is_detached()) return ir::Return::Fail;
+    if (runtime_->prepared_images) close_image_admission_locked();
     stop_auxiliary_locked();
     stop_locked();
     return ir::Return::Success;

@@ -235,7 +235,8 @@ private:
     DeviceCore& core_;
 };
 
-class AravisDevice : public ICameraDevice, public device_registers::IRegisterDevice {
+class AravisDevice : public ICameraDevice, public device_registers::IRegisterDevice,
+                     public IImageReceiverCoordination {
 public:
     AravisDevice(NativeOpen native, CameraCapabilities caps, std::shared_ptr<const profiles::ICameraProfileState> policy,
                  std::shared_ptr<const profiles::ICameraProfile> owner, std::shared_ptr<const TestHooks> hooks)
@@ -250,6 +251,30 @@ public:
 
     // Validated during open; immutable snapshot. No device I/O, also after close.
     CameraCapabilities capabilities() const override { return core_->caps; }
+
+    ImageReceiverCoordination image_receiver_coordination() const noexcept override {
+        // The fixed plan is admitted before open publishes this device and is
+        // never replaced, including at close. Singletons need no group owner.
+        const auto& plan = core_->image_plan;
+        if (plan && plan->transports.size() > 1 && !plan->join_while_acquiring &&
+            plan->select_while_acquiring && plan->retire_while_acquiring)
+            return ImageReceiverCoordination::PreparedAllReceivers;
+        return ImageReceiverCoordination::IndependentReceivers;
+    }
+
+    Status prepared_retirement_status() const override {
+        std::lock_guard lock(core_->mutex);
+        const auto& core = *core_;
+        if (core.lost()) return control_loss_error();
+        if (!core.device) return fail(ErrorCode::disconnected, "Aravis device is logically closed");
+        if (core.acquisition == Acquisition::uncertain || !core.active.empty()) {
+            auto error = uncertain_refusal(core, "the prepared acquisition is not known retired");
+            if (core.setup_fenced) error.message += "; " + detail::setup_refusal(core).message;
+            return error;
+        }
+        if (core.setup_fenced) return detail::setup_refusal(core);
+        return {};
+    }
 
     device_registers::Status with_registers(
         const std::function<device_registers::Status(device_registers::IDeviceRegisters&)>& operation) override {

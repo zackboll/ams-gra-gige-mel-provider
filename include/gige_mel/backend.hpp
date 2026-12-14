@@ -351,6 +351,28 @@ public:
     virtual StreamStatistics statistics() const = 0;
 };
 
+/// Receiver sequencing for an explicitly admitted opened device/profile.
+enum class ImageReceiverCoordination { IndependentReceivers, PreparedAllReceivers };
+
+/// @brief Optional companion of ICameraDevice; absence means independent receivers.
+/// Prepared mode requires at least two fixed transports. The provider selects
+/// the entire admitted topology, in stream_topology() order, in one transaction.
+/// Receivers may be drained without any consumer of their products. All must
+/// support the existing individual cancellation and retirement contract; the
+/// adapter still owns the camera-wide Start/Stop and uncertainty fencing.
+class IImageReceiverCoordination {
+public:
+    virtual ~IImageReceiverCoordination() = default;
+    /// Immutable after open; no I/O. Queried before MEL capability publication.
+    virtual ImageReceiverCoordination image_receiver_coordination() const noexcept = 0;
+    /// For prepared devices, inspect the adapter's latched command/cleanup state
+    /// after all returned handles have been retired, or a batch start has failed.
+    /// No I/O, recovery attempt, or hardware probe. Return the reason if local
+    /// cleanup or the native outcome is unresolved, or control is lost. A void
+    /// IFrameStream::stop() alone is not evidence of a successful native stop.
+    virtual Status prepared_retirement_status() const = 0;
+};
+
 /// @brief Optional input interface implemented alongside ICameraDevice.
 /// Without a sink, the provider validates and acknowledges MEL receipt only.
 /// A sink does not itself establish GVCP serialization, a register protocol,
@@ -580,7 +602,8 @@ public:
     /// failure; retire staged resources and preserve any existing independent
     /// runs. An uncertain native command outcome requires fail-closed recovery.
     /// @note The singleton adapter delegates to create_stream() and start().
-    /// Implementations can reject joins during acquisition if not supported.
+    /// Implementations can reject joins during acquisition if not supported;
+    /// see IImageReceiverCoordination for opt-in complete-batch MEL lifecycle.
     virtual Result<std::vector<std::unique_ptr<IFrameStream>>> start_acquisition(
         std::span<const StreamId> selected, std::uint64_t configuration_generation) {
         if (auto valid = validate_stream_selection(selected); !valid) return valid.error();

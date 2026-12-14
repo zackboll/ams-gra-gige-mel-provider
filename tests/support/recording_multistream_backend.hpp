@@ -43,9 +43,21 @@ struct Source {
     std::deque<b::FrameLease> pending; // Test script only, bounded below.
     std::uint64_t token{}, generation{};
     unsigned starts{}, receives{}, cancellations{}, retirements{}, fail_starts{};
+    unsigned stop_calls{};
     bool live{}, cancelled{}, fault{}, invalid_return{};
     std::thread::id receive_owner;
     std::atomic<unsigned> held_leases{0};
+};
+
+struct Batch {
+    enum class Reply { complete, reject, missing, extra, null_receiver };
+    Reply reply{Reply::complete}; // test writes between synchronous starts
+    b::ImageReceiverCoordination policy{b::ImageReceiverCoordination::PreparedAllReceivers};
+    std::vector<b::StreamId> selected;
+    std::vector<std::uint64_t> tokens;
+    unsigned attempts{}, starts{}; // provider operations thread
+    std::atomic<unsigned> receivers{}, stops{};
+    bool unresolved{}; // test writes before the retirement call
 };
 
 struct Recording {
@@ -53,14 +65,15 @@ struct Recording {
     std::array<Source, 2> sources;
     std::atomic<unsigned> opens{0}, closes{0}, reads{0}, applies{0}, stack_opens{0}, task_opens{0};
     bool refuse_join{false}; // caller changes only between enable calls
+    std::shared_ptr<Batch> batch;
     std::function<b::Result<std::optional<b::ImageFieldOfView>>(b::ImageProductId, const b::CameraConfiguration&)> product_optics;
     mutable unsigned legacy_optics_calls{}; // operations thread only
 };
 
 class Stream final : public b::IFrameStream {
 public:
-    explicit Stream(Source& source) : source_(source) {}
-    ~Stream() override { stop(); }
+    explicit Stream(Source& source, std::shared_ptr<Batch> batch = {}) : source_(source), batch_(std::move(batch)) {}
+    ~Stream() override { retire(); }
     void admit() { owns_ = true; }
     b::Status start(std::uint64_t) override { return b::Error{b::ErrorCode::unsupported, "selected-start only"}; }
     b::Result<b::FrameLease> receive(std::chrono::milliseconds timeout) override {
@@ -87,6 +100,12 @@ public:
         source_.changed.notify_all();
     }
     void stop() noexcept override {
+        { std::lock_guard lock(source_.mutex); ++source_.stop_calls; }
+        retire();
+    }
+    b::StreamStatistics statistics() const override { return {}; }
+private:
+    void retire() noexcept {
         std::lock_guard lock(source_.mutex);
         if (!owns_) return;
         owns_ = false;
@@ -95,10 +114,10 @@ public:
         source_.cancelled = true;
         source_.pending.clear();
         source_.changed.notify_all();
+        if (batch_ && --batch_->receivers == 0) ++batch_->stops;
     }
-    b::StreamStatistics statistics() const override { return {}; }
-private:
     Source& source_;
+    const std::shared_ptr<Batch> batch_;
     bool owns_{false}; // source mutex after publication
 };
 
@@ -156,7 +175,7 @@ private:
     std::shared_ptr<Recording> r_;
 };
 
-class ProductDevice final : public Device, public b::IProductImageFieldOfViewSource {
+class ProductDevice : public Device, public b::IProductImageFieldOfViewSource {
 public:
     explicit ProductDevice(std::shared_ptr<Recording> r) : Device(r), recording_(std::move(r)) {}
     b::Result<std::optional<b::ImageFieldOfView>> product_image_field_of_view(
@@ -167,6 +186,59 @@ private:
     const std::shared_ptr<Recording> recording_;
 };
 
+class PreparedDevice final : public ProductDevice, public b::IImageReceiverCoordination {
+public:
+    explicit PreparedDevice(std::shared_ptr<Recording> r) : ProductDevice(r), r_(std::move(r)) {}
+    b::ImageReceiverCoordination image_receiver_coordination() const noexcept override { return r_->batch->policy; }
+    b::Status prepared_retirement_status() const override {
+        if (r_->batch->receivers || r_->batch->unresolved)
+            return b::Error{b::ErrorCode::invalid_state, "fixture native outcome unresolved"};
+        return {};
+    }
+    b::Result<std::optional<b::ImageFieldOfView>> product_image_field_of_view(
+        b::ImageProductId id, const b::CameraConfiguration& c) const override {
+        if (r_->product_optics) return ProductDevice::product_image_field_of_view(id, c);
+        return std::optional<b::ImageFieldOfView>{};
+    }
+    b::Result<std::vector<std::unique_ptr<b::IFrameStream>>> start_acquisition(
+        std::span<const b::StreamId> selected, std::uint64_t token) override {
+        using Reply = Batch::Reply;
+        auto& batch = *r_->batch;
+        ++batch.attempts;
+        batch.selected.assign(selected.begin(), selected.end());
+        batch.tokens.push_back(token);
+        if (batch.reply == Reply::reject || batch.receivers || selected.size() != r_->sources.size() ||
+            !std::equal(selected.begin(), selected.end(), r_->declaration.streams.begin(), r_->declaration.streams.end(),
+                [](auto id, const auto& stream) { return id == stream.id; }))
+            return b::Error{b::ErrorCode::io_error, "fixture rejected complete batch"};
+        std::vector<std::unique_ptr<b::IFrameStream>> result;
+        result.reserve(selected.size() + 1);
+        std::array<std::unique_ptr<Stream>, 2> staged;
+        for (std::size_t i = 0; i < selected.size(); ++i)
+            staged[i] = std::make_unique<Stream>(r_->sources.at(selected[i].value), r_->batch);
+        ++batch.starts;
+        for (std::size_t i = 0; i < selected.size(); ++i) {
+            if (i == 1 && batch.reply == Reply::missing) break;
+            if (i == 1 && batch.reply == Reply::null_receiver) { result.push_back(nullptr); break; }
+            auto& source = r_->sources.at(selected[i].value);
+            std::lock_guard lock(source.mutex);
+            source.live = true;
+            source.cancelled = source.fault = false;
+            source.token = token;
+            source.receive_owner = {};
+            ++source.generation;
+            ++source.starts;
+            ++batch.receivers;
+            staged[i]->admit();
+            result.push_back(std::move(staged[i]));
+        }
+        if (batch.reply == Reply::extra) result.push_back(std::make_unique<Stream>(r_->sources[0]));
+        return result;
+    }
+private:
+    const std::shared_ptr<Recording> r_;
+};
+
 class Backend final : public b::ICameraBackend {
 public:
     explicit Backend(std::shared_ptr<Recording> r) : r_(std::move(r)) {}
@@ -174,6 +246,7 @@ public:
     b::Result<std::vector<b::DeviceInfo>> enumerate() override { return std::vector<b::DeviceInfo>{}; }
     b::Result<std::shared_ptr<b::ICameraDevice>> open(std::string_view) override {
         ++r_->opens;
+        if (r_->batch) return std::shared_ptr<b::ICameraDevice>(std::make_shared<PreparedDevice>(r_));
         if (r_->product_optics) return std::shared_ptr<b::ICameraDevice>(std::make_shared<ProductDevice>(r_));
         return std::shared_ptr<b::ICameraDevice>(std::make_shared<Device>(r_));
     }

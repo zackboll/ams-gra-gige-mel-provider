@@ -90,18 +90,27 @@ private:
     std::uint64_t sequence_{0}; // receive() runs on one thread at a time
 };
 
-class Device : public backend::ICameraDevice {
+class Device : public backend::ICameraDevice, public backend::IImageReceiverCoordination {
 public:
     Device(std::shared_ptr<backend::ICameraDevice> inner, std::shared_ptr<const Clock> clock, std::shared_ptr<Ledger> ledger)
         : inner_(std::move(inner)), clock_(std::move(clock)), ledger_(std::move(ledger)) {}
     backend::CameraCapabilities capabilities() const override { return inner_->capabilities(); }
+    backend::ImageReceiverCoordination image_receiver_coordination() const noexcept override {
+        const auto* policy = dynamic_cast<const backend::IImageReceiverCoordination*>(inner_.get());
+        return policy ? policy->image_receiver_coordination() : backend::ImageReceiverCoordination::IndependentReceivers;
+    }
+    backend::Status prepared_retirement_status() const override {
+        const auto* policy = dynamic_cast<const backend::IImageReceiverCoordination*>(inner_.get());
+        return policy ? policy->prepared_retirement_status() : backend::Status{};
+    }
     backend::Result<backend::StreamTopology> stream_topology() const override { return inner_->stream_topology(); }
     backend::Result<std::vector<std::unique_ptr<backend::IFrameStream>>> start_acquisition(
         std::span<const backend::StreamId> selected, std::uint64_t generation) override {
         auto started = inner_->start_acquisition(selected, generation);
         if (!started) return started.error();
         auto receivers = std::move(started).value();
-        for (auto& receiver : receivers) receiver = std::make_unique<Stream>(std::move(receiver), clock_, ledger_, true);
+        for (auto& receiver : receivers) if (receiver)
+            receiver = std::make_unique<Stream>(std::move(receiver), clock_, ledger_, true);
         return receivers;
     }
     backend::Result<backend::CameraConfiguration> configuration() const override { return inner_->configuration(); }

@@ -52,7 +52,8 @@ struct DeviceCore {
     const std::shared_ptr<const TestHooks> hooks;
     const std::shared_ptr<ControlLoss> control_loss;
     gulong loss_handler{0}; // D; disconnected before releasing the native device
-    // D guards membership, the fixed plan, and native setup/cleanup. One command
+    // D guards membership and native setup/cleanup. The fixed plan and topology
+    // are set during open and immutable after device publication. One command
     // outcome for the whole device; `owner` grants explicit stop recovery only
     // to the responsible wrapper (or 0 for a failed, unpublished batch).
     std::vector<std::shared_ptr<Run>> active;

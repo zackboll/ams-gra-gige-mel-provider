@@ -35,13 +35,36 @@ backend::Status validate_image_agreements(const backend::StreamTopology& topolog
     return {};
 }
 
+backend::Status validate_coordination(backend::ImageReceiverCoordination coordination,
+                                      const backend::StreamTopology& topology) {
+    using Policy = backend::ImageReceiverCoordination;
+    if (coordination == Policy::IndependentReceivers) return {};
+    if (coordination != Policy::PreparedAllReceivers || topology.streams.size() < 2)
+        return backend::Error{backend::ErrorCode::unsupported,
+            "Prepared Image coordination requires a known policy and a fixed multi-transport topology"};
+    constexpr std::size_t max_receivers = 8;
+    constexpr int max_products_per_receiver = 4;
+    if (topology.streams.size() > max_receivers || topology.products.size() > max_receivers * max_products_per_receiver ||
+        std::any_of(topology.streams.begin(), topology.streams.end(), [&](const auto& stream) {
+            return std::count_if(topology.products.begin(), topology.products.end(),
+                [&](const auto& product) { return product.source == stream.id; }) > max_products_per_receiver;
+        }))
+        return backend::Error{backend::ErrorCode::resource_exhausted, "Prepared Image topology exceeds receiver or product limits"};
+    return {};
+}
+
 } // namespace
 
 ControlImpl::ControlImpl(std::shared_ptr<Runtime> runtime) : runtime_(std::move(runtime)) {}
 
 ControlImpl::~ControlImpl() {
     std::lock_guard operation(runtime_->operations);
+    if (runtime_->prepared_images) {
+        for (const auto& channel : channels_) channel->close_image_admission_locked();
+        runtime_->begin_prepared_retirement_locked();
+    }
     for (const auto& channel : channels_) channel->detach_locked();
+    runtime_->finish_prepared_retirement_locked();
     retire_tasking(*runtime_);
     runtime_->control_owned = false;
 }
@@ -49,12 +72,14 @@ ControlImpl::~ControlImpl() {
 void ControlImpl::standby_locked() {
     // Close every Image gate before a slow admitted listener delays Standby.
     for (const auto& channel : channels_) channel->close_image_admission_locked();
+    runtime_->begin_prepared_retirement_locked();
     for (const auto& channel : channels_) {
         if (channel->type() == ir::ChannelType::IRSTImage || channel->type() == ir::ChannelType::StackedImage) {
             channel->stop_auxiliary_locked();
             channel->stop_locked();
         }
     }
+    runtime_->finish_prepared_retirement_locked();
 }
 
 ir::Return ControlImpl::init(const std::string& aperture_config_id) {
@@ -74,6 +99,13 @@ ir::Return ControlImpl::init(const std::string& aperture_config_id) {
             auto discovered = device->stream_topology();
             if (!discovered) { runtime_->report(discovered.error().message); return ir::Return::Fail; }
             auto topology = std::move(discovered).value();
+            auto coordination = backend::ImageReceiverCoordination::IndependentReceivers;
+            if (const auto* source = dynamic_cast<const backend::IImageReceiverCoordination*>(device.get()))
+                coordination = source->image_receiver_coordination();
+            if (const auto valid = validate_coordination(coordination, topology); !valid) {
+                runtime_->report(valid.error().message);
+                return ir::Return::Fail;
+            }
             if (const auto valid = backend::validate_stream_topology(topology); !valid) {
                 runtime_->report(valid.error().message);
                 return ir::Return::Fail;
@@ -92,7 +124,9 @@ ir::Return ControlImpl::init(const std::string& aperture_config_id) {
                 runtime_->report(agreement.error().message);
                 return ir::Return::Fail;
             }
-            std::vector<std::shared_ptr<ImageTransport>> receivers(topology.streams.size());
+            std::vector<std::shared_ptr<ImageTransport>> receivers;
+            if (coordination == backend::ImageReceiverCoordination::IndependentReceivers)
+                receivers.resize(topology.streams.size());
             backend::LosSupport los;
             backend::StackSupport stacks;
             backend::TaskExecutionSupport tasks;
@@ -121,6 +155,7 @@ ir::Return ControlImpl::init(const std::string& aperture_config_id) {
                 runtime_->device = std::move(device);
                 runtime_->topology = std::move(topology);
                 runtime_->image_receivers = std::move(receivers);
+                runtime_->image_coordination = coordination;
                 runtime_->legacy_image = legacy;
                 runtime_->camera_capabilities = caps;
                 runtime_->los_support = std::move(los);

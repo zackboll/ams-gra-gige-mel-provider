@@ -303,6 +303,7 @@ SOFTWARE_TARGETS = (
              completion="ARAVIS_MULTISTREAM_COMPLETE timing (evidence directory)",
              output_directory=True, post_validation="selected-timing", **_MULTI, timeout=45),
     Contract("aravis-auxiliary-payload", arguments=("auxiliary",), completion="ARAVIS_MULTISTREAM_COMPLETE auxiliary",
+             path_markers=(("PASS prepared MEL batch: 2 receivers, 3 products, 1 Start, 1 Stop, dormant leases retired", 1),),
              **_MULTI, timeout=45),
     Contract("aravis-product-image-fov", arguments=("optics",), completion="ARAVIS_MULTISTREAM_COMPLETE optics",
              **_MULTI, timeout=45),

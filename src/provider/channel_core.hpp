@@ -232,14 +232,17 @@ private:
     /// Prepare/retire one subscription under operations; one receiver may be
     /// shared by multiple channels. Route and admit on the receiver worker.
     ir::Return start_image_locked();
+    ir::Return start_prepared_image_locked(std::size_t index, const backend::ImageProductDescriptor& product,
+                                           const std::shared_ptr<ImageSubscription>& sub);
     void stop_image_locked();
     /// Receive once per transport; validate identity, layout, generation and
     /// clock provenance before routing to the current product subscription.
     static void run_images(const std::shared_ptr<Runtime>& runtime,
-                           const std::shared_ptr<ImageTransport>& receiver) noexcept;
+                           const std::shared_ptr<ImageTransport>& receiver,
+                           PreparedImageGroup* group = nullptr) noexcept;
     static void deliver_image(const std::shared_ptr<Runtime>& runtime, ImageTransport& receiver,
                               ImageRoute& route, const std::shared_ptr<ImageSubscription>& subscription,
-                              backend::FrameLease frame);
+                              backend::FrameLease frame, const PreparedImageGroup* group);
 
     std::atomic<bool> detached_{false};
     bool enabled_{false}; // guarded by Runtime::operations

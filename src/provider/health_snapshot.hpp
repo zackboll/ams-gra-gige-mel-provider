@@ -23,6 +23,8 @@ struct HealthSnapshot {
     std::optional<ir::SubsystemStatusResp> subsystem;
     std::exception_ptr subsystem_error;
     bool tasking{false};
+    bool prepared{false}, prepared_starting{false}, prepared_retiring{false}, prepared_cleanup_fault{false};
+    std::size_t prepared_receivers{}, image_subscriptions{}, faulted_image_subscriptions{}, image_clock_faults{};
 };
 
 /// Build the fixed two-item software-state test catalogue (no hardware BIT).

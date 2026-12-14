@@ -150,10 +150,20 @@ explicit SDK-free `make_synthetic_multi_stream_backend()` and Aravis with an
 opt-in native transport plan implement multiple receivers. See the
 [design and sequencing audit](tasks/GIGE-MEL-MSTREAM-001-design.md).
 
-The common MEL provider requests one transport at a time when the first Image
-subscriber enables, and does not call start again when another product on that
-transport subscribes. Refuse an unsupported join without disturbing established
-receivers. Echo the supplied token (fresh per nonlegacy attempted start) and one
+The default provider requests one transport at a time and does not call start
+again when another product on that transport subscribes. Refuse an unsupported
+join without disturbing established receivers. An explicitly admitted device
+may instead implement `IImageReceiverCoordination` and return
+`PreparedAllReceivers` before discovery. The topology must contain 2–8 fixed
+receivers, each with 1–4 products. The first logical enable passes the entire
+topology in its declared order; subsequent enables and nonfinal disables make
+no native membership changes. All receivers must drain while logically dormant
+and support individual cancellation and retirement. Keep native pool limits in
+the adapter. The companion also reports latched retirement/cleanup outcomes
+without new native I/O; local stop is not proof of hardware stop. See the
+[prepared ownership contract](tasks/GIGE-MEL-MSTREAM-005-design.md).
+
+Echo the supplied token (fresh per nonlegacy attempted start) and one
 stable stream generation across all products of that transport run. Provenance,
 clock history and representation can differ between products. Fixed source
 stride, if declared, must match each lease; an optional readable span must be

@@ -1,5 +1,17 @@
 # Experimental image-stream profile, version 0.1
 
+## Prepared Image receiver groups (GIGE-MEL-MSTREAM-005)
+
+An explicitly admitted batch-only backend can expose the same standard Image
+channels. First enable starts all required receivers once; later enables attach
+logical subscriptions only. Disabled products are validated and drained without
+using MEL buffers. Last disable or Standby retires all receivers; held buffers
+still require release. A dormant clock fault persists until the batch ends;
+terminal transport faults fence all publication without losing native ownership.
+The [design](tasks/GIGE-MEL-MSTREAM-005-design.md) and
+[controlled evidence](tasks/GIGE-MEL-MSTREAM-005-validation.md) do not establish
+native whole-group retirement, production time or a physical camera profile.
+
 ## Selected Aravis timing observations (GIGE-MEL-TIME-001A)
 
 An explicitly composed internal diagnostic records one batch of Aravis GVSP
@@ -36,8 +48,9 @@ The controlled two-channel model qualifies native batch start and sequential
 standard MEL enables using live join. One Aravis device starts and stops once;
 each receiver has independent native storage, generation and product identity.
 No new factory or provider path. Both paths are fixture-only, and positive MEL
-delivery still requires the test clock. Batch-only profiles explicitly refuse
-sequential enables. See [design and scope](tasks/GIGE-MEL-MSTREAM-003-design.md).
+delivery still requires the test clock. Batch-only profiles refuse individual
+native receiver starts; MSTREAM-005 coordinates their MEL enables in one batch.
+See [design and scope](tasks/GIGE-MEL-MSTREAM-003-design.md).
 
 ## Fixed Image products under one Control (GIGE-MEL-MSTREAM-002)
 

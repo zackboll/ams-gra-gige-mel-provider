@@ -19,6 +19,11 @@ GIGE-MEL-PAYLOAD-001 qualifies [bounded component delivery](tasks/GIGE-MEL-PAYLO
 from controlled multipart input, without adding MEL declarations, receivers for
 auxiliary channels, or a physical detector profile.
 
+GIGE-MEL-MSTREAM-005 adds [prepared receiver coordination](tasks/GIGE-MEL-MSTREAM-005-design.md)
+under the same MEL Image surface. An admitted Aravis batch-only plan supports
+sequential logical enables without native live join. A camera that cannot select
+or retire a receiver while acquiring still requires a separate adapter contract.
+
 GIGE-MEL-MSTREAM-003 adds an opt-in native Aravis path with one camera-wide
 acquisition owner and independent transport receivers. A controlled network
 fixture covers native batch reception and live join through the existing MEL

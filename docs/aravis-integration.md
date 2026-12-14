@@ -20,8 +20,10 @@ An explicit fixed profile can use independent `ArvStream` receivers on one
 native channel evidence and restores the selector without creating receivers,
 queuing buffers or starting acquisition. Startup checks all selected pool sizes,
 verifies SDK-programmed destinations, restores the selector and sends one Start.
-The controlled profile permits live join, retire and rejoin; a batch-only
-profile rejects individual enables. Singleton and Cognex policy are unchanged.
+The live-join profile permits native retire and rejoin; the batch-only profile
+rejects individual native starts. MEL can enable products on the latter
+sequentially through prepared coordination. Singleton and Cognex policy are
+unchanged.
 
 Pure pixel storage is limited to four buffers, 64 MiB per native frame and
 256 MiB per pool, with a 384 MiB per-open-device cap on the fixed native path,
@@ -37,6 +39,22 @@ pinned SDK. The test uses loopback traffic and a broadcast discovery listener
 filtered to loopback peers; it is not a network-isolation test. See the
 [design audit](tasks/GIGE-MEL-MSTREAM-003-design.md) for SDK-private selector
 semantics and ownership.
+
+### Prepared batch over standard MEL Image (MSTREAM-005)
+
+Aravis exposes `PreparedAllReceivers` only for an admitted fixed multi-transport
+plan with `join_while_acquiring=false` and checked live selection and independent
+native retirement. Both destinations are set before one Start. On logical
+enable/disable, no selector or destination reprogramming occurs until the last
+subscription retires. The adapter still owns final native Stop, verification
+and recovery. A camera that prohibits live selection or independent retirement
+is **not admitted** by this work.
+
+`ctest --test-dir BUILD -R '^aravis_auxiliary_payload$' -V` runs the existing
+multipart tests plus the batch-only three-product MEL case. The fixed
+unsuppressed instrumented runner requires that case's completion marker.
+Positive MEL frames use the uninstalled virtual test clock only; see
+[executed evidence](tasks/GIGE-MEL-MSTREAM-005-validation.md#aravis-loopback).
 
 ## Unpacked Mono12 (GIGE-MEL-022)
 
