@@ -6,7 +6,9 @@ for fixture, network and hardware records. In the **historical GIGE-MEL-025-R1
 watermarked receiver evaluation**, ordinary SDK Connect and Mono8 reception
 succeeded with explicit evaluation selected. SDK development entitlement and
 production licensing remain unresolved. This is not production qualification.
-The adapter is not an exported MEL factory choice and does not qualify clock
+The adapter is a factory choice only in the opt-in, build-local
+[native composition](deployment-configuration.md#build-local-native-composition)
+and does not qualify clock
 mapping or navigation transport.
 
 ## External SDK, provenance and license

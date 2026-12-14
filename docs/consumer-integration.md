@@ -64,11 +64,13 @@ release. `CMAKE_PREFIX_PATH` is a configure-time search path, not a runtime
 library path. For deployment, arrange for the loader to find the matching
 `libgige_mel_provider.so.0` (for example through a suitable runtime search path).
 
-Native embedding is separate: [provider.hpp](../include/gige_mel/provider.hpp)
+Use [named deployment instances](deployment-configuration.md) to bind a backend,
+profile and device without writing C++ composition code. The common installed
+package exposes configured synthetic instances; the separate native composition
+is build-local only. Native embedding is separate: [provider.hpp](../include/gige_mel/provider.hpp)
 declares `gige_mel::make_api_manager`, `ProviderSettings` and optional
 `provider_statistics` diagnostics. An embedder explicitly supplies an
-`ICameraBackend` from [backend.hpp](../include/gige_mel/backend.hpp); it does
-not request one by passing a different name to the standard factory. These are
+`ICameraBackend` from [backend.hpp](../include/gige_mel/backend.hpp). These are
 source-level C++ contracts, not a stable cross-toolchain SDK/plugin ABI. The
 [runtime selection guide](runtime-selection.md) describes **internal**, uninstalled
 selection and profile interfaces.
@@ -140,14 +142,15 @@ all provider objects, callbacks, futures/results, buffers and deleters are gone.
 
 ## Initialize, discover and attach
 
-1. Call `getAPI_Manager("synthetic")`. Check for a null result. The exported
-   manager factory accepts exactly `synthetic`; this opens no device yet.
-2. Call `ir::getControl("synthetic", manager)` (or the resolved equivalent).
+1. Call `getAPI_Manager(instance)`, with `"synthetic"` for the legacy defaults
+   or an exact configured name. Check for null; this opens no device yet.
+2. Call `ir::getControl(instance, manager)` (or the resolved equivalent).
    Check for null. Keep the same manager and instance for `getBuffer` as well;
    mismatched instances and foreign/null managers are rejected.
 3. Call `control->init("")` on the owner thread, before sharing Control or its
    capability reference. The empty string (also `"mono8-bootstrap"`) is an
-   aperture profile, not a device ID. It opens `synthetic-0` for this manager.
+   aperture profile, not a device ID. It opens the manager's bound device
+   (`synthetic-0` for the legacy defaults).
    Unknown profiles return `NotSupported`; open or initial configuration
    errors can return `Fail`. Stop setup on anything other than `Success`.
 4. Search `control->getCapabilities()` for the desired `ChannelType` in each
@@ -184,7 +187,7 @@ the pool for your bounded in-flight work (default limit: 16 registered slots).
    `width * height` bytes. Allocate `getBufferSize()` bytes for each slot; do not
    just allocate `width * height` for other profiles. See the separate
    [Mono12 layout contract](mono12-image-profile.md) for the injected Mono12 case.
-2. Call `getBuffer("synthetic", manager)` for each slot; check for null. Pass
+2. Call `getBuffer(instance, manager)` for each slot; check for null. Pass
    its stable allocation, byte count and optional application context integer
    to `buffer->init(address, size, context)`. Keep default `BufferFlag::Host`;
    use distinct nonoverlapping allocations and check each `init` and

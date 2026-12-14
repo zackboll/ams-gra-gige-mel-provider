@@ -17,7 +17,8 @@ namespace gige_mel {
 /// @see make_api_manager
 struct ProviderSettings {
     /// Nonempty, exact session name for Control and Buffer factory lookup and
-    /// channel labels. Not a general SDK or camera selector.
+    /// channel labels. In the standard manager factory a configured name looks
+    /// up an explicit deployment binding; the name itself is not a backend ID.
     std::string instance{"synthetic"};
     /// Nonempty backend-specific device ID passed unchanged to open at init.
     std::string device_id{"synthetic-0"};
@@ -70,8 +71,10 @@ struct ProviderStatistics {
 /// @note Synchronous construction copies the backend ID but neither enumerates
 /// nor opens a device. Control::init opens the exact device ID. Equal instance
 /// names do not share sessions. Use the upstream getControl/getBuffer with this
-/// manager and its exact instance; getAPI_Manager is the standard factory and
-/// in this library accepts only `synthetic`.
+/// manager and its exact instance. The standard getAPI_Manager factory offers
+/// legacy `synthetic` and exact named instances from GIGE_MEL_DEPLOYMENT_CONFIG.
+/// The installed provider's configured backend is synthetic only. Named
+/// settings are captured at creation; device open still requires Control::init.
 /// @warning Control retains the session independently of the manager. Releasing
 /// Control detaches its channels; retained channels can keep the runtime alive.
 /// The device is logically closed at runtime destruction, not on manager reset

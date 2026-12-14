@@ -12,6 +12,14 @@ BackendCatalog::BackendCatalog() {
     profiles_.emplace(std::string(mono_free_running_v1), [] { return b::profiles::make_mono_free_running_profile(); });
 }
 
+b::Result<BackendCatalog> make_synthetic_catalog() {
+    BackendCatalog catalog;
+    auto status = catalog.register_backend("synthetic", std::string(mono_free_running_v1),
+                                           [] { return b::make_synthetic_backend(); });
+    if (!status) return status.error();
+    return catalog;
+}
+
 b::Status BackendCatalog::register_profile(std::string id, ProfileConstructor constructor) {
     if (id.empty() || id.find('\0') != std::string::npos || !constructor)
         return b::Error{b::ErrorCode::invalid_argument, "profile registration requires an ID and constructor"};

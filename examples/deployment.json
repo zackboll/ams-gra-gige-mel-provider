@@ -1,0 +1,22 @@
+{
+  "schema": "gige-mel.deployment",
+  "version": 1,
+  "instances": [
+    {
+      "instance": "camera-test-a",
+      "backend": "synthetic",
+      "profile": "mono_free_running_v1",
+      "device_id": "synthetic-0",
+      "maximum_registered_buffers": 2,
+      "horizontal_radians_per_pixel": 0.001,
+      "vertical_radians_per_pixel": 0.001,
+      "timestamp_domain": "host_monotonic"
+    },
+    {
+      "instance": "camera-test-b",
+      "backend": "synthetic",
+      "profile": "mono_free_running_v1",
+      "device_id": "synthetic-0"
+    }
+  ]
+}

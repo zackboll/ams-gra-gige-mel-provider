@@ -19,6 +19,7 @@ from check_proprietary import violation
 REPOSITORY = "https://github.com/zackboll/ams-gra-gige-mel-provider"
 PAGES = "https://zackboll.github.io/ams-gra-gige-mel-provider/"
 CONSUMER_GUIDE = "md_docs_2consumer-integration.html"
+DEPLOYMENT_GUIDE = "md_docs_2deployment-configuration.html"
 PROFILE_TUTORIAL = "md_docs_2camera-profile-tutorial.html"
 PROFILE_EXAMPLES = "md_docs_2camera-profile-examples.html"
 MEL_PROFILE = "md_docs_2implementation-profile.html"
@@ -199,7 +200,7 @@ EXTENSION_METHODS = tuple(f"gige_mel::{scope}::{name}" for scope, names in {
 }.items() for name in names)
 HIERARCHY = {
     HOME: (GETTING_STARTED, CAMERA, MEL, API, ENGINEERING),
-    GETTING_STARTED: (QUICK_START[0], CONSUMER_GUIDE, STATUS),
+    GETTING_STARTED: (QUICK_START[0], CONSUMER_GUIDE, DEPLOYMENT_GUIDE, STATUS),
     CAMERA: (guide("backend-selection"), PROFILE_TUTORIAL, guide("genicam-sdk-guide"),
              guide("pleora-guide"), guide("gentl-status")),
     guide("backend-selection"): (guide("runtime-selection"), BACKEND_AUTHORING),

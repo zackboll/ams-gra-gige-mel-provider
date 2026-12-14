@@ -1,5 +1,5 @@
-/* Keep private component types, including compiler-generated STL instances,
-   local to each provider library. No public symbol versions are introduced. */
+/* Keep private component and selection types, including STL instantiations
+   emitted in the factory translation unit, local to each provider library. */
 {
-  local: *provider_detail*;
+  local: *provider_detail*; *9selection*;
 };

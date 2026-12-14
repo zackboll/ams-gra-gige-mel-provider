@@ -12,6 +12,7 @@
 #include "public_required_metadata_demo.hpp"
 #include "public_c2_unsupported_demo.hpp"
 #include "public_los_demo.hpp"
+#include "support/deployment_fixture.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -24,6 +25,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace ir = ams::iface::irmel;
@@ -105,6 +107,7 @@ struct Session final {
 
 class CheckingListener final : public ir::ImageListener {
 public:
+    explicit CheckingListener(double horizontal_pitch = 0.001) : horizontal_pitch_(horizontal_pitch) {}
     // Filled before enable(), then immutable while delivery is possible.
     std::vector<void*> registered_addresses;
 
@@ -114,6 +117,7 @@ public:
         try {
             require(buffer != nullptr, "callback supplied a null buffer");
             require(header.getWidth() == 64 && header.getHeight() == 48, "unexpected default frame dimensions");
+            require(header.getHorizontalFieldOfView() == 64 * horizontal_pitch_, "incorrect session angular pitch");
             require(header.getBitsPerPixel() == 8 && header.getNumBands() == 1 &&
                         header.getFormat() == ir::PixelFormat::Mono,
                     "frame is not single-band Mono8");
@@ -186,13 +190,149 @@ public:
         require(error_.empty(), error_);
     }
 
+    void wait_for_next_frame() {
+        std::unique_lock lock(mutex_);
+        const auto current = completed_frames_;
+        require(cv_.wait_for(lock, 3s, [&] { return completed_frames_ > current || !error_.empty(); }),
+                "peer session stopped delivering frames");
+        require(error_.empty(), error_);
+    }
+
 private:
+    double horizontal_pitch_;
     mutable std::mutex mutex_;
     std::condition_variable cv_;
     std::size_t completed_frames_{};
     std::vector<ir::FrameHeader> headers_;
     std::string error_;
 };
+
+std::shared_ptr<CheckingListener> prepare_image(Session& session, decltype(&ir::getBuffer) buffer_factory,
+                                                 const std::string& instance, std::size_t slots,
+                                                 double horizontal_pitch = 0.001) {
+    const auto& capabilities = session.control->getCapabilities();
+    const auto selected = std::find_if(capabilities.begin(), capabilities.end(), [](const auto& capability) {
+        const auto& types = capability.getChannelTypes();
+        return std::find(types.begin(), types.end(), ir::ChannelType::IRSTImage) != types.end();
+    });
+    require(selected != capabilities.end(), "no advertised image channel");
+    require(selected->getWidth() == 64 && selected->getHeight() == 48 &&
+                selected->getRowPitch() == 64 && selected->getBitDepth() == 8 &&
+                selected->getNumberOfBands() == 1 && selected->getFormat() == ir::PixelFormat::Mono &&
+                selected->getImageSize() == 3072 && selected->getBufferSize() == 3072,
+            "default capability does not describe tightly packed 64x48 Mono8");
+
+    auto listener = std::make_shared<CheckingListener>(horizontal_pitch);
+    ir::Config config;
+    config.setChanID(selected->getChanID());
+    config.setChannelType(ir::ChannelType::IRSTImage);
+    config.setPlatform(selected->getPlatform());
+    config.setSensorLocation(selected->getSensorLocation());
+    config.setImgLstnr(listener);
+    session.channel = session.control->attachChannel(config);
+    require(session.channel != nullptr, "attachChannel failed");
+
+    session.storage.resize(slots);
+    for (std::size_t i = 0; i < session.storage.size(); ++i) {
+        auto& memory = session.storage[i];
+        memory.resize(selected->getBufferSize());
+        auto buffer = buffer_factory(instance, session.manager);
+        require(buffer != nullptr, "buffer factory returned null");
+        require(buffer->init(memory.data(), memory.size(), static_cast<std::int64_t>(i)) == ir::Return::Success,
+                "Buffer::init failed");
+        session.buffers.push_back(buffer);
+        require(session.channel->registerBuffer(buffer) == ir::Return::Success, "registerBuffer failed");
+        listener->registered_addresses.push_back(memory.data());
+    }
+    return listener;
+}
+
+void run_named(decltype(&getAPI_Manager) manager, decltype(&ir::getControl) control,
+               decltype(&ir::getBuffer) buffer, std::string_view mode) {
+    using namespace deployment_fixture;
+    constexpr auto env = "GIGE_MEL_DEPLOYMENT_CONFIG";
+    File file;
+    require(::unsetenv(env) == 0, "unsetenv failed");
+    require(manager("synthetic") && !manager("camera-test-a"), "incorrect no-config behavior");
+    require(::setenv(env, file.path().c_str(), 1) == 0, "setenv failed");
+    require(!manager("camera-test-a"), "missing file accepted");
+    file.replace(document(row("synthetic", "synthetic", "mono_free_running_v1", "not-the-legacy-device") + ',' + row()));
+    auto legacy = manager("synthetic");
+    auto legacy_control = control("synthetic", legacy);
+    require(legacy_control && legacy_control->init("") == ir::Return::Success && !manager("camera-test-a"),
+            "reserved instance not protected");
+
+    file.replace(document(row() + ',' + row("native-aravis", "aravis", "mono_free_running_v1", "NOT_A_CAMERA") + ',' +
+                          row("native-pleora", "pleora", "mono_free_running_v1", "NOT_A_CAMERA") + ',' +
+                          row("bad-profile", "aravis", "bad", "NOT_A_CAMERA")));
+    for (const auto& [name, enabled] : {std::pair{"native-aravis", mode.find("+aravis") != mode.npos},
+                                       std::pair{"native-pleora", mode.find("+pleora") != mode.npos}}) {
+        auto native = manager(name);
+        require(static_cast<bool>(native) == enabled, "wrong compiled backend availability");
+        if (native) {
+            const auto selected = control(name, native);
+            require(selected && selected->getCapabilities().empty() && buffer(name, native), "native session not offline");
+        }
+    }
+    require(!manager("bad-profile"), "incompatible deployment profile accepted");
+
+    constexpr auto a = "camera-test-a";
+    constexpr auto b = "camera-test-b";
+    file.replace(document(row(a, "synthetic", "mono_free_running_v1", "synthetic-0",
+                              ",\"maximum_registered_buffers\":1,\"horizontal_radians_per_pixel\":0.002") + ',' + row(b)));
+    auto foreign = std::make_shared<API_Manager>();
+    require(!control(a, foreign) && !buffer(a, foreign), "foreign manager accepted");
+    require(!manager("Camera-test-a") && !manager("camera-test-a "), "factory normalized a name");
+
+    std::vector<std::shared_ptr<API_Manager>> concurrent(12);
+    std::vector<std::jthread> threads;
+    for (std::size_t i = 0; i < concurrent.size(); ++i)
+        threads.emplace_back([&, i] { concurrent[i] = manager(a); });
+    threads.clear(); // Join before reading the results or replacing the file.
+    for (std::size_t i = 0; i < concurrent.size(); ++i) {
+        require(concurrent[i] != nullptr, "concurrent factory lookup failed");
+        for (std::size_t j = 0; j < i; ++j) require(concurrent[i] != concurrent[j], "manager sessions were shared");
+    }
+
+    Session first, second;
+    first.manager = concurrent.front();
+    second.manager = manager(b);
+    require(!control(b, first.manager) && !buffer(a, second.manager), "configured instance mismatch accepted");
+    first.control = control(a, first.manager);
+    second.control = control(b, second.manager);
+    require(first.control && second.control && first.control == control(a, first.manager) &&
+                first.control != control(a, concurrent.back()), "incorrect Control affinity");
+
+    // Replace the file before opening either existing session. A new session
+    // binds the new (absent) device, with no fallback to synthetic-0.
+    file.replace(document(row(a, "synthetic", "mono_free_running_v1", "synthetic-absent")));
+    require(!manager(b), "factory reused a stale configuration snapshot");
+    auto replacement = manager(a);
+    auto replacement_control = control(a, replacement);
+    require(replacement_control && replacement_control->init("") == ir::Return::Fail, "unexpected fallback at init");
+    require(first.control->init("") == ir::Return::Success && second.control->init("") == ir::Return::Success,
+            "existing session changed with file replacement");
+
+    auto first_listener = prepare_image(first, buffer, a, 1, 0.002);
+    auto second_listener = prepare_image(second, buffer, b, 2);
+    std::vector<std::byte> extra_memory(3072);
+    const auto extra = buffer(a, first.manager);
+    require(extra && extra->init(extra_memory.data(), extra_memory.size(), 1) == ir::Return::Success,
+            "could not initialize extra buffer");
+    require(first.channel->registerBuffer(extra) != ir::Return::Success, "configured buffer limit ignored");
+    require(first.channel->unregisterBuffer(first.buffers[0]) == ir::Return::Success, "unregister failed");
+    require(first.channel->registerBuffer(second.buffers[0]) != ir::Return::Success, "other manager buffer accepted");
+    require(first.channel->registerBuffer(first.buffers[0]) == ir::Return::Success, "re-registration failed");
+    require(first.channel->enable() == ir::Return::Success && second.channel->enable() == ir::Return::Success,
+            "named enable failed");
+    first_listener->wait_for_three_frames();
+    second_listener->wait_for_three_frames();
+    first.close_checked();
+    second_listener->wait_for_next_frame();
+    second.close_checked();
+    first_listener->check_no_error();
+    second_listener->check_no_error();
+}
 
 void run(const char* library_path, const std::string& mode) {
     // First declared, last destroyed: no MEL object or deleter may outlive DSO.
@@ -203,7 +343,20 @@ void run(const char* library_path, const std::string& mode) {
     Dl_info loaded{};
     require(::dladdr(reinterpret_cast<void*>(manager_factory), &loaded) != 0 && loaded.dli_fname,
             "could not identify loaded provider factory library");
+    if (mode.starts_with("--named")) {
+        require(std::filesystem::equivalent(library_path, loaded.dli_fname), "manager factory belongs to a different DSO");
+        for (const auto address : {reinterpret_cast<void*>(control_factory), reinterpret_cast<void*>(buffer_factory)}) {
+            Dl_info other{};
+            require(::dladdr(address, &other) != 0 && other.dli_fbase == loaded.dli_fbase,
+                    "Control or Buffer factory belongs to a different DSO");
+        }
+    }
     std::cout << "Resolved getAPI_Manager in: " << loaded.dli_fname << '\n';
+
+    if (mode.starts_with("--named")) {
+        run_named(manager_factory, control_factory, buffer_factory, mode);
+        return;
+    }
 
     require(!manager_factory("unknown-backend"), "unknown instance unexpectedly created a manager");
     Session session;
@@ -245,40 +398,7 @@ void run(const char* library_path, const std::string& mode) {
     demonstrate_bad_pixels(session.control);
     demonstrate_no_los(session.control);
 
-    const auto capabilities = session.control->getCapabilities();
-    const auto selected = std::find_if(capabilities.begin(), capabilities.end(), [](const auto& capability) {
-        const auto& types = capability.getChannelTypes();
-        return std::find(types.begin(), types.end(), ir::ChannelType::IRSTImage) != types.end();
-    });
-    require(selected != capabilities.end(), "no advertised image channel");
-    require(selected->getWidth() == 64 && selected->getHeight() == 48 &&
-                selected->getRowPitch() == 64 && selected->getBitDepth() == 8 &&
-                selected->getNumberOfBands() == 1 && selected->getFormat() == ir::PixelFormat::Mono &&
-                selected->getImageSize() == 3072 && selected->getBufferSize() == 3072,
-            "default capability does not describe tightly packed 64x48 Mono8");
-
-    auto listener = std::make_shared<CheckingListener>();
-    ir::Config config;
-    config.setChanID(selected->getChanID());
-    config.setChannelType(ir::ChannelType::IRSTImage);
-    config.setPlatform(selected->getPlatform());
-    config.setSensorLocation(selected->getSensorLocation());
-    config.setImgLstnr(listener);
-    session.channel = session.control->attachChannel(config);
-    require(session.channel != nullptr, "attachChannel failed");
-
-    session.storage.resize(4);
-    for (std::size_t i = 0; i < session.storage.size(); ++i) {
-        auto& memory = session.storage[i];
-        memory.resize(selected->getBufferSize());
-        auto buffer = buffer_factory("synthetic", session.manager);
-        require(buffer != nullptr, "buffer factory returned null");
-        require(buffer->init(memory.data(), memory.size(), static_cast<std::int64_t>(i)) == ir::Return::Success,
-                "Buffer::init failed");
-        session.buffers.push_back(buffer);
-        require(session.channel->registerBuffer(buffer) == ir::Return::Success, "registerBuffer failed");
-        listener->registered_addresses.push_back(memory.data());
-    }
+    auto listener = prepare_image(session, buffer_factory, "synthetic", 4);
     require(session.channel->enable() == ir::Return::Success, "enable failed");
     listener->wait_for_three_frames();
     session.close_checked();
@@ -297,7 +417,8 @@ int main(int argc, char** argv) {
     try {
         const std::string mode = argc == 3 ? argv[2] : "";
         run(argv[1], mode);
-        std::cout << (mode == "--expect-no-health" ? "PASS: baseline Health absent and not attachable\n" :
+        std::cout << (mode.starts_with("--named") ? "PASS: named factory selection, independent registered Image lifecycle and offline availability\n" :
+            mode == "--expect-no-health" ? "PASS: baseline Health absent and not attachable\n" :
             mode == "--expect-no-bad-pixels" ? "PASS: unchanged baseline BadPixelList unadvertised, NotSupported, no callback\n" :
             mode == "--bad-pixels-only" ? "PASS: public MEL Image BadPixelList one-shot zero-byte zero-entry payload without acquisition\n" :
             mode == "--expect-no-navigation" ? "PASS: unchanged baseline navigation Unsupported; no Image acquisition\n" :

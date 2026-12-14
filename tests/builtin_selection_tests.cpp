@@ -1,4 +1,6 @@
 #include "selection/builtin_backends.hpp"
+#include "selection/deployment.hpp"
+#include "support/deployment_fixture.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -12,9 +14,18 @@ int main() {
         CHECK(result);
         auto& catalog = result.value();
         auto ids = catalog.backend_ids();
+        const deployment_fixture::File config;
         const std::vector<std::pair<std::string, bool>> expected{
             {"synthetic", true}, {"aravis", GIGE_MEL_EXPECT_ARAVIS}, {"pleora", GIGE_MEL_EXPECT_PLEORA}};
         for (const auto& [id, enabled] : expected) {
+            using namespace deployment_fixture;
+            config.replace(document(row("configured", id, "mono_free_running_v1", "EXACT_TEST_ID")));
+            auto bound = gige_mel::selection::resolve_deployment(catalog, config.path(), "configured");
+            CHECK(static_cast<bool>(bound) == enabled);
+            if (enabled) {
+                CHECK(bound.value().backend->id() == id && bound.value().profile_id == "mono_free_running_v1");
+                CHECK(bound.value().settings.device_id == "EXACT_TEST_ID");
+            }
             CHECK((std::find(ids.begin(), ids.end(), id) != ids.end()) == enabled);
             for (unsigned i = 0; i < 10; ++i) {
                 auto selected = catalog.create(id, gige_mel::selection::mono_free_running_v1);

@@ -19,7 +19,6 @@ namespace ir = ams::iface::irmel;
 using namespace std::chrono_literals;
 
 namespace {
-constexpr char instance[] = "synthetic";
 
 void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
@@ -111,11 +110,16 @@ struct CaptureSession {
 };
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 2) {
+        std::cerr << "Usage: " << argv[0] << " [instance]\n";
+        return 2;
+    }
+    const std::string instance = argc == 2 ? argv[1] : "synthetic";
     try {
         CaptureSession session;
         session.manager = getAPI_Manager(instance);
-        require(session.manager != nullptr, "Could not create synthetic manager");
+        require(session.manager != nullptr, "Could not create the requested manager");
         session.control = ir::getControl(instance, session.manager);
         require(session.control != nullptr, "Could not create Control");
         require(session.control->init("") == ir::Return::Success, "Control initialization failed");

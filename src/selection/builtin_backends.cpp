@@ -11,7 +11,9 @@
 namespace gige_mel::selection {
 
 backend::Result<BackendCatalog> make_builtin_catalog(const std::vector<LoadedProfile>& modules) {
-    BackendCatalog catalog;
+    auto base = make_synthetic_catalog();
+    if (!base) return base.error();
+    auto catalog = std::move(base).value();
     [[maybe_unused]] auto compatible = [&](std::uint32_t bit) {
         std::vector<std::string> ids{std::string(mono_free_running_v1)};
         for (const auto& module : modules)
@@ -22,18 +24,15 @@ backend::Result<BackendCatalog> make_builtin_catalog(const std::vector<LoadedPro
         auto registered = register_loaded_profile(catalog, module);
         if (!registered) return registered.error();
     }
-    auto status = catalog.register_backend("synthetic", std::string(mono_free_running_v1),
-                                          [] { return backend::make_synthetic_backend(); });
-    if (!status) return status.error();
 #ifdef GIGE_MEL_SELECT_ARAVIS
-    status = catalog.register_backend(std::string(backend::aravis::backend_id), compatible(backend::profiles::module::aravis),
-                                      [](BackendCatalog::Profile p) { return backend::aravis::make_backend(std::move(p)); });
-    if (!status) return status.error();
+    auto aravis = catalog.register_backend(std::string(backend::aravis::backend_id), compatible(backend::profiles::module::aravis),
+                                          [](BackendCatalog::Profile p) { return backend::aravis::make_backend(std::move(p)); });
+    if (!aravis) return aravis.error();
 #endif
 #ifdef GIGE_MEL_SELECT_PLEORA
-    status = catalog.register_backend(std::string(backend::pleora::backend_id), compatible(backend::profiles::module::pleora),
-                                      [](BackendCatalog::Profile p) { return backend::pleora::make_backend(std::move(p)); });
-    if (!status) return status.error();
+    auto pleora = catalog.register_backend(std::string(backend::pleora::backend_id), compatible(backend::profiles::module::pleora),
+                                          [](BackendCatalog::Profile p) { return backend::pleora::make_backend(std::move(p)); });
+    if (!pleora) return pleora.error();
 #endif
     return catalog;
 }

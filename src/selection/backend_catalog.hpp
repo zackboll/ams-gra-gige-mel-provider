@@ -74,4 +74,7 @@ private:
     std::map<std::string, ProfileConstructor, std::less<>> profiles_;
 };
 
+/// Base composition shared by the SDK-free and opt-in native factories.
+backend::Result<BackendCatalog> make_synthetic_catalog();
+
 } // namespace gige_mel::selection

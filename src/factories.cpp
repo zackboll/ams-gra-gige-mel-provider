@@ -1,10 +1,20 @@
-#include <gige_mel/provider.hpp>
 #include "provider_internal.hpp"
+#include "selection/deployment.hpp"
+#ifdef GIGE_MEL_NATIVE_FACTORY
+#include "selection/builtin_backends.hpp"
+#endif
 
-// This file is the backend-selection seam for the exported MEL factory path.
-// Future optional SDK factories belong here (or in an ordinary C++ registry),
-// while the common MEL channel implementation remains unchanged.
-//
+#include <cstdio>
+#include <cstdlib>
+
+namespace {
+void deployment_diagnostic(const char* reason) noexcept {
+    // Only trusted diagnostic text reaches stderr; never print configuration
+    // bytes, identifiers, paths or arbitrary exception what() strings.
+    std::fprintf(stderr, "gige-mel getAPI_Manager: %s\n", reason);
+}
+}
+
 // These are exactly the upstream loader symbols: C linkage for lookup, C++ ABI
 // for strings/shared_ptr. They are not a C-callable provider interface.
 #if defined(__clang__)
@@ -12,10 +22,34 @@
 #pragma clang diagnostic ignored "-Wreturn-type-c-linkage"
 #endif
 extern "C" __attribute__((visibility("default"))) std::shared_ptr<API_Manager> getAPI_Manager(const std::string& instance) {
+    namespace s = gige_mel::selection;
     try {
-        if (instance != "synthetic") return {};
-        return gige_mel::make_api_manager({}, gige_mel::backend::make_synthetic_backend());
-    } catch (...) { return {}; }
+        if (instance == s::legacy_instance)
+            return gige_mel::make_api_manager({}, gige_mel::backend::make_synthetic_backend());
+        const auto* path = std::getenv(s::deployment_config_env);
+#ifdef GIGE_MEL_NATIVE_FACTORY
+        auto catalog = s::make_builtin_catalog();
+#else
+        auto catalog = s::make_synthetic_catalog();
+#endif
+        if (!catalog) {
+            deployment_diagnostic("could not compose the deployment backend catalog");
+            return {};
+        }
+        auto selected = s::resolve_deployment(catalog.value(), path ? path : "", instance);
+        if (!selected) {
+            deployment_diagnostic(selected.error().message.c_str());
+            return {};
+        }
+        auto session = std::move(selected).value();
+        // Deliberately no representation agreement in deployment v1.
+        auto manager = gige_mel::make_api_manager(std::move(session.settings), std::move(session.backend));
+        if (!manager) deployment_diagnostic("provider rejected the selected deployment session");
+        return manager;
+    } catch (...) {
+        if (instance != s::legacy_instance) deployment_diagnostic("unexpected deployment factory failure");
+        return {};
+    }
 }
 
 namespace ams::iface::irmel {

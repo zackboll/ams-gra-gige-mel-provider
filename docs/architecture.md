@@ -95,8 +95,9 @@ This repository implements a **native C++ provider of the AMS-GRA IR MEL API**. 
 **Current SDK status.** Aravis 0.8.36 and Pleora eBUS Pv 6.5.3.7155 are
 optional, internal and uninstalled. Both support discovery, exact device open,
 shared camera-profile configuration/readback and bounded source acquisition.
-They can be composed through the internal catalog when built, but the exported
-`getAPI_Manager` still accepts only `synthetic`. Both adapters return invalid
+They can be composed through the internal catalog when built, including through
+the standard MEL factories in a [separate opt-in deployment artifact](deployment-configuration.md).
+The common installed provider remains SDK-free. Both adapters return invalid
 production timestamps, so their frames are rejected by the common provider.
 Positive MEL pixel tests use a test-only virtual integration-start clock.
 
@@ -259,8 +260,8 @@ in another component or manager session on that thread; file boundaries do not
 create separate callback contexts.
 
 The production `gige_mel_provider` and uninstalled
-`gige_mel_provider_test_seams` targets compile the same
-`gige_mel_provider_sources` CMake list. Only the latter defines
+`gige_mel_provider_native` and `gige_mel_provider_test_seams` targets compile the
+same `gige_mel_provider_sources` CMake list. Only the test-seam target defines
 `GIGE_MEL_PROVIDER_TEST_SEAMS`; production compiles the
 test synchronization points away. The component headers are uninstalled and
 remain implementation details, separate from the installed project headers and
@@ -306,7 +307,7 @@ configuration view. The common provider creates one standard MEL Image channel
 per product; a second SDK-free recording also routes products 100 and 300
 through transport 0's single receiver and worker. Native adapters keep the
 legacy Image identity and acquisition path through the MSTREAM-001 adapter.
-The exported factory still selects only the default singleton synthetic backend.
+The standard factory does not select the multi-stream synthetic fixture.
 
 Opening a channel subscribes nothing: enable adds its publication to an existing
 transport or opens the transport, and final disable cancels and retires it.
