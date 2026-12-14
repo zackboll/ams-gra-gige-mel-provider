@@ -168,11 +168,22 @@ private:
         add("stream_failures", std::to_string(s.statistics.stream_failures));
         add("last_error_history", s.statistics.last_error);
         if (s.prepared) {
-            add("image_coordination", "prepared_all_receivers");
+            add("image_coordination", s.prepared_whole_group ? "prepared_whole_group" : "prepared_all_receivers");
             add("prepared_receivers_owned", std::to_string(s.prepared_receivers));
             add("image_subscriptions_owned", std::to_string(s.image_subscriptions));
             add("image_subscriptions_faulted", std::to_string(s.faulted_image_subscriptions));
             add("image_route_clock_faults", std::to_string(s.image_clock_faults));
+            if (s.prepared_whole_group) {
+                const char* outcome = s.prepared_cleanup_fault ? "unresolved" : "none";
+                if (s.prepared_retirement_state) switch (*s.prepared_retirement_state) {
+                    using enum backend::PreparedRetirementState;
+                    case retired: if (!s.active && !s.prepared_starting && !s.prepared_cleanup_fault) outcome = "retired"; break;
+                    case acquisition_unresolved: outcome = "acquisition_unresolved"; break;
+                    case cleanup_unresolved: outcome = "cleanup_unresolved"; break;
+                    case control_lost: outcome = "control_lost"; break;
+                }
+                add("prepared_retirement_outcome", outcome);
+            }
         }
         invoke(status_callback, status, &publisher.running);
         invoke(detailed_callback, detailed, &publisher.running);

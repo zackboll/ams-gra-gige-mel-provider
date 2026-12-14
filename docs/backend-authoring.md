@@ -140,8 +140,8 @@ its product. A transport can carry several products; do not use a format, MEL
 UUID, or discovery-vector index as its identity.
 
 `start_acquisition()` prepares and commits a nonempty set of selected receivers
-as one device operation. The backend retains camera-wide ownership; a receiver
-can be retired without stopping another. On partial startup failure retire staged
+as one device operation. The backend retains camera-wide ownership; individual
+stop never terminates another receiver. On partial startup failure retire staged
 resources; if a native command's outcome is uncertain, fail closed. The default
 adapter exposes the legacy view with the zero stream and product IDs and invokes
 `create_stream()` and `IFrameStream::start()` for a singleton selection. Read-only
@@ -162,6 +162,18 @@ and support individual cancellation and retirement. Keep native pool limits in
 the adapter. The companion also reports latched retirement/cleanup outcomes
 without new native I/O; local stop is not proof of hardware stop. See the
 [prepared ownership contract](tasks/GIGE-MEL-MSTREAM-005-design.md).
+
+For stopped-only retirement, explicitly return `PreparedWholeGroup` and also
+implement `IPreparedAcquisitionRetirement`. Use the same complete-batch start
+and cancel semantics, but have individual stop/destruction only cancel that
+wrapper. The device retains native ownership even with no wrappers left. Direct
+callers join their receive threads and retire the exact successful start token
+through the companion, or close the device. The companion confirms its own
+native command outcome, not physical state inferred from local teardown. It
+rejects stale tokens, does not replay cleanup, and returns typed unresolved
+acquisition, cleanup or control-loss outcomes. Do not admit a stopped-only
+profile unless uncertainty and close can avoid prohibited control effects.
+See the [whole-group design](tasks/GIGE-MEL-MSTREAM-006-design.md).
 
 Echo the supplied token (fresh per nonlegacy attempted start) and one
 stable stream generation across all products of that transport run. Provenance,

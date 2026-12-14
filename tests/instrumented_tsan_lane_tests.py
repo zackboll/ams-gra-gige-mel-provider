@@ -359,15 +359,17 @@ class ScenarioOrderAndCoverageTests(unittest.TestCase):
         self.assertEqual(LOOPBACK.completion, lane.COMPLETION_LOOPBACK)
         self.assertNotIn("children", [k for k, v in vars(LOOPBACK).items() if v == "e3"])
 
-    def test_auxiliary_completion_requires_prepared_batch_path(self):
+    def test_auxiliary_completion_requires_prepared_batch_and_finalizer_boundary(self):
         contract = lane.CONTRACTS["aravis-auxiliary-payload"]
         self.assertEqual(contract.arguments, ("auxiliary",))
-        (marker, count), = contract.path_markers
-        self.assertEqual(count, 1)
-        self.assertIn("2 receivers, 3 products, 1 Start, 1 Stop", marker)
-        with self.assertRaisesRegex(lane.LaneError, "required path marker missing"):
-            lane.verify_output(0, contract.completion + "\n", contract)
-        lane.verify_output(0, f"{marker}\n{contract.completion}\n", contract)
+        (prepared, n), (boundary, m) = contract.path_markers
+        self.assertEqual((n, m), (1, 1))
+        self.assertIn("2 receivers, 3 products, 1 Start, 1 Stop", prepared)
+        self.assertIn("pinned finalizer attempted writes verified", boundary)
+        for marker in (prepared, boundary):
+            with self.assertRaisesRegex(lane.LaneError, "required path marker missing"):
+                lane.verify_output(0, f"{marker}\n{contract.completion}\n", contract)
+        lane.verify_output(0, f"{prepared}\n{boundary}\n{contract.completion}\n", contract)
 
     def test_selected_timing_requires_its_analyzer_validation(self):
         timing = lane.CONTRACTS["aravis-selected-timing"]

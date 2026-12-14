@@ -29,15 +29,16 @@ std::uint32_t sample(unsigned channel, std::uint64_t frame, std::size_t pixel, s
 
 class Camera {
 public:
-    struct Write { std::uint32_t address, value; bool applied; };
-    enum class Fault { none, ignore_select_one, ignore_restore_zero, ignore_port_one, ignore_clear_one };
+    struct Write { std::uint32_t address, value; bool applied; bool acquiring; bool ack_sent; };
+    enum class Sequencing { live, stopped_only };
+    enum class Fault { none, ignore_select_one, ignore_restore_zero, ignore_port_one, ignore_clear_one, reject_stop, drop_stop_ack };
     enum class Traffic { normal, paused, wrong_format, short_payload, incomplete, duplicate_purpose, wrong_purpose };
     struct Timing {
         std::array<std::uint16_t, 2> initial_block{101, 1001};
         std::uint64_t (*leader_ticks)(unsigned channel, std::uint16_t block){};
     };
     explicit Camera(std::array<Image, 2> images = {Image{}, Image{9, 5, mono16, 90, 0}}, bool multipart = false);
-    Camera(std::array<Image, 2> images, bool multipart, Timing timing);
+    Camera(std::array<Image, 2> images, bool multipart, Timing timing, Sequencing sequencing = Sequencing::live);
     ~Camera();
     Camera(const Camera&) = delete;
     Camera& operator=(const Camera&) = delete;
@@ -60,10 +61,12 @@ private:
     void handle(int fd);
     void emit(unsigned channel, std::uint16_t frame);
     void emit_multipart(std::uint16_t frame, Traffic, std::uint32_t address, std::uint16_t port);
-    bool write(std::uint32_t address, std::uint32_t value);
+    enum class Ack { accepted, rejected, dropped };
+    Ack write(std::uint32_t address, std::uint32_t value);
     const std::array<Image, 2> images_;
     const bool multipart_;
     const Timing timing_;
+    const Sequencing sequencing_;
     mutable std::mutex mutex_;
     std::vector<std::byte> memory_;
     std::vector<Write> writes_;

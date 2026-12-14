@@ -45,19 +45,26 @@ struct Source {
     unsigned starts{}, receives{}, cancellations{}, retirements{}, fail_starts{};
     unsigned stop_calls{};
     bool live{}, cancelled{}, fault{}, invalid_return{};
+    unsigned waiting{}; // source mutex; group retirement drains native wait stand-ins
     std::thread::id receive_owner;
     std::atomic<unsigned> held_leases{0};
 };
 
 struct Batch {
-    enum class Reply { complete, reject, missing, extra, null_receiver };
+    enum class Reply { complete, reject, missing, extra, null_receiver, partial_setup };
+    enum class Operation { prepare, start, group_retire, stop_attempt, stop_confirmed, finalize, restore };
+    struct Event { Operation operation; std::uint64_t token; unsigned source{}; };
     Reply reply{Reply::complete}; // test writes between synchronous starts
     b::ImageReceiverCoordination policy{b::ImageReceiverCoordination::PreparedAllReceivers};
     std::vector<b::StreamId> selected;
     std::vector<std::uint64_t> tokens;
     unsigned attempts{}, starts{}; // provider operations thread
     std::atomic<unsigned> receivers{}, stops{};
+    std::atomic<unsigned> group_calls{};
     bool unresolved{}; // test writes before the retirement call
+    bool group_companion{true}; // test sets before open
+    b::PreparedRetirementState next_outcome{b::PreparedRetirementState::retired};
+    std::vector<Event> history; // serialized group device operations; read at quiescence
 };
 
 struct Recording {
@@ -72,22 +79,32 @@ struct Recording {
 
 class Stream final : public b::IFrameStream {
 public:
-    explicit Stream(Source& source, std::shared_ptr<Batch> batch = {}) : source_(source), batch_(std::move(batch)) {}
+    explicit Stream(Source& source, std::shared_ptr<Batch> batch = {}, std::uint64_t group_token = 0,
+                    std::shared_ptr<Recording> owner = {})
+        : source_(source), batch_(std::move(batch)), group_token_(group_token), owner_(std::move(owner)) {}
     ~Stream() override { retire(); }
     void admit() { owns_ = true; }
     b::Status start(std::uint64_t) override { return b::Error{b::ErrorCode::unsupported, "selected-start only"}; }
     b::Result<b::FrameLease> receive(std::chrono::milliseconds timeout) override {
         std::unique_lock lock(source_.mutex);
+        if (group_token_ && (!source_.live || source_.cancelled || source_.token != group_token_))
+            return b::Error{b::ErrorCode::stopped, "fixture generation retired"};
         const auto thread = std::this_thread::get_id();
         if (source_.receive_owner != std::thread::id{} && source_.receive_owner != thread)
             return b::Error{b::ErrorCode::invalid_state, "receiver has more than one worker"};
         source_.receive_owner = thread;
         ++source_.receives;
+        ++source_.waiting;
+        struct Done {
+            Source& source;
+            ~Done() { --source.waiting; source.changed.notify_all(); }
+        } done{source_};
         source_.changed.notify_all();
         if (!source_.changed.wait_for(lock, timeout, [&] {
-            return source_.cancelled || source_.fault || !source_.pending.empty();
+            return (group_token_ && source_.token != group_token_) || source_.cancelled || source_.fault || !source_.pending.empty();
         })) return b::Error{b::ErrorCode::timeout, "waiting for test frame"};
-        if (source_.cancelled) return b::Error{b::ErrorCode::stopped, "fixture cancelled"};
+        if (source_.cancelled || (group_token_ && source_.token != group_token_))
+            return b::Error{b::ErrorCode::stopped, "fixture cancelled"};
         if (source_.fault) return b::Error{b::ErrorCode::io_error, "fixture transport failure"};
         auto frame = std::move(source_.pending.front());
         source_.pending.pop_front();
@@ -95,17 +112,20 @@ public:
     }
     void request_stop() noexcept override {
         std::lock_guard lock(source_.mutex);
+        if (group_token_ && (!source_.live || source_.token != group_token_)) return;
         ++source_.cancellations;
         source_.cancelled = true;
         source_.changed.notify_all();
     }
     void stop() noexcept override {
         { std::lock_guard lock(source_.mutex); ++source_.stop_calls; }
+        if (group_token_) { request_stop(); return; }
         retire();
     }
     b::StreamStatistics statistics() const override { return {}; }
 private:
     void retire() noexcept {
+        if (group_token_) return request_stop();
         std::lock_guard lock(source_.mutex);
         if (!owns_) return;
         owns_ = false;
@@ -118,6 +138,8 @@ private:
     }
     Source& source_;
     const std::shared_ptr<Batch> batch_;
+    const std::uint64_t group_token_;
+    const std::shared_ptr<Recording> owner_; // group wrapper can outlive logical close
     bool owns_{false}; // source mutex after publication
 };
 
@@ -186,10 +208,10 @@ private:
     const std::shared_ptr<Recording> recording_;
 };
 
-class PreparedDevice final : public ProductDevice, public b::IImageReceiverCoordination {
+class PreparedDevice : public ProductDevice, public b::IImageReceiverCoordination {
 public:
-    explicit PreparedDevice(std::shared_ptr<Recording> r) : ProductDevice(r), r_(std::move(r)) {}
-    b::ImageReceiverCoordination image_receiver_coordination() const noexcept override { return r_->batch->policy; }
+    explicit PreparedDevice(std::shared_ptr<Recording> r) : ProductDevice(r), r_(std::move(r)), policy_(r_->batch->policy) {}
+    b::ImageReceiverCoordination image_receiver_coordination() const noexcept override { return policy_; }
     b::Status prepared_retirement_status() const override {
         if (r_->batch->receivers || r_->batch->unresolved)
             return b::Error{b::ErrorCode::invalid_state, "fixture native outcome unresolved"};
@@ -235,8 +257,145 @@ public:
         if (batch.reply == Reply::extra) result.push_back(std::make_unique<Stream>(r_->sources[0]));
         return result;
     }
-private:
+protected:
     const std::shared_ptr<Recording> r_;
+private:
+    const b::ImageReceiverCoordination policy_;
+};
+
+class GroupDevice final : public PreparedDevice, public b::IPreparedAcquisitionRetirement {
+public:
+    using PreparedDevice::PreparedDevice;
+    ~GroupDevice() override { try { (void)close(); } catch (...) {} }
+
+    b::Result<std::vector<std::unique_ptr<b::IFrameStream>>> start_acquisition(
+        std::span<const b::StreamId> selected, std::uint64_t token) override {
+        std::lock_guard lock(mutex_);
+        using enum Batch::Operation;
+        using Reply = Batch::Reply;
+        auto& batch = *r_->batch;
+        ++batch.attempts;
+        batch.selected.assign(selected.begin(), selected.end());
+        batch.tokens.push_back(token);
+        if (closed_ || active_ || token == 0 || token <= last_token_ || unresolved() || batch.reply == Reply::reject ||
+            selected.size() != r_->sources.size() ||
+            !std::equal(selected.begin(), selected.end(), r_->declaration.streams.begin(), r_->declaration.streams.end(),
+                [](auto id, const auto& stream) { return id == stream.id; }))
+            return b::Error{b::ErrorCode::invalid_state, "fixture rejected complete batch"};
+        last_token_ = token;
+        std::vector<std::unique_ptr<b::IFrameStream>> result;
+        result.reserve(selected.size() + 1);
+        batch.history.reserve(batch.history.size() + 12);
+        for (const auto id : selected) {
+            const auto i = id.value;
+            if (!result.empty() && batch.reply == Reply::partial_setup) {
+                const auto first = selected.front().value;
+                event(finalize, token, first); event(restore, token, first);
+                return b::Error{b::ErrorCode::io_error, "fixture second receiver setup failed"};
+            }
+            result.push_back(std::make_unique<Stream>(r_->sources.at(i), r_->batch, token, r_));
+            event(prepare, token, i);
+        }
+        if (batch.reply == Reply::extra) result.push_back(std::make_unique<Stream>(r_->sources[0], r_->batch, token, r_));
+        event(start, token);
+        active_ = token;
+        ++batch.starts;
+        for (auto& source : r_->sources) {
+            std::lock_guard source_lock(source.mutex);
+            source.live = true;
+            source.cancelled = source.fault = false;
+            source.token = token;
+            source.receive_owner = {};
+            ++source.generation;
+            ++source.starts;
+            ++batch.receivers;
+        }
+        if (batch.reply == Reply::missing) result.pop_back();
+        if (batch.reply == Reply::null_receiver) result.back().reset();
+        return result;
+    }
+
+    b::Status prepared_retirement_status() const override {
+        std::lock_guard lock(mutex_);
+        if (active_) return b::Error{b::ErrorCode::busy, "fixture still owns the batch"};
+        if (unresolved()) return b::Error{b::ErrorCode::invalid_state, "fixture native outcome unresolved"};
+        return {};
+    }
+
+    b::Result<b::PreparedRetirementOutcome> retire_prepared_acquisition(std::uint64_t token) override {
+        std::lock_guard lock(mutex_);
+        ++r_->batch->group_calls;
+        if (!closed_ && token != 0) {
+            if (active_ == token) retire_group(token);
+            if (!active_ && token == retired_token_) return outcome();
+        }
+        return b::Error{b::ErrorCode::invalid_argument, "fixture stale or invalid group token"};
+    }
+
+    b::Status close() override {
+        std::lock_guard lock(mutex_);
+        if (closed_) return {};
+        if (active_) retire_group(active_);
+        closed_ = true;
+        (void)PreparedDevice::close();
+        if (unresolved()) return b::Error{b::ErrorCode::io_error, outcome().diagnostic};
+        return {};
+    }
+
+private:
+    using State = b::PreparedRetirementState;
+    mutable std::mutex mutex_;
+    std::uint64_t last_token_{}, active_{}, retired_token_{};
+    State retired_state_{State::retired};
+    bool closed_{};
+
+    bool unresolved() const { return retired_state_ != State::retired; }
+
+    b::PreparedRetirementOutcome outcome() const {
+        switch (retired_state_) {
+            case State::retired: return {retired_state_, {}};
+            case State::acquisition_unresolved: return {retired_state_, "fixture Stop not confirmed; remote cleanup skipped"};
+            case State::cleanup_unresolved: return {retired_state_, "fixture destination restoration failed"};
+            case State::control_lost: return {retired_state_, "fixture confirmed control loss; no Stop attempted"};
+        }
+        std::terminate();
+    }
+
+    void event(Batch::Operation op, std::uint64_t token, unsigned source = 0) {
+        r_->batch->history.push_back({op, token, source});
+    }
+
+    void retire_group(std::uint64_t token) {
+        using enum Batch::Operation;
+        auto& batch = *r_->batch;
+        for (auto& source : r_->sources) {
+            std::lock_guard lock(source.mutex);
+            source.cancelled = true;
+            source.changed.notify_all();
+        }
+        for (auto& source : r_->sources) {
+            std::unique_lock lock(source.mutex);
+            source.changed.wait(lock, [&] { return source.waiting == 0; });
+        }
+        std::scoped_lock source_locks(r_->sources[0].mutex, r_->sources[1].mutex);
+        event(group_retire, token);
+        retired_state_ = batch.next_outcome;
+        if (retired_state_ != State::control_lost) { event(stop_attempt, token); ++batch.stops; }
+        if (retired_state_ == State::retired || retired_state_ == State::cleanup_unresolved) event(stop_confirmed, token);
+        for (unsigned i = 0; i < r_->sources.size(); ++i) {
+            event(finalize, token, i);
+            auto& source = r_->sources[i];
+            source.live = false;
+            source.pending.clear();
+            ++source.retirements;
+            source.changed.notify_all();
+        }
+        if (retired_state_ == State::retired || retired_state_ == State::cleanup_unresolved)
+            for (unsigned i = 0; i < r_->sources.size(); ++i) event(restore, token, i);
+        batch.receivers = 0;
+        retired_token_ = token;
+        active_ = 0;
+    }
 };
 
 class Backend final : public b::ICameraBackend {
@@ -246,6 +405,8 @@ public:
     b::Result<std::vector<b::DeviceInfo>> enumerate() override { return std::vector<b::DeviceInfo>{}; }
     b::Result<std::shared_ptr<b::ICameraDevice>> open(std::string_view) override {
         ++r_->opens;
+        if (r_->batch && r_->batch->group_companion && r_->batch->policy == b::ImageReceiverCoordination::PreparedWholeGroup)
+            return std::shared_ptr<b::ICameraDevice>(std::make_shared<GroupDevice>(r_));
         if (r_->batch) return std::shared_ptr<b::ICameraDevice>(std::make_shared<PreparedDevice>(r_));
         if (r_->product_optics) return std::shared_ptr<b::ICameraDevice>(std::make_shared<ProductDevice>(r_));
         return std::shared_ptr<b::ICameraDevice>(std::make_shared<Device>(r_));

@@ -42,7 +42,7 @@ ProviderStatistics provider_statistics(const std::shared_ptr<API_Manager>& manag
     if (!concrete) return {};
     const auto& r = *concrete->runtime;
     std::lock_guard lock(r.state_mutex);
-    return {r.delivered.load(), r.dropped.load(), r.rejected.load(), r.callback_failures.load(), r.stream_failures.load(), r.last_error};
+    return {r.delivered.load(), r.dropped.load(), r.rejected.load(), r.callback_failures.load(), r.stream_failures.load(), r.diagnostic_locked()};
 }
 
 std::shared_ptr<ir::Control> control_for(std::string_view instance, const std::shared_ptr<API_Manager>& manager) {

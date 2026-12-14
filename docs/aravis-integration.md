@@ -56,6 +56,18 @@ unsuppressed instrumented runner requires that case's completion marker.
 Positive MEL frames use the uninstalled virtual test clock only; see
 [executed evidence](tasks/GIGE-MEL-MSTREAM-005-validation.md#aravis-loopback).
 
+### Stopped-only receiver plans (MSTREAM-006)
+
+Aravis 0.8.36 does **not** admit `PreparedWholeGroup`. Its GVSP finalizer
+unconditionally sends a captured-channel destination-port clear, even after an
+unconfirmed Stop or confirmed control loss. No public local-only stream
+destruction operation suppresses this write. A stopped-only profile fails
+before receiver setup; a successful command path alone is not qualification.
+The auxiliary contract now observes attempted as well as applied writes (and
+lost ACKs) against a strict loopback camera. See the
+[design](tasks/GIGE-MEL-MSTREAM-006-design.md) and
+[wire evidence](tasks/GIGE-MEL-MSTREAM-006-validation.md#controlled-aravis-wire-qualification).
+
 ## Unpacked Mono12 (GIGE-MEL-022)
 
 The current device format may be Mono8 or PFNC **0x01100005 Mono12**, never

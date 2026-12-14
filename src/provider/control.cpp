@@ -36,12 +36,16 @@ backend::Status validate_image_agreements(const backend::StreamTopology& topolog
 }
 
 backend::Status validate_coordination(backend::ImageReceiverCoordination coordination,
-                                      const backend::StreamTopology& topology) {
+                                      const backend::StreamTopology& topology,
+                                      const backend::IPreparedAcquisitionRetirement* retirement) {
     using Policy = backend::ImageReceiverCoordination;
     if (coordination == Policy::IndependentReceivers) return {};
-    if (coordination != Policy::PreparedAllReceivers || topology.streams.size() < 2)
+    if ((coordination != Policy::PreparedAllReceivers && coordination != Policy::PreparedWholeGroup) ||
+        topology.streams.size() < 2)
         return backend::Error{backend::ErrorCode::unsupported,
             "Prepared Image coordination requires a known policy and a fixed multi-transport topology"};
+    if (coordination == Policy::PreparedWholeGroup && !retirement)
+        return backend::Error{backend::ErrorCode::unsupported, "Prepared whole-group coordination requires a retirement companion"};
     constexpr std::size_t max_receivers = 8;
     constexpr int max_products_per_receiver = 4;
     if (topology.streams.size() > max_receivers || topology.products.size() > max_receivers * max_products_per_receiver ||
@@ -102,7 +106,8 @@ ir::Return ControlImpl::init(const std::string& aperture_config_id) {
             auto coordination = backend::ImageReceiverCoordination::IndependentReceivers;
             if (const auto* source = dynamic_cast<const backend::IImageReceiverCoordination*>(device.get()))
                 coordination = source->image_receiver_coordination();
-            if (const auto valid = validate_coordination(coordination, topology); !valid) {
+            auto* retirement = dynamic_cast<backend::IPreparedAcquisitionRetirement*>(device.get());
+            if (const auto valid = validate_coordination(coordination, topology, retirement); !valid) {
                 runtime_->report(valid.error().message);
                 return ir::Return::Fail;
             }
@@ -156,6 +161,8 @@ ir::Return ControlImpl::init(const std::string& aperture_config_id) {
                 runtime_->topology = std::move(topology);
                 runtime_->image_receivers = std::move(receivers);
                 runtime_->image_coordination = coordination;
+                if (coordination == backend::ImageReceiverCoordination::PreparedWholeGroup)
+                    runtime_->prepared_retirement = retirement;
                 runtime_->legacy_image = legacy;
                 runtime_->camera_capabilities = caps;
                 runtime_->los_support = std::move(los);

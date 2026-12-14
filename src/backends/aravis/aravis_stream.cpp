@@ -442,10 +442,15 @@ Status discover_native_images_locked(DeviceCore& core) {
     if (!ARV_IS_GV_DEVICE(core.device.get()) || plan->transports.empty() ||
         plan->transports.size() > maximum_image_transports)
         return fail(ErrorCode::unsupported, "The profile needs a bounded GigE native image transport plan");
-    // The existing stream contract cannot retire a receiver by stopping its
-    // active peers. Reject profiles that cannot safely retire independently.
-    if (plan->transports.size() > 1 && (!plan->select_while_acquiring || !plan->retire_while_acquiring))
-        return fail(ErrorCode::unsupported, "Native multi-stream requires selection and receiver retirement during acquisition");
+    if (plan->join_while_acquiring && (!plan->select_while_acquiring || !plan->retire_while_acquiring))
+        return fail(ErrorCode::unsupported, "Aravis live join requires live selection and independent retirement, including setup rollback");
+    // 0.8.36's unconditional raw port clear in arv_gv_stream_finalize runs
+    // even if Stop fails or control is lost. There is no supported local-only
+    // release operation. No whole-group companion or strict plan is admitted.
+    if (!plan->retire_while_acquiring)
+        return fail(ErrorCode::unsupported, "Aravis 0.8.36 cannot guarantee stopped-only retirement: its GVSP finalizer writes the destination port even after an unconfirmed AcquisitionStop");
+    if (!plan->select_while_acquiring)
+        return fail(ErrorCode::unsupported, "Aravis independent retirement requires live selection for checked destination restoration");
     if (core.lost()) return control_loss_error();
     AravisDeviceFeatures features(core.device.get());
     auto count = features.read_integer(count_feature);

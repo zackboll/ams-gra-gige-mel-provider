@@ -346,20 +346,26 @@ public:
     /// worker and teardown path may both stop). Caller must still join receive.
     /// The void return does not confirm native stop success; adapters may latch
     /// an uncertain native outcome and refuse restart until it is resolved.
+    /// For PreparedWholeGroup receivers this cancels only the wrapper's receive
+    /// owner: native retirement belongs to IPreparedAcquisitionRetirement.
     virtual void stop() noexcept = 0;
     /// Return an owned source snapshot; callable concurrently with receive.
     virtual StreamStatistics statistics() const = 0;
 };
 
 /// Receiver sequencing for an explicitly admitted opened device/profile.
-enum class ImageReceiverCoordination { IndependentReceivers, PreparedAllReceivers };
+enum class ImageReceiverCoordination {
+    IndependentReceivers,
+    PreparedAllReceivers, ///< Complete batch; individual native retirement.
+    PreparedWholeGroup   ///< Complete batch; explicit device-wide retirement only.
+};
 
 /// @brief Optional companion of ICameraDevice; absence means independent receivers.
 /// Prepared mode requires at least two fixed transports. The provider selects
 /// the entire admitted topology, in stream_topology() order, in one transaction.
 /// Receivers may be drained without any consumer of their products. All must
-/// support the existing individual cancellation and retirement contract; the
-/// adapter still owns the camera-wide Start/Stop and uncertainty fencing.
+/// support individual receive cancellation. PreparedWholeGroup requires the
+/// IPreparedAcquisitionRetirement companion; it never stops through wrappers.
 class IImageReceiverCoordination {
 public:
     virtual ~IImageReceiverCoordination() = default;
@@ -371,6 +377,35 @@ public:
     /// cleanup or the native outcome is unresolved, or control is lost. A void
     /// IFrameStream::stop() alone is not evidence of a successful native stop.
     virtual Status prepared_retirement_status() const = 0;
+};
+
+/// Native result of retiring a complete group. These are adapter outcomes,
+/// not independent measurements of camera state.
+enum class PreparedRetirementState { retired, acquisition_unresolved, cleanup_unresolved, control_lost };
+
+struct PreparedRetirementOutcome {
+    PreparedRetirementState state;
+    /// Preserve primary command failure and any cleanup/authority diagnostics.
+    std::string diagnostic;
+};
+
+/// @brief Device companion required only for PreparedWholeGroup coordination.
+/// The opened device owns all native receivers, even after wrapper destruction.
+/// A caller must retire the exact successful start token through this operation
+/// or close the device. Cancel and join caller-owned receive threads separately.
+class IPreparedAcquisitionRetirement {
+public:
+    virtual ~IPreparedAcquisitionRetirement() = default;
+    /// Synchronous and serialized with device operations. Close all receive
+    /// admission, cancel and drain native waits, and stop before any native
+    /// receiver/endpoint teardown that requires confirmed stopped state. Even
+    /// on command failure, retire bounded local resources without invalidating
+    /// leases; suppress unsafe native effects and fence new I/O until close.
+    /// Return the latched outcome on repeat for the most recently retired token
+    /// when idle, without native I/O. A zero, unknown or stale token (including
+    /// an older token while a newer group is active) returns an Error without
+    /// affecting the current group. No consumer code or provider reentry.
+    virtual Result<PreparedRetirementOutcome> retire_prepared_acquisition(std::uint64_t acquisition_generation) = 0;
 };
 
 /// @brief Optional input interface implemented alongside ICameraDevice.
@@ -603,7 +638,11 @@ public:
     /// runs. An uncertain native command outcome requires fail-closed recovery.
     /// @note The singleton adapter delegates to create_stream() and start().
     /// Implementations can reject joins during acquisition if not supported;
-    /// see IImageReceiverCoordination for opt-in complete-batch MEL lifecycle.
+    /// see IImageReceiverCoordination for opt-in complete-batch lifecycle. For
+    /// PreparedWholeGroup the caller must supply a nonzero token never reused
+    /// on this open device; a successful start transfers explicit retirement
+    /// responsibility for that exact token. On failure the backend owns rollback
+    /// and must latch any unresolved outcome for prepared_retirement_status().
     virtual Result<std::vector<std::unique_ptr<IFrameStream>>> start_acquisition(
         std::span<const StreamId> selected, std::uint64_t configuration_generation) {
         if (auto valid = validate_stream_selection(selected); !valid) return valid.error();

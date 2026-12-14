@@ -1,4 +1,5 @@
 #include "aravis_private.hpp"
+#include "aravis_native.hpp"
 #include "aravis_selected_time_probe.hpp"
 #include "aravis_virtual_clock.hpp"
 #include "profiles/mono_free_running.hpp"
@@ -87,6 +88,21 @@ void history(std::string_view label, const wire::Camera& camera) {
             std::cout << " port" << (w.address == wire::port(0) ? 0 : 1) << (w.value ? "+" : "-");
         else continue;
         if (!w.applied) std::cout << "(not applied)";
+    }
+    std::cout << '\n';
+}
+
+bool channel_write(const wire::Camera::Write& write) {
+    return write.address == wire::selector || write.address == wire::port(0) || write.address == wire::port(1) ||
+           write.address == wire::destination(0) || write.address == wire::destination(1);
+}
+
+void strict_history(std::string_view label, const wire::Camera& camera) {
+    std::cout << "Wire retirement " << label << ':';
+    for (const auto& w : camera.writes()) {
+        std::cout << " [0x" << std::hex << w.address << "=0x" << w.value << std::dec << ' '
+                  << (w.acquiring ? "active" : "idle") << ' ' << (w.applied ? "applied" : "rejected")
+                  << (w.ack_sent ? " replied" : " no-ack") << ']';
     }
     std::cout << '\n';
 }
@@ -365,6 +381,110 @@ void concurrency(bool repeat_only) {
     receivers.clear();
     CHECK(commands(camera) == before && before.back() == 1);
     CHECK(camera.reg(wire::ccp) == 0);
+}
+
+void stopped_only_sdk_boundary() {
+    using Camera = wire::Camera;
+    {
+        Camera camera(wire::auxiliary_images, true, {}, Camera::Sequencing::stopped_only);
+        for (bool invalid_join : {false, true}) {
+            auto plan = native_image_test_profile::stopped_only_auxiliary_plan();
+            plan.join_while_acquiring = invalid_join;
+            auto source = ar::make_backend_for_interface({"GigEVision", &arv_gv_interface_get_instance}, {},
+                std::make_shared<native_image_test_profile::Profile>(std::move(plan), "AuxGvsp"));
+            expect(source->open("ProjectFixture-AuxGvsp-MSTREAM003"), b::ErrorCode::unsupported,
+                   invalid_join ? "live join requires" : "GVSP finalizer writes the destination port");
+        }
+        const auto attempts = camera.writes();
+        CHECK(std::ranges::none_of(attempts, [](const auto& w) { return channel_write(w) || w.address == wire::acquisition; }));
+        idle(camera);
+        strict_history("strict plan refused", camera);
+    }
+
+    // Isolate the pinned SDK effect, not an alternate adapter ownership path.
+    // Direct SDK access uses only the controlled 127.0.0.1 endpoint. No profile
+    // admission is bypassed to deliver MEL frames in this experiment.
+    for (auto fault : {Camera::Fault::none, Camera::Fault::reject_stop, Camera::Fault::drop_stop_ack}) {
+        Camera camera(wire::auxiliary_images, true, {}, Camera::Sequencing::stopped_only);
+        using ar::detail::GObjectPtr;
+        using ar::detail::ErrorSlot;
+        GObjectPtr<GInetAddress> loopback(g_inet_address_new_from_string("127.0.0.1"));
+        ErrorSlot open_error;
+        GObjectPtr<ArvDevice> dev(arv_gv_device_new(loopback.get(), loopback.get(), open_error.out()));
+        CHECK(dev && !open_error.failed());
+        arv_gv_device_set_packet_size_adjustment(ARV_GV_DEVICE(dev.get()), ARV_GV_PACKET_SIZE_ADJUSTMENT_NEVER);
+        const auto set = [&](const char* name, gint64 value) {
+            ErrorSlot error;
+            arv_device_set_integer_feature_value(dev.get(), name, value, error.out());
+            CHECK(!error.failed());
+        };
+        std::array<GObjectPtr<ArvStream>, 2> streams;
+        for (unsigned i = 0; i < streams.size(); ++i) {
+            set("ArvGevStreamChannelSelector", i);
+            ErrorSlot error;
+            streams[i].reset(arv_device_create_stream(dev.get(), nullptr, nullptr, error.out()));
+            CHECK(streams[i] && !error.failed());
+            CHECK(camera.reg(wire::destination(i)) == 0x7f000001 && camera.reg(wire::port(i)) != 0);
+        }
+        set("ArvGevStreamChannelSelector", 0);
+        ErrorSlot start_error;
+        arv_device_execute_command(dev.get(), "AcquisitionStart", start_error.out());
+        CHECK(!start_error.failed() && camera.reg(wire::acquisition) == 1);
+        camera.fault(fault);
+        ErrorSlot stop_error;
+        arv_device_execute_command(dev.get(), "AcquisitionStop", stop_error.out());
+        CHECK(stop_error.failed() == (fault != Camera::Fault::none));
+        const auto after_stop = camera.writes().size();
+        CHECK(camera.reg(wire::acquisition) == (fault == Camera::Fault::reject_stop ? 1u : 0u));
+        streams = {};
+        const auto attempts = camera.writes();
+        CHECK(after_stop < attempts.size());
+        CHECK(std::ranges::count_if(attempts, [](const auto& w) { return w.address == wire::acquisition && w.value == 1 && w.applied; }) == 1);
+        CHECK(std::ranges::any_of(attempts, [&](const auto& w) {
+            return w.address == wire::acquisition && w.value == 0 &&
+                   w.applied == (fault != Camera::Fault::reject_stop) && w.ack_sent == (fault != Camera::Fault::drop_stop_ack);
+        }));
+        const auto cleanup = std::span(attempts).subspan(after_stop);
+        CHECK(std::ranges::all_of(cleanup, [&](const auto& w) {
+            return (w.address == wire::port(0) || w.address == wire::port(1)) && w.value == 0 &&
+                   w.acquiring == (fault == Camera::Fault::reject_stop) && w.applied == !w.acquiring;
+        }));
+        for (unsigned i = 0; i < streams.size(); ++i)
+            CHECK(std::ranges::any_of(cleanup, [&](const auto& w) { return w.address == wire::port(i); }));
+        dev.reset();
+        CHECK(std::ranges::count_if(camera.writes(), [](const auto& w) { return w.address == wire::acquisition; }) ==
+              std::ranges::count_if(attempts, [](const auto& w) { return w.address == wire::acquisition; }));
+        strict_history(fault == Camera::Fault::none ? "confirmed Stop" :
+                       fault == Camera::Fault::reject_stop ? "rejected Stop" : "lost Stop ACK", camera);
+    }
+
+    {
+        // Use the previously qualified prepared class to observe real heartbeat
+        // loss and distinguish adapter cleanup from mandatory SDK finalization.
+        Camera camera(wire::auxiliary_images, true, {}, Camera::Sequencing::stopped_only);
+        auto source = ar::make_backend_for_interface({"GigEVision", &arv_gv_interface_get_instance}, {},
+            std::make_shared<native_image_test_profile::Profile>(native_image_test_profile::auxiliary_plan(false), "AuxGvsp"));
+        auto device = take(source->open("ProjectFixture-AuxGvsp-MSTREAM003"));
+        auto streams = take(device->start_acquisition(both, 1));
+        camera.set(wire::ccp, 0);
+        eventually([&] {
+            const auto result = device->configuration();
+            return !result && result.error().code == b::ErrorCode::disconnected;
+        }, "pinned heartbeat reports loss", 5s);
+        const auto before_close = camera.writes().size();
+        expect(device->close(), b::ErrorCode::disconnected, "control lost");
+        streams.clear();
+        const auto attempts = camera.writes();
+        const auto cleanup = std::span(attempts).subspan(before_close);
+        CHECK(std::ranges::all_of(cleanup, [](const auto& w) {
+            return w.address == wire::ccp || ((w.address == wire::port(0) || w.address == wire::port(1)) &&
+                   w.value == 0 && !w.applied && w.acquiring);
+        }));
+        for (unsigned i = 0; i < 2; ++i)
+            CHECK(std::ranges::any_of(cleanup, [&](const auto& w) { return w.address == wire::port(i); }));
+        strict_history("confirmed control loss", camera);
+    }
+    std::cout << "PASS strict Aravis admission refused and pinned finalizer attempted writes verified\n";
 }
 
 struct MelListener final : ir::ImageListener {
@@ -991,6 +1111,17 @@ void auxiliary_mel(bool optics = false, bool prepared = false) {
         manager.reset();
         idle(camera);
         CHECK((commands(camera) == std::vector<unsigned>{1, 0}));
+        const auto attempts = camera.writes();
+        CHECK(std::ranges::count_if(attempts, [](const auto& w) { return w.address == wire::acquisition; }) == 2);
+        const auto stop = std::ranges::find_if(attempts, [](const auto& w) { return w.address == wire::acquisition && w.value == 0; });
+        for (unsigned i = 0; i < 2; ++i) {
+            const auto clear = std::ranges::find_if(attempts, [&](const auto& w) { return w.address == wire::port(i) && w.value == 0 && w.applied; });
+            // MSTREAM-005 requires independent retirement: channel 0 can
+            // retire live. It is deliberately not whole-group wire evidence.
+            CHECK(clear != attempts.end() && (clear < stop) == (i == 0));
+            CHECK(std::any_of(clear, attempts.end(), [&](const auto& w) { return w.address == wire::destination(i) && w.value == wire::idle_destination(i) && w.applied; }));
+        }
+        strict_history("prepared MEL", camera);
         std::cout << "PASS prepared MEL batch: 2 receivers, 3 products, 1 Start, 1 Stop, dormant leases retired\n";
     }
 }
@@ -1041,6 +1172,7 @@ int main(int argc, char** argv) {
         else if (argc == 2 && std::string_view(argv[1]) == "auxiliary") {
             auxiliary_ownership(); auxiliary_negatives(); auxiliary_mel();
             auxiliary_mel(false, true);
+            stopped_only_sdk_boundary();
         } else if (argc == 2 && std::string_view(argv[1]) == "auxiliary-measure") auxiliary_paced_measurement();
         else {
             if (argc != 1) mode = "default (unrecognized arguments ignored)";

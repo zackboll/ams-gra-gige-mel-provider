@@ -19,6 +19,12 @@ GIGE-MEL-PAYLOAD-001 qualifies [bounded component delivery](tasks/GIGE-MEL-PAYLO
 from controlled multipart input, without adding MEL declarations, receivers for
 auxiliary channels, or a physical detector profile.
 
+GIGE-MEL-MSTREAM-006 adds [explicit whole-group retirement](tasks/GIGE-MEL-MSTREAM-006-design.md)
+behind the same Image enable/disable operations, qualified with an SDK-free
+recording. Strict native Aravis admission remains blocked by the pinned
+finalizer's unconditional destination write; no MEL operation or hardware
+capability is added.
+
 GIGE-MEL-MSTREAM-005 adds [prepared receiver coordination](tasks/GIGE-MEL-MSTREAM-005-design.md)
 under the same MEL Image surface. An admitted Aravis batch-only plan supports
 sequential logical enables without native live join. A camera that cannot select
