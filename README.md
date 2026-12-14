@@ -78,12 +78,35 @@ authoritative. `dev`, `release`, `asan` (Address/UndefinedBehaviorSanitizer) and
 | `GIGE_MEL_BUILD_PLEORA` | `OFF` | Internal adapter; requires external eBUS SDK and matching GenApi headers. [Setup, licensing and runtime](docs/pleora-integration.md) |
 | `GIGE_MEL_BUILD_GENTL_PROBE` | `OFF` | Uninstalled diagnostic probe/fixtures; requires explicitly provisioned EMVA GenTL.h. [Probe design/setup](docs/tasks/GIGE-MEL-GENTL-001-design.md) |
 | `GIGE_MEL_BUILD_GENTL_BACKEND` | `OFF` | Internal read-only foundation; requires the probe and Aravis 0.8.36 GenApi. [Backend design/setup](docs/tasks/GIGE-MEL-GENTL-002-design.md) |
-| `GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE` | `OFF` | Opt-in qualification build: software Aravis tests without TSan suppressions; requires `thread` and the instrumented GLib/Aravis prefix, and runs only through `scripts/instrumented_tsan_lane.py`. Not adopted by hosted CI. [QA-003](docs/tasks/GIGE-MEL-QA-003-design.md) |
+| `GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE` | `OFF` | Qualification build: software Aravis tests without TSan suppressions. Requires `thread` and the instrumented GLib/Aravis prefix. Runs only through `scripts/instrumented_tsan_matrix.py` / `instrumented_tsan_lane.py`, as the hosted `Aravis instrumented TSan` check does. [QA-003](docs/tasks/GIGE-MEL-QA-003-design.md), [QA-004](docs/tasks/GIGE-MEL-QA-004-design.md) |
 | `GIGE_MEL_PLEORA_STREAM_TRAFFIC_AUDIT` | `OFF` | Uninstalled isolated traffic audit; requires Pleora and explicit launch. [Scope and results](docs/pleora-stream-only-audit.md) |
 
 Enabling an SDK build does not change exported MEL factory selection. SDK paths,
 licensing, hardware-test opt-ins and network side effects are documented in the
 integration guides, not enabled by this quick start.
+
+### Hosted CI
+
+- **`C++ provider`** ([ci.yml](.github/workflows/ci.yml)): GCC development and
+  release builds, Clang development builds, and the installed-consumer and
+  package-isolation checks. ASan/UBSan and the stock-library TSan
+  compatibility lane, whose Aravis tests use uninstrumented SDK libraries
+  **with** suppressions.
+- **`Aravis instrumented TSan`**
+  ([aravis-instrumented-tsan.yml](.github/workflows/aravis-instrumented-tsan.yml)):
+  - checks that TSan runs on the runner, using a small instrumented probe;
+  - provisions TSan-instrumented GLib 2.84.4 and Aravis 0.8.36 from verified
+    upstream archives;
+  - runs the complete 13-target unsuppressed software matrix;
+  - publishes the sealed evidence for 14 days, then reads back the exact
+    artifact by ID and verifies it against the original.
+
+  See the [QA-004 design](docs/tasks/GIGE-MEL-QA-004-design.md) for coverage,
+  limits and how to run it locally, and
+  [QA-004-R1](docs/tasks/GIGE-MEL-QA-004-R1-design.md) for the hosted
+  corrections.
+- **`C++ documentation`**
+  ([documentation.yml](.github/workflows/documentation.yml)): the Doxygen site.
 
 ## Architecture and interface boundaries
 

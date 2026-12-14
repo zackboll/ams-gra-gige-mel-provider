@@ -1325,9 +1325,57 @@ It also terminates and reaps the whole process tree on a timeout, including
 the collector's own-session diagnostics.
 
 The ordinary stock-library configuration, and the opt-in physical-camera test,
-keep their existing suppressions. Hosted CI has not adopted the new lane. See
-the [QA-003 design](tasks/GIGE-MEL-QA-003-design.md) and
+keep their existing suppressions. See the
+[QA-003 design](tasks/GIGE-MEL-QA-003-design.md) and
 [validation](tasks/GIGE-MEL-QA-003-validation.md).
+
+**GIGE-MEL-QA-004 (hosted CI).** The hosted check `Aravis instrumented TSan`
+(`.github/workflows/aravis-instrumented-tsan.yml`) runs on every pull request
+and every push to `main`. On a clean `ubuntu-24.04` runner it:
+
+1. provisions TSan-instrumented GLib 2.84.4 and Aravis 0.8.36 with GCC 14,
+   using `scripts/provision_tsan_dependencies.sh --download-dir`. The official
+   archives are checksum-verified before extraction, and Meson 1.7.0 is pinned
+   by hash.
+2. builds the unsuppressed software configuration.
+3. runs the 13 targets once, serially, through
+   `scripts/instrumented_tsan_matrix.py`.
+
+The matrix script:
+
+- withholds inherited `TSAN_OPTIONS` and loader variables, so the runner uses
+  only its own approved configuration;
+- re-checks every record and the retained evidence independently;
+- writes a manifest, which is verified again after upload.
+
+The artifact is kept for 14 days.
+
+QA-004 also corrects a retention gap. A pass whose requested evidence cannot
+be retained is now rejected at stage `evidence-retention`, and its work area
+is kept.
+
+**GIGE-MEL-QA-004-R1** corrects the hosted integration:
+
+- **TSan compatibility.** A small instrumented probe must run cleanly and
+  report a deliberate race. Kernel settings such as the root-only
+  `vm.mmap_rnd_bits` are only recorded, as verified or unavailable.
+- **Evidence publication.** The evidence directory is sealed, the exact
+  uploaded artifact is retrieved by ID with bounded retry over the
+  documented visibility delay, and the whole directory is verified against
+  the original identity.
+- **Matrix timeouts.** When a runner exceeds the matrix's outer bound, the
+  matrix retires the runner's whole tree with the QA-003-R1 machinery: child
+  subreaper, pidfd-verified signals, bounded reaping. It then requires UDP
+  3956 to be free.
+- **Fallback evidence.** A runner's fallback work area is retained inside
+  the artifact.
+
+See the [QA-004-R1 design](tasks/GIGE-MEL-QA-004-R1-design.md).
+
+The stock-library `sanitizers (tsan)` job in `ci.yml` is unchanged. It is the
+compatibility lane, not SDK race coverage. See the
+[QA-004 design](tasks/GIGE-MEL-QA-004-design.md) and
+[validation](tasks/GIGE-MEL-QA-004-validation.md).
 
 ## Native timestamp provenance (GIGE-MEL-010)
 

@@ -277,10 +277,29 @@ class EvidenceRetentionTests(unittest.TestCase):
         self.assertTrue((self.work / lane.ROOT_OUTPUT).is_file())
 
     def test_pass_or_unexecuted_run_removes_the_work_area(self):
-        self.assertEqual(lane.retain(self.work, None, executed=True, passed=True)["work_area"], "removed")
+        outcome = lane.retain(self.work, None, executed=True, passed=True)
+        self.assertEqual((outcome["work_area"], outcome["complete"], outcome["requested"]), ("removed", True, False))
         self.assertFalse(self.work.exists())
         self.work.mkdir()
-        self.assertEqual(lane.retain(self.work, None, executed=False, passed=False)["work_area"], "removed")
+        outcome = lane.retain(self.work, None, executed=False, passed=False)
+        self.assertEqual((outcome["work_area"], outcome["complete"]), ("removed", True))
+        self.assertFalse(self.work.exists())
+
+    def test_pass_whose_requested_copy_fails_keeps_the_work_area_and_is_incomplete(self):
+        # GIGE-MEL-QA-004 (PR #81 review): previously a pass removed the work
+        # area even though the requested copy had failed, losing the evidence.
+        unwritable = self.root / "missing-directory" / "run.log"
+        outcome = lane.retain(self.work, unwritable, executed=True, passed=True)
+        self.assertEqual((outcome["requested"], outcome["complete"]), (True, False))
+        self.assertTrue(outcome["errors"])
+        self.assertTrue(outcome["work_area"].startswith("KEPT"), outcome)
+        self.assertTrue((self.work / lane.ROOT_OUTPUT).is_file())
+        self.assertTrue((self.work / "traces" / "ld.42").is_file())
+        # A successful requested copy of a pass is complete and removes it.
+        log = self.root / "run.log"
+        outcome = lane.retain(self.work, log, executed=True, passed=True)
+        self.assertEqual((outcome["complete"], outcome["work_area"], outcome["errors"]), (True, "removed", []))
+        self.assertEqual(log.read_text(), "root output\n")
         self.assertFalse(self.work.exists())
 
 
