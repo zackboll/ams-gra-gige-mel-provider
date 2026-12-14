@@ -40,3 +40,31 @@ dormant transport). Final disable restores both destinations and the selector;
 Control/manager teardown adds no Start/Stop. There is no new CTest registration
 in the Aravis matrix: the complete, unsuppressed 13-target matrix checks the
 expanded auxiliary runner as well as the prior fixed scenarios.
+
+## Local regression runs
+
+Implementation tested at `6127bc9e35d3f6b318480c2ff108ccf5992a10b8`, tree
+`d41b86243332b6b057c3890063ae10811c645d40`. Debian 13 x86-64,
+Linux 6.12.121, GCC 14.2, Clang 19.1.7. The focused prepared provider test
+passed in all five SDK-free builds and the focused stock Aravis 0.8.36 run
+passed 4/4 (`aravis_multistream_contract`, `aravis_selected_timing`,
+`aravis_auxiliary_payload`, `aravis_product_image_fov`).
+
+| SDK-free lane | Full run |
+| --- | --- |
+| GCC Debug | 73/74: unchanged `controlled_gvcp_loopback` thread-count assertion at `controlled_gvcp_tests.cpp:379` |
+| GCC Release | 74/74 |
+| Clang Debug | 74/74 |
+| GCC ASan/UBSan | 73/74: unchanged `gvcp_single_owner` cancellation assertion at `gvcp_control_owner_tests.cpp:330`; no sanitizer diagnostic |
+| GCC TSan | 73/74: unchanged `gvcp_single_owner` register-write assertion at `gvcp_control_owner_tests.cpp:354`; no sanitizer diagnostic |
+
+The unchanged GVCP failures above are full-run failures, not clean suites.
+Each failed test passed one isolated rerun. The relocated native installation
+and common isolation runner passed with stock Aravis and separately staged
+runtime, `BUILD_TESTING=OFF`, and the rebuilt Cognex module. The SDK-free
+matched-profile and external-module contracts passed; the host and those Debug
+modules used closure digest
+`219b698686494098821c0a1b70367154d881be5b2e835605f12c54c66e704c28`.
+The Doxygen 1.14.0 build and site checks passed with the existing GenTL
+`with_registers` warning. Pinned upstream/JSON, proprietary-content,
+MEL traceability and evidence-index checks also passed.
