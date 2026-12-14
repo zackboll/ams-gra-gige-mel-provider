@@ -512,7 +512,7 @@ void fault_and_standby() {
     s.recording->sources[1].invalid_return = true;
     CHECK(cc->enable() == ir::Return::Fail && !ownership(s, 1).live && ownership(s, 1).retirements == 1);
     s.recording->sources[1].invalid_return = false;
-    gige_mel::test_seams::set_image_startup_hook([] { throw std::bad_alloc{}; });
+    gige_mel::test_seams::set_image_startup_hook([](auto) { throw std::bad_alloc{}; });
     const auto failed_worker = cc->enable();
     gige_mel::test_seams::set_image_startup_hook(nullptr);
     CHECK(failed_worker == ir::Return::Fail && !ownership(s, 1).live && ownership(s, 1).retirements == 2);
@@ -617,9 +617,15 @@ void detach_before_admission() {
     CHECK(a->at(0).header.getFrameID() == 2 && ownership(s, 0).starts == 1);
 }
 
-void callback_fault_and_final_owner() {
+std::shared_ptr<rm::Recording> prepared_recording() {
+    auto r = std::make_shared<rm::Recording>();
+    r->batch = std::make_shared<rm::Batch>();
+    return r;
+}
+
+void callback_fault_and_final_owner_cases(bool prepared) {
     {
-        Session s;
+        Session s(prepared ? prepared_recording() : std::make_shared<rm::Recording>());
         CHECK(s.control->init("") == ir::Return::Success);
         auto a = std::make_shared<Listener>(), b = std::make_shared<Listener>();
         a->retain = true;
@@ -636,7 +642,7 @@ void callback_fault_and_final_owner() {
         CHECK(ca->enable() == ir::Return::Success && ownership(s, 0).starts == 1);
     }
     for (unsigned i = 0; i != 12; ++i) {
-        Session s;
+        Session s(prepared ? prepared_recording() : std::make_shared<rm::Recording>());
         CHECK(s.control->init("") == ir::Return::Success);
         auto a = std::make_shared<Listener>(), b = std::make_shared<Listener>();
         auto ca = s.image(100, a), cb = s.image(200, b);
@@ -653,12 +659,261 @@ void callback_fault_and_final_owner() {
         else { last->open(); first->open(); }
         eventually([&] { return !ownership(s, 0).live && !ownership(s, 1).live; });
         eventually([&] { s.control = ir::getControl("routing", s.manager); return static_cast<bool>(s.control); });
+        if (prepared) CHECK(s.recording->batch->stops == 1 && s.recording->batch->receivers == 0);
         CHECK(!ca->sendKeepAliveRep().get() && !cb->sendKeepAliveRep().get());
         CHECK(s.control->init("") == ir::Return::Success && s.recording->opens == 1);
         auto again = s.image(100, std::make_shared<Listener>());
         CHECK(again->enable() == ir::Return::Success && again->disable() == ir::Return::Success);
     }
 }
+void callback_fault_and_final_owner() { callback_fault_and_final_owner_cases(false); }
+
+void wait_receives(rm::Source& source, unsigned count) {
+    std::unique_lock lock(source.mutex);
+    CHECK(source.changed.wait_for(lock, 3s, [&] { return source.receives >= count; }));
+}
+
+void prepared_lifecycle() {
+    auto r = prepared_recording();
+    // Reverse discovery order, and enable the transport that will be returned
+    // second. Neither numeric order nor the initiating product controls setup.
+    std::ranges::reverse(r->declaration.streams);
+    Session s(r);
+    CHECK(r->opens == 0 && r->batch->attempts == 0 && s.control->getCapabilities().empty());
+    CHECK(s.control->init("") == ir::Return::Success && r->opens == 1 && r->batch->attempts == 0);
+    auto a = std::make_shared<Listener>(), b = std::make_shared<Listener>(), c = std::make_shared<Listener>();
+    a->retain = true;
+    auto ca = s.image(100, a), cb = s.image(200, b, false);
+    CHECK(!ownership(s, 0).live && !ownership(s, 1).live && r->batch->attempts == 0);
+    CHECK(cb->enable() == ir::Return::Fail && r->batch->attempts == 0);
+    auto dormant = s.buffer(cb->getCapabilities().getBufferSize());
+    CHECK(cb->registerBuffer(dormant) == ir::Return::Success);
+    CHECK(ca->enable() == ir::Return::Success && r->batch->attempts == 1 && r->batch->starts == 1);
+    CHECK((r->batch->selected == std::vector<b::StreamId>{{1}, {0}}));
+    CHECK(r->batch->tokens.size() == 1 && r->batch->tokens.front() != 0);
+    wait_receives(r->sources[0], 1); wait_receives(r->sources[1], 1);
+    const auto w0 = ownership(s, 0).worker, w1 = ownership(s, 1).worker;
+    CHECK(w0 != w1 && w0 != std::thread::id{} && w1 != std::thread::id{});
+    for (unsigned id = 1; id <= 12; ++id) {
+        rm::deliver(r, {200}, id);
+        rm::deliver(r, {300}, id);
+    }
+    eventually([&] { return r->sources[0].held_leases == 0 && r->sources[1].held_leases == 0; });
+    CHECK(b->count() == 0 && s.stats().delivered_frames == 0 && s.stats().dropped_no_buffer == 0);
+    CHECK(std::ranges::all_of(s.storage.back(), [](std::byte value) { return value == std::byte{}; }));
+    CHECK(cb->enable() == ir::Return::Success);
+    auto cc = s.image(300, c); // Attach during acquisition.
+    CHECK(cc->enable() == ir::Return::Success);
+    rm::deliver(r, {100}, 13); rm::deliver(r, {200}, 13); rm::deliver(r, {300}, 13);
+    a->wait(1); b->wait(1); c->wait(1);
+    CHECK(a->at(0).worker == w0 && b->at(0).worker == w1 && c->at(0).worker == w0);
+    const auto retained = a->at(0);
+    CHECK(ca->disable() == ir::Return::Success && cc->disable() == ir::Return::Success);
+    CHECK(ca->enable() == ir::Return::Fail && r->batch->attempts == 1);
+    CHECK(ownership(s, 0).live && ownership(s, 1).live && r->batch->stops == 0);
+    rm::deliver(r, {100}, 14); rm::deliver(r, {300}, 14); rm::deliver(r, {200}, 14);
+    b->wait(2);
+    eventually([&] { return r->sources[0].held_leases == 0; });
+    CHECK(a->count() == 1 && c->count() == 1 && s.stats().dropped_no_buffer == 0);
+    CHECK(cc->enable() == ir::Return::Success);
+    rm::deliver(r, {300}, 15); c->wait(2);
+    CHECK(c->at(1).worker == w0 && r->batch->attempts == 1);
+    CHECK(cb->disable() == ir::Return::Success && cb->unregisterBuffer(dormant) == ir::Return::Success);
+    CHECK(s.control->detachChannel(cc) == ir::Return::Success); // remaining subscription
+    for (auto& source : r->sources) {
+        std::lock_guard lock(source.mutex);
+        CHECK(!source.live && source.stop_calls == 1 && source.cancellations == 1 && source.retirements == 1);
+    }
+    CHECK(r->batch->stops == 1 && r->batch->receivers == 0);
+    CHECK(std::ranges::equal(retained.bytes, std::span(static_cast<const std::byte*>(retained.held->getImageAddress()), retained.bytes.size())));
+    CHECK(retained.held->release() == ir::Return::Success);
+    CHECK(ca->enable() == ir::Return::Success && r->batch->tokens[1] > r->batch->tokens[0]);
+    rm::deliver(r, {100}, 1, [&](auto& d, auto&) { d.configuration_generation = r->batch->tokens[0]; });
+    rm::deliver(r, {100}, 2); a->wait(2);
+    CHECK(a->at(1).header.getFrameID() == 2 && s.stats().rejected_frames == 1);
+    auto c2 = s.c2(); CHECK(c2 && c2->send(mode(false)).get());
+    CHECK(r->batch->starts == 2 && r->batch->stops == 2);
+    CHECK(a->at(1).held->release() == ir::Return::Success);
+    s.control.reset();
+    s.control = ir::getControl("routing", s.manager);
+    CHECK(s.control && s.control->init("") == ir::Return::Success && r->opens == 1 && r->batch->stops == 2);
+}
+
+void prepared_rollback() {
+    using Policy = b::ImageReceiverCoordination;
+    for (const auto policy : {Policy::PreparedAllReceivers, static_cast<Policy>(99)}) {
+        auto r = prepared_recording();
+        r->batch->policy = policy;
+        if (policy == Policy::PreparedAllReceivers) r->declaration = {};
+        Session s(r);
+        CHECK(s.control->init("") == ir::Return::Fail && s.control->getCapabilities().empty());
+        CHECK(r->batch->attempts == 0 && r->closes == 1);
+    }
+    auto r = prepared_recording();
+    Session s(r);
+    CHECK(s.control->init("") == ir::Return::Success);
+    auto listener = std::make_shared<Listener>();
+    auto channel = s.image(100, listener);
+    using Reply = rm::Batch::Reply;
+    for (const auto reply : {Reply::reject, Reply::missing, Reply::extra, Reply::null_receiver}) {
+        r->batch->reply = reply;
+        CHECK(channel->enable() == ir::Return::Fail);
+        CHECK(!ownership(s, 0).live && !ownership(s, 1).live && r->batch->receivers == 0);
+        CHECK(s.stats().last_error.find(reply == Reply::reject ? "rejected complete batch" : "invalid prepared receiver set") != std::string::npos);
+    }
+    CHECK(r->batch->attempts == 4 && r->batch->starts == 3 && r->batch->stops == 3);
+    r->batch->reply = Reply::complete;
+    using Point = gige_mel::test_seams::ImageStartupPoint;
+    const auto fail_auxiliary = [](Point point) {
+        if (point == Point::before_auxiliary) throw std::runtime_error("fixture auxiliary startup failure");
+    };
+    gige_mel::test_seams::set_image_startup_hook(fail_auxiliary);
+    const auto failed_auxiliary = channel->enable();
+    gige_mel::test_seams::set_image_startup_hook(nullptr);
+    CHECK(failed_auxiliary == ir::Return::Fail && r->batch->stops == 4 && r->batch->receivers == 0);
+    CHECK(s.stats().last_error.find("auxiliary startup failure") != std::string::npos);
+    gige_mel::test_seams::set_image_startup_hook([](Point point) {
+        if (point == Point::before_worker) throw std::runtime_error("first prepared worker failed");
+    });
+    const auto failed_first = channel->enable();
+    gige_mel::test_seams::set_image_startup_hook(nullptr);
+    CHECK(failed_first == ir::Return::Fail && r->batch->stops == 5 && r->batch->receivers == 0);
+    CHECK(s.stats().last_error.find("first prepared worker failed") != std::string::npos);
+    // Existing worker-start seam fires on this thread before each creation.
+    // Queue data and pause at the second: the first worker already exists but
+    // may neither receive nor callback while the transaction is uncommitted.
+    Gate gate;
+    static thread_local std::function<void()> before_worker;
+    auto start = std::async(std::launch::async, [&] {
+        unsigned worker = 0;
+        before_worker = [&] { if (++worker == 2) { gate.block(); throw std::runtime_error("second prepared worker failed"); } };
+        gige_mel::test_seams::set_image_startup_hook([](Point point) { if (point == Point::before_worker) before_worker(); });
+        const auto result = channel->enable();
+        gige_mel::test_seams::set_image_startup_hook(nullptr);
+        before_worker = {};
+        return result;
+    });
+    struct OpenOnExit { Gate& gate; ~OpenOnExit() { gate.open(); } } cleanup{gate};
+    gate.wait();
+    rm::deliver(r, {100}, 1); rm::deliver(r, {200}, 1);
+    CHECK(ownership(s, 0).worker == std::thread::id{} && ownership(s, 1).worker == std::thread::id{});
+    CHECK(listener->count() == 0);
+    gate.open(); CHECK(start.get() == ir::Return::Fail);
+    CHECK(r->batch->starts == 6 && r->batch->stops == 6 && r->batch->receivers == 0);
+    CHECK(r->sources[0].held_leases == 0 && r->sources[1].held_leases == 0 && listener->count() == 0);
+    CHECK(s.stats().last_error.find("second prepared worker failed") != std::string::npos);
+    CHECK(channel->enable() == ir::Return::Success);
+    auto peer = s.image(200, std::make_shared<Listener>());
+    gige_mel::test_seams::set_image_startup_hook(fail_auxiliary);
+    const auto failed_join = peer->enable();
+    gige_mel::test_seams::set_image_startup_hook(nullptr);
+    CHECK(failed_join == ir::Return::Fail && r->batch->starts == 7 && r->batch->stops == 6);
+    rm::deliver(r, {100}, 2); listener->wait(1);
+    CHECK(listener->at(0).header.getFrameID() == 2);
+    CHECK(channel->disable() == ir::Return::Success && r->batch->starts == 7 && r->batch->stops == 7);
+    CHECK(std::ranges::is_sorted(r->batch->tokens) &&
+          std::adjacent_find(r->batch->tokens.begin(), r->batch->tokens.end()) == r->batch->tokens.end());
+}
+
+void prepared_faults() {
+    auto r = prepared_recording();
+    r->product_optics = [](auto id, const auto&) -> b::Result<std::optional<b::ImageFieldOfView>> {
+        if (id.value == 300) return b::Error{b::ErrorCode::invalid_argument, "fixture refuses product FOV"};
+        return std::optional{b::ImageFieldOfView{0.125, 0.25}};
+    };
+    Session s(r);
+    CHECK(s.control->init("") == ir::Return::Success);
+    using CT = ir::ChannelType;
+    auto stack = s.control->attachChannel(s.config(CT::StackedImage, 0, std::make_shared<StackListener>()));
+    CHECK(stack && stack->registerBuffer(s.buffer(24)) == ir::Return::Success);
+    auto c2 = s.c2(); CHECK(c2);
+    auto listener = std::make_shared<Listener>();
+    auto primary = s.image(100, listener), peer = s.image(200, std::make_shared<Listener>()),
+         auxiliary = s.image(300, std::make_shared<Listener>());
+    auto health = std::dynamic_pointer_cast<ir::HealthStatusChannel>(s.control->attachChannel(s.config(CT::HealthAndStatus)));
+    std::mutex health_mutex;
+    std::map<std::string, std::string> observed;
+    CHECK(health && health->registerMetadataCallback(std::function<void(ir::Channel&, const mel::MFA_StatusDetailed*)>{
+        [&](auto&, auto* msg) {
+            std::lock_guard lock(health_mutex);
+            for (const auto& pair : msg->getStatus()) observed[pair.getName()] = pair.getValue();
+        }}) == ir::Return::Success);
+    // Drain the callback before its borrowed test state is destroyed, even on assertion failure.
+    struct DrainHealth { ir::HealthStatusChannel& channel; ~DrainHealth() { (void)channel.disable(); } } drain{*health};
+    const auto wait_health = [&](const char* state, const char* receivers, const char* subs, const char* faulted, const char* clocks) {
+        eventually([&] {
+            std::lock_guard lock(health_mutex);
+            return observed["gige_mel.acquisition_state"] == state && observed["gige_mel.prepared_receivers_owned"] == receivers &&
+                observed["gige_mel.image_subscriptions_owned"] == subs && observed["gige_mel.image_subscriptions_faulted"] == faulted &&
+                observed["gige_mel.image_route_clock_faults"] == clocks;
+        });
+    };
+    CHECK(health->enable() == ir::Return::Success && primary->enable() == ir::Return::Success);
+    wait_health("running", "2", "1", "0", "0");
+    CHECK(auxiliary->enable() == ir::Return::Fail && r->batch->attempts == 1);
+    CHECK(s.stats().last_error.find("refuses product FOV") != std::string::npos);
+    CHECK(stack->enable() == ir::Return::Fail && r->stack_opens == 0);
+    error(c2->send(mode(true)), mel::ErrorCode::InvalidState); CHECK(r->task_opens == 0);
+
+    rm::deliver(r, {200}, 3, [](auto& d, auto&) { d.timestamp.valid = false; });
+    rm::deliver(r, {200}, 2); // Invalid initial time does not establish a baseline.
+    rm::deliver(r, {200}, 1); // Valid observations prove a dormant clock regression.
+    eventually([&] { return s.stats().stream_failures == 1 && r->sources[1].held_leases == 0; });
+    wait_health("faulted", "2", "1", "0", "1");
+    CHECK(s.stats().rejected_frames == 1 && peer->enable() == ir::Return::Fail && r->batch->starts == 1);
+    rm::deliver(r, {100}, 1); listener->wait(1);
+    CHECK(listener->at(0).header.getHorizontalFieldOfView() == 0.125 && listener->at(0).header.getVerticalFieldOfView() == 0.25);
+    {
+        auto& dormant = r->sources[1];
+        std::lock_guard lock(dormant.mutex);
+        dormant.fault = true;
+        dormant.changed.notify_all();
+    }
+    eventually([&] { return s.stats().stream_failures == 2; });
+    wait_health("faulted", "2", "1", "1", "1");
+    CHECK(primary->enable() == ir::Return::Fail && peer->enable() == ir::Return::Fail);
+    CHECK(r->batch->stops == 0 && r->batch->receivers == 2);
+    error(c2->send(mode(true)), mel::ErrorCode::InvalidState);
+    CHECK(c2->send(mode(false)).get() && r->batch->stops == 1);
+    wait_health("idle", "0", "0", "0", "0");
+    CHECK(peer->enable() == ir::Return::Success); // Fresh clock history.
+    r->batch->unresolved = true;
+    CHECK(peer->disable() == ir::Return::Success && r->batch->stops == 2);
+    wait_health("retirement_unresolved", "0", "0", "0", "0");
+    CHECK(s.stats().last_error.find("fixture transport failure") != std::string::npos &&
+          s.stats().last_error.find("fixture native outcome unresolved") != std::string::npos);
+    CHECK(primary->enable() == ir::Return::Fail && r->batch->starts == 2);
+    error(c2->send(mode(false)), mel::ErrorCode::InvalidState);
+}
+
+void prepared_callback_drain() {
+    auto r = prepared_recording();
+    Session s(r);
+    CHECK(s.control->init("") == ir::Return::Success);
+    auto a = std::make_shared<Listener>(), b = std::make_shared<Listener>();
+    auto ca = s.image(100, a), cb = s.image(200, b);
+    Gate gate;
+    std::future<ir::Return> stop, start;
+    struct OpenOnExit { Gate& gate; ~OpenOnExit() { gate.open(); } } cleanup{gate};
+    a->hook = [&] { gate.block(); };
+    CHECK(ca->enable() == ir::Return::Success);
+    rm::deliver(r, {100}, 1); gate.wait();
+    stop = std::async(std::launch::async, [&] { return ca->disable(); });
+    {
+        auto& dormant = r->sources[1];
+        std::unique_lock lock(dormant.mutex);
+        CHECK(dormant.changed.wait_for(lock, 3s, [&] { return dormant.cancelled; }));
+    }
+    CHECK(stop.wait_for(0s) == std::future_status::timeout && r->batch->stops == 0);
+    start = std::async(std::launch::async, [&] { return cb->enable(); });
+    gate.open();
+    CHECK(stop.get() == ir::Return::Success && start.get() == ir::Return::Success);
+    CHECK(r->batch->starts == 2 && r->batch->stops == 1 && r->batch->tokens[0] != r->batch->tokens[1]);
+    rm::deliver(r, {200}, 1); b->wait(1);
+    CHECK(cb->disable() == ir::Return::Success && r->batch->stops == 2);
+    callback_fault_and_final_owner_cases(true);
+}
+
 struct CallbackFovMismatch : std::runtime_error { using std::runtime_error::runtime_error; };
 
 void product_optics(bool geometry_only = false) {
@@ -790,6 +1045,15 @@ void product_optics(bool geometry_only = false) {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "prepared") {
+        try {
+            prepared_lifecycle(); std::cout << "PASS prepared batch, dormancy, independent subscriptions and final retirement\n";
+            prepared_rollback(); std::cout << "PASS prepared declaration, malformed returns and staged worker rollback\n";
+            prepared_faults(); std::cout << "PASS prepared dormant clock/transport faults, Health and uncertainty fence\n";
+            prepared_callback_drain(); std::cout << "PASS prepared callback drain, concurrent enable and final Control release\n";
+            return 0;
+        } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
+    }
     if (argc == 2 && std::string_view(argv[1]) == "optics") {
         try { product_optics(); return 0; }
         catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

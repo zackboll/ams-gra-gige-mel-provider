@@ -26,6 +26,11 @@ constexpr const char* bit_items[] = {"gige_mel.configuration_known_valid",
 constexpr const char* fault_codes[] = {"gige_mel.configuration_invalid", "gige_mel.acquisition_failed"};
 constexpr const char* fault_descriptions[] = {"Initialized provider configuration is not known valid",
     "Logically owned Image/Stack acquisition has an observed terminal failure; explicitly disable for cleanup"};
+constexpr const char* unresolved_description = "Prepared native acquisition or cleanup is unresolved; retire the manager session";
+
+const char* fault_description(const HealthSnapshot& s, std::size_t item) {
+    return item == 1 && s.prepared_cleanup_fault ? unresolved_description : fault_descriptions[item];
+}
 
 mel::BIT_Configuration bit_catalogue() {
     mel::BIT_Type test;
@@ -64,9 +69,9 @@ constexpr std::uint32_t unassigned_version_source = 0;
 ir::SubsystemStatusResp subsystem_report(const HealthSnapshot& s) {
     // Major: this profile currently cannot provide its image acquisition
     // function. It is not a hardware diagnosis; Critical is never substituted.
-    const bool unable = !s.configuration_valid || (s.active && s.failed);
+    const bool unable = !s.configuration_valid || s.failed;
     const auto failure = !s.initialized ? ir::Failure::NA : unable ? ir::Failure::Major : ir::Failure::Available;
-    const auto mode = !s.initialized || unable ? ir::CSCIMode::Unknown :
+    const auto mode = !s.initialized || unable || s.prepared_starting ? ir::CSCIMode::Unknown :
         s.tasking ? ir::CSCIMode::Operational : s.active ? ir::CSCIMode::Imaging : ir::CSCIMode::Idle;
     ir::SubsystemCSCIInfo csci;
     csci.setCsci(ProviderSoftware::name);
@@ -99,18 +104,29 @@ HealthSnapshot health_snapshot(Runtime& r, bool execute, bool prepare_bit,
                                bool prepare_subsystem) {
     std::lock_guard lock(r.state_mutex);
     const auto stack = r.stack_acquisition.lock();
-    const bool failed = (stack && stack->failed) || std::any_of(r.image_receivers.begin(), r.image_receivers.end(),
+    const auto* group = r.prepared_images.get();
+    std::size_t faulted_subscriptions = 0, clock_faults = 0;
+    if (group) for (const auto& receiver : group->receivers) {
+        faulted_subscriptions += receiver->faulted_subscriptions.load();
+        clock_faults += receiver->clock_faults.load();
+    }
+    const bool failed = r.prepared_cleanup_fault || (group && (group->terminal_fault || faulted_subscriptions || clock_faults)) ||
+        (stack && stack->failed) || std::any_of(r.image_receivers.begin(), r.image_receivers.end(),
         [](const auto& receiver) { return receiver && (receiver->failed || receiver->faulted_subscriptions != 0); });
     HealthSnapshot s{r.initialized, r.configuration_valid, r.acquisition_active_locked(),
         failed, r.configuration_generation,
         {r.delivered.load(), r.dropped.load(), r.rejected.load(),
          r.callback_failures.load(), r.stream_failures.load(), r.last_error}, {}, {},
-        r.bit_revision, {}, {}, r.tasking_active};
+        r.bit_revision, {}, {}, r.tasking_active,
+        r.image_coordination == backend::ImageReceiverCoordination::PreparedAllReceivers,
+        r.prepared_starting, group && group->phase == PreparedImageGroup::Phase::retiring, r.prepared_cleanup_fault,
+        group ? group->receivers.size() : 0, group ? group->subscriptions : 0,
+        group && group->terminal_fault ? group->subscriptions : faulted_subscriptions, clock_faults};
     if (!prepare_bit) return s;
     try {
         auto observations = r.fault_observations;
         const bool predicates[] = {s.initialized && !s.configuration_valid,
-                                  s.initialized && s.active && s.failed};
+                                  s.initialized && s.failed};
         std::vector<mel::Fault> faults;
         for (std::size_t i = 0; i < observations.size(); ++i) {
             if (!predicates[i]) { observations[i].reset(); continue; }
@@ -119,16 +135,16 @@ HealthSnapshot health_snapshot(Runtime& r, bool execute, bool prepare_bit,
             uuid.back() = static_cast<std::uint8_t>(0x11 + i);
             faults.emplace_back(mel::UCI_ID(uuid, fault_codes[i]), mel::FaultSeverity::Warning,
                 mel::FaultState::Set, std::vector<mel::FaultData>{}, *observations[i],
-                fault_codes[i], fault_descriptions[i], std::vector<mel::UCI_ID>{},
+                fault_codes[i], fault_description(s, i), std::vector<mel::UCI_ID>{},
                 std::vector<mel::FaultAmbiguityGroup>{});
         }
         auto completion = r.completed_bit;
         if (execute) {
-            const bool passes[] = {s.initialized && s.configuration_valid, !(s.active && s.failed)};
+            const bool passes[] = {s.initialized && s.configuration_valid, !s.failed};
             std::vector<mel::CompletedBIT_Item> items;
             for (std::size_t i = 0; i < 2; ++i)
                 items.emplace_back(bit_items[i], passes[i] ? mel::BIT_Result::Pass : mel::BIT_Result::Fail,
-                    passes[i] ? "" : fault_descriptions[i]);
+                    passes[i] ? "" : fault_description(s, i));
             const bool pass = passes[0] && passes[1];
             // Completion means item evaluation has finished, not command admission.
             completion = std::make_shared<const mel::CompletedBIT>(software_bit_id(), host_utc_now(),

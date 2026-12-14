@@ -131,9 +131,8 @@ bool valid_frame(const Runtime& runtime, const ImageTransport& receiver, const I
 // serializes fault accounting and removal. The product's gate also observes
 // failed so no further callbacks can be reserved on that generation.
 void fault_product(ImageTransport& receiver, ImageRoute& route,
-                   const std::shared_ptr<ImageSubscription>& sub, bool clock) {
+                   const std::shared_ptr<ImageSubscription>& sub) {
     std::lock_guard routing(receiver.routing);
-    if (clock) route.clock_fault = true;
     if (sub && route.subscription == sub && !sub->failed.exchange(true))
         ++receiver.faulted_subscriptions;
 }
@@ -141,21 +140,36 @@ void fault_product(ImageTransport& receiver, ImageRoute& route,
 } // namespace
 
 void ChannelCore::run_images(const std::shared_ptr<Runtime>& runtime,
-                             const std::shared_ptr<ImageTransport>& receiver) noexcept {
+                             const std::shared_ptr<ImageTransport>& receiver,
+                             PreparedImageGroup* group) noexcept {
+    using Phase = PreparedImageGroup::Phase;
+    const auto stopping = [&] { return group ? group->phase != Phase::active : receiver->stopping.load(); };
     const auto fail = [&](const char* message) {
-        {
-            std::lock_guard routing(receiver->routing);
-            if (receiver->stopping) return;
-            receiver->failed = true;
+        if (group) {
+            {
+                std::lock_guard state(runtime->state_mutex);
+                if (stopping()) return;
+                group->phase = Phase::faulted;
+                group->terminal_fault = true;
+                ++runtime->stream_failures;
+                try { runtime->last_error = message; } catch (...) {}
+            }
+            group->cancel(); // each worker exits; none retires native ownership
+        } else {
+            {
+                std::lock_guard routing(receiver->routing);
+                if (receiver->stopping) return;
+                receiver->failed = true;
+            }
+            ++runtime->stream_failures;
+            report(*runtime, message);
         }
-        ++runtime->stream_failures;
-        report(*runtime, message);
     };
     try {
         std::optional<std::uint64_t> stream_generation;
-        while (!receiver->stopping) {
+        while (!stopping()) {
             auto received = receiver->stream->receive(50ms);
-            if (receiver->stopping) break;
+            if (stopping()) break;
             if (!received) {
                 if (received.error().code == backend::ErrorCode::timeout) continue;
                 fail(received.error().code == backend::ErrorCode::stopped && received.error().message.empty()
@@ -174,8 +188,12 @@ void ChannelCore::run_images(const std::shared_ptr<Runtime>& runtime,
             }
             stream_generation = d.stream_generation;
             std::shared_ptr<ImageSubscription> sub;
+            bool clock_fault = false;
             {
+                std::unique_lock state(runtime->state_mutex, std::defer_lock);
+                if (group) state.lock();
                 std::lock_guard routing(receiver->routing);
+                if (group && stopping()) break;
                 if (route->clock_fault) continue;
                 sub = route->subscription;
                 if ((route->clock_generation && *route->clock_generation != d.timestamp.clock_generation) ||
@@ -183,30 +201,32 @@ void ChannelCore::run_images(const std::shared_ptr<Runtime>& runtime,
                     // Atomically prevent a concurrent enable from joining a
                     // product whose time mapping is no longer usable.
                     route->clock_fault = true;
+                    clock_fault = true;
+                    if (group) ++receiver->clock_faults;
                     if (sub && !sub->failed.exchange(true)) ++receiver->faulted_subscriptions;
                 }
             }
-            if (route->clock_fault) {
+            if (clock_fault) {
                 ++runtime->stream_failures;
                 report(*runtime, "timestamp epoch changed or clock regressed; disable and resolve the time mapping before restart");
-                if (receiver->routes.size() == 1) break;
+                if (!group && receiver->routes.size() == 1) break;
                 continue;
             }
             route->clock_generation = d.timestamp.clock_generation;
             route->last_timestamp = d.timestamp.value;
-            if (sub && !sub->failed) deliver_image(runtime, *receiver, *route, sub, std::move(frame));
-            if (receiver->routes.size() == 1 && sub && sub->failed) break;
+            if (sub && !sub->failed) deliver_image(runtime, *receiver, *route, sub, std::move(frame), group);
+            if (!group && receiver->routes.size() == 1 && sub && sub->failed) break;
         }
     } catch (const std::exception& error) { fail(error.what()); }
     catch (...) { fail("Image transport worker threw an unknown exception"); }
     // On self-retirement from deliver_image the handle is already gone. On
     // external retirement it is kept alive until this worker has been joined.
-    if (receiver->stream) receiver->stream->stop();
+    if (!group && receiver->stream) receiver->stream->stop();
 }
 
 void ChannelCore::deliver_image(const std::shared_ptr<Runtime>& runtime, ImageTransport& receiver,
                                 ImageRoute& route, const std::shared_ptr<ImageSubscription>& sub,
-                                backend::FrameLease incoming) {
+                                backend::FrameLease incoming, const PreparedImageGroup* group) {
     const auto control_pin = runtime->control.load().lock();
     const auto channel = sub->channel.lock();
     auto frame = std::move(incoming); // retire even a dropped lease before releasing Control
@@ -214,7 +234,8 @@ void ChannelCore::deliver_image(const std::shared_ptr<Runtime>& runtime, ImageTr
     GIGE_MEL_IMAGE_ADMISSION_SEAM();
     {
         std::lock_guard lock(channel->callback_mutex_);
-        if (channel->is_detached() || !sub->accepting || sub->failed) return;
+        if (channel->is_detached() || !sub->accepting || sub->failed ||
+            (group && group->phase != PreparedImageGroup::Phase::active)) return;
         sub->in_flight = true;
     }
     // Covers filling as well as callback entry. A stale subscription cannot
@@ -269,9 +290,13 @@ void ChannelCore::deliver_image(const std::shared_ptr<Runtime>& runtime, ImageTr
     try { sub->listener->onImage(*channel, header, target); }
     catch (...) {
         // The consumer may have retained the destination even when throwing.
-        fault_product(receiver, route, sub, false);
+        {
+            std::unique_lock state(runtime->state_mutex, std::defer_lock);
+            if (group) state.lock();
+            fault_product(receiver, route, sub);
+        }
         ++runtime->callback_failures;
-        report(*runtime, receiver.routes.size() == 1
+        report(*runtime, !group && receiver.routes.size() == 1
             ? "image callback threw; acquisition stopped, delivered buffer still requires release"
             : "image callback threw; product publication stopped, delivered buffer still requires release");
     }

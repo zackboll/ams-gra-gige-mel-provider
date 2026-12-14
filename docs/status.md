@@ -27,6 +27,14 @@ Three logical images can share two Aravis receivers under one MEL Control with
 the test clock. Physical payload interpretation, integration time and eBUS
 multipart wire admission remain unqualified.
 
+[Prepared receiver coordination](tasks/GIGE-MEL-MSTREAM-005-design.md) also
+supports the controlled batch-only Aravis plan: both receivers start before
+publication, sequential logical enables do not join natively, and final
+logical disable retires the batch. See [loopback and regression evidence](tasks/GIGE-MEL-MSTREAM-005-validation.md).
+Independent native retirement and live selection remain required; the scope
+does not extend to physical cameras, whole-group native retirement or production
+Pleora fixed plans.
+
 The intended dual-spectrum detector is **not supported**. Its
 [profile evidence audit](tasks/GIGE-MEL-PROFILE-001-design.md) is
 `BLOCKED_SENSOR_INTERFACE_EVIDENCE`; the controlled auxiliary fixture does not

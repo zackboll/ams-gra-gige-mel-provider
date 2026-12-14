@@ -143,8 +143,9 @@ observation limit, not a reconnect probe or new fault-latching policy.
 
 ## Detailed-status schema 1
 
-Every report contains exactly these 12 unique provider-defined names, in this
-order. Strings contain no invented units or timestamps. Integer values are
+Every report starts with these 12 unique provider-defined names, in this
+order. Only prepared Image devices append extra fields. Strings contain no
+invented units or timestamps. Integer values are
 locale-independent unsigned decimal, without grouping or a sign.
 
 | Name | Value / meaning |
@@ -161,6 +162,17 @@ locale-independent unsigned decimal, without grouping or a sign.
 | `gige_mel.callback_failures` | Cumulative contained consumer exceptions across Image and metadata callbacks, including Health |
 | `gige_mel.stream_failures` | Cumulative Image worker terminal receive, terminal clock and worker exception failures; not Image listener exceptions or create/start failures before ownership |
 | `gige_mel.last_error_history` | Existing latest historical diagnostic text, possibly empty or retained after success |
+
+Prepared coordination also uses `preparing`, `retiring` and
+`retirement_unresolved` for `acquisition_state`. The last value means no
+further enable is allowed on this session, even after local receiver
+retirement. It reports Degraded, not proof of a hardware stop. Appended fields
+are `gige_mel.image_coordination` (`prepared_all_receivers`),
+`gige_mel.prepared_receivers_owned`, `gige_mel.image_subscriptions_owned`,
+`gige_mel.image_subscriptions_faulted` and `gige_mel.image_route_clock_faults`.
+Counts describe published local ownership and observations, not camera
+telemetry. A terminal transport fault fences every owned subscription; a
+dormant route clock fault can be observable with no faulted subscription.
 
 Core configuration/ownership facts and diagnostic text are captured under the
 runtime state mutex. The current acquisition's failure flag is sampled atomically

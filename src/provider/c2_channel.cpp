@@ -160,7 +160,7 @@ public:
                      backend::valid_task_support(runtime_->task_support)) {
                 bool valid, active;
                 { std::lock_guard lock(runtime_->state_mutex);
-                  valid = runtime_->initialized && runtime_->configuration_valid;
+                  valid = runtime_->initialized && runtime_->configuration_valid && !runtime_->prepared_cleanup_fault;
                   active = runtime_->acquisition_active_locked(); }
                 if (!unset_scan(command.getScanParameters()))
                     reject(backend::ErrorCode::invalid_argument, "TaskSched does not accept scan parameters");
@@ -219,7 +219,11 @@ public:
                 }
                 else if (active) {
                     control_pin->standby_locked();
-                    outcome.success = true;
+                    if (runtime_->prepared_cleanup_fault)
+                        reject(backend::ErrorCode::invalid_state, "Local retirement completed; prepared native outcome is unresolved");
+                    else outcome.success = true;
+                } else if (runtime_->prepared_cleanup_fault) {
+                    reject(backend::ErrorCode::invalid_state, "Prepared native outcome is unresolved; retire the manager session");
                 } else outcome.success = true; // Idempotent, no backend I/O.
             }
             result = outcome.error ? failed<ir::MFA_Mode>(map_error(outcome.error->code), outcome.description)

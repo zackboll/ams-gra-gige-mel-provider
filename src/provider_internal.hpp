@@ -14,7 +14,8 @@ inline bool valid_provider_settings(const ProviderSettings& settings) noexcept {
         settings.maximum_registered_buffers >= 1 && settings.maximum_registered_buffers <= 256 &&
         std::isfinite(settings.horizontal_radians_per_pixel) && settings.horizontal_radians_per_pixel > 0 &&
         std::isfinite(settings.vertical_radians_per_pixel) && settings.vertical_radians_per_pixel > 0 &&
-        settings.timestamp_domain != backend::ClockDomain::unspecified;
+        (settings.timestamp_domain == backend::ClockDomain::host_monotonic ||
+         settings.timestamp_domain == backend::ClockDomain::device || settings.timestamp_domain == backend::ClockDomain::utc);
 }
 }
 

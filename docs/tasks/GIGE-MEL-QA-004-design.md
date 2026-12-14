@@ -61,6 +61,10 @@ The plan is `instrumented_tsan_lane.SOFTWARE_TARGETS`, in declared order.
 `CTEST_EQUIVALENTS` must name exactly the same 13 targets. The orchestrator
 holds no target, executable, mode or argument of its own, accepts no
 caller-selected command or subset, and never selects a control target.
+MSTREAM-005 extends `aravis-auxiliary-payload` in place: the fixed contract
+requires the prepared-batch path marker before its existing completion line.
+The earlier multipart/live-join scenarios are still run and the total remains
+13 targets. See [prepared acquisition evidence](GIGE-MEL-MSTREAM-005-validation.md#aravis-loopback).
 
 ### Build check before execution
 

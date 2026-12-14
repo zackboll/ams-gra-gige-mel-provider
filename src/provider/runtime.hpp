@@ -18,6 +18,7 @@ class C2ChannelImpl;
 class HostBuffer;
 struct StreamState;
 struct ImageTransport;
+struct PreparedImageGroup;
 
 /** @brief Shared state of one provider manager session, not one Control attachment.
  *
@@ -66,6 +67,13 @@ struct Runtime {
     bool configuration_valid{false};
     backend::StreamTopology topology; // immutable after admission
     bool legacy_image{false}; // one transport/product, both compatibility IDs
+    // Admitted once, before discovery, fixed for this initialized manager.
+    backend::ImageReceiverCoordination image_coordination{backend::ImageReceiverCoordination::IndependentReceivers};
+    // Published together under operations and state_mutex; null means no group
+    // owns receivers. A cleanup fence is separate from local receiver ownership.
+    std::shared_ptr<PreparedImageGroup> prepared_images;
+    bool prepared_starting{false}; // Health sees the transition, never staged ownership
+    bool prepared_cleanup_fault{false};
     // Indexed by admitted transport, not by the numeric StreamId. Mutations
     // hold operations AND state_mutex; Health only takes state_mutex.
     std::vector<std::shared_ptr<ImageTransport>> image_receivers;
@@ -76,6 +84,9 @@ struct Runtime {
     bool control_owned{false}; // operations; weak publication can expire before teardown
     std::weak_ptr<ChannelCore> legacy_image_channel; // operations; C2 replies only
     bool acquisition_active_locked() const; // operations or state_mutex
+    void begin_prepared_retirement_locked(); // operations, cancels every receiver
+    void finish_prepared_retirement_locked(); // operations, after subscription drains
+    void observe_prepared_cleanup_locked(); // operations, no state/routing lock on adapter entry
     std::atomic<std::uint64_t> delivered{0}, dropped{0}, rejected{0}, callback_failures{0}, stream_failures{0};
     std::string last_error;
     // Manager lifetime; bounded latest completion and two category observations.

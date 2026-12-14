@@ -309,8 +309,13 @@ through transport 0's single receiver and worker. Native adapters keep the
 legacy Image identity and acquisition path through the MSTREAM-001 adapter.
 The standard factory does not select the multi-stream synthetic fixture.
 
-Opening a channel subscribes nothing: enable adds its publication to an existing
-transport or opens the transport, and final disable cancels and retires it.
+Opening a channel subscribes nothing. With independent receivers, enable adds
+publication to an existing transport or opens the transport, and final disable
+on that transport retires it. With explicitly admitted prepared coordination,
+first enable commits one complete receiver batch and one worker per transport;
+later enables only join a product route. The last logical subscription retires
+the batch, including dormant receivers. See the [group state machine and lock
+order](tasks/GIGE-MEL-MSTREAM-005-design.md).
 Routing checks both IDs, the frozen product descriptor and the receiver generation;
 callback admission is per attachment/enable. A transport worker calls listeners
 synchronously, so a slow listener delays siblings on that transport but not on
@@ -318,7 +323,9 @@ other transports. No provider lock is held in consumer code. Leases are retired
 after the row copy, before callback entry. Held destination bytes survive disable,
 detach and Control teardown; the address-range reservation is still session-wide.
 
-A terminal source fault disables publication on that transport. Clock and
+A terminal source fault disables publication on that transport in independent
+mode, or fences the complete prepared group without retiring its receivers.
+Clock and
 listener faults retire the affected product; a healthy peer continues. Health
 and BIT observe any owned fault. Standby closes all Image gates and drains all
 receivers without unregistering buffers. Fixed products reject device-wide image

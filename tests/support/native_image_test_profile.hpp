@@ -114,7 +114,7 @@ private:
     const std::shared_ptr<std::atomic<unsigned>> optics_;
 };
 
-inline p::NativeImagePlan auxiliary_plan() {
+inline p::NativeImagePlan auxiliary_plan(bool join = true) {
     using enum p::ComponentIdentityKind;
     const b::CameraConfiguration primary{13, 3, 0, 0, 50, 1ms};
     const b::CameraConfiguration auxiliary{5, 2, 0, 0, 50, 1ms};
@@ -122,7 +122,7 @@ inline p::NativeImagePlan auxiliary_plan() {
         {0, {0}, {{{{100}, {0}, b::float32, primary, 56, 164}, {data_purpose, wire::primary_purpose}, 0, 168},
                    {{{300}, {0}, b::mono16, auxiliary, 14, 24}, {data_purpose, wire::auxiliary_purpose}, 168, 28}},
          196, p::NativePayload::multipart, 196},
-        {1, {1}, {{{{200}, {1}, b::float32, primary, {}, {}}}}, 156}}, true, true, true};
+        {1, {1}, {{{{200}, {1}, b::float32, primary, {}, {}}}}, 156}}, true, join, true};
 }
 
 } // namespace native_image_test_profile
