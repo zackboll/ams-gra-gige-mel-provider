@@ -49,6 +49,7 @@ Linux 6.12.121, GCC 14.2, Clang 19.1.7. The focused prepared provider test
 passed in all five SDK-free builds and the focused stock Aravis 0.8.36 run
 passed 4/4 (`aravis_multistream_contract`, `aravis_selected_timing`,
 `aravis_auxiliary_payload`, `aravis_product_image_fov`).
+The stock Aravis Debug suite passed 87/87.
 
 | SDK-free lane | Full run |
 | --- | --- |
@@ -68,3 +69,25 @@ modules used closure digest
 The Doxygen 1.14.0 build and site checks passed with the existing GenTL
 `with_registers` warning. Pinned upstream/JSON, proprietary-content,
 MEL traceability and evidence-index checks also passed.
+
+## Unsuppressed instrumented Aravis qualification
+
+The first launch of the complete matrix overlapped the stock Aravis CTest
+suite's UDP 3956 lock. Two targets (`aravis-gige-loopback-full` and
+`aravis-multistream-contract`) did not launch; the result was 11/13, not a
+passing matrix. The expanded auxiliary mode passed including its prepared
+path marker, with no sanitizer diagnostic. For the complete rerun, the stock
+suite and the first attempt were allowed to exit before starting the matrix.
+
+The serialized run recorded commit `25b4d3660200e389cbdb4f6aa50fc4b6ba45a7db`,
+tree `00c7c124e20147401e24b1fef7da3571153a87d4` (documentation-only changes
+after the implementation above). Using the existing verified GCC 14.2
+instrumented GLib 2.84.4 / Aravis 0.8.36 prefix, all **13/13** fixed targets,
+including the prepared auxiliary marker, passed with **zero sanitizer
+reports**. E3 retained 11/11 native child and 3/3 Python orchestration
+records, the selected-timing analyzer passed, and process cleanup completed.
+`instrumented_tsan_matrix.py verify` verified the sealed 137-file evidence
+bundle; `MANIFEST.sha256` SHA-256:
+`af64a50dde6121b09572387f3fbf9ddb9aa2563f6c0e6c1a7ec53bb354786757`.
+No sanitizer suppressions were added. Hosted checks are tracked on
+[PR #85](https://github.com/zackboll/ams-gra-gige-mel-provider/pull/85).
