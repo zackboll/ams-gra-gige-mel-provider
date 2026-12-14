@@ -272,8 +272,13 @@ The hosted runner has 4 vCPUs and its own disk and kernel
 
 ## Hosted qualification
 
-**HOSTED_CI_PENDING.** The corrected job's first hosted run will be on
-PR #82 at the final HEAD. It is reported there, not here:
+The corrected job's first hosted run, 49181510612 at `88a4a11`, qualified
+the matrix (13/13, 0 reports). It failed evidence verification only because
+`provisioning/provision.log` was missing, which
+[QA-004-R2](GIGE-MEL-QA-004-R2.md) corrects and records. The original
+plan for this section follows.
+
+**HOSTED_CI_PENDING** (at R1). It is reported there, not here:
 
 - whether it passed;
 - the probe report, including which observations were verified or

@@ -1,7 +1,8 @@
 # GIGE-MEL-QA-004: Unsuppressed Aravis TSan qualification in hosted CI
 
 Status: implemented and corrected by
-[QA-004-R1](GIGE-MEL-QA-004-R1-design.md).
+[QA-004-R1](GIGE-MEL-QA-004-R1-design.md) and
+[QA-004-R2](GIGE-MEL-QA-004-R2.md) (provisioning log kept as evidence).
 
 The first hosted run failed on two counts:
 
