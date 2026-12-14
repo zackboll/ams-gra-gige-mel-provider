@@ -35,6 +35,7 @@ history (`D` = address; `P` = port; `S` = selector):
 
 | Case | Ordered wire evidence |
 | --- | --- |
+| Admitted prepared MEL (MSTREAM-005 regression) | CCP acquire; selector verification; D0, P0, S1, D1, P1, S0; Start; logical changes with no writes; on final logical disable P0=0 and D0 restored while active, then Stop; P1=0, S1, D1 restored, S0; CCP release. One Start and one Stop attempt in total. |
 | Admission refusal (strict, then inconsistent live join) | For each open, CCP acquire/release only. No `S`, `D`, `P`, Start or Stop. |
 | Confirmed Stop, direct SDK | CCP acquire; S0, D0, P0, S1, D1, P1, S0; Start; acknowledged Stop; P0=0, P1=0; CCP release. Both clears apply only after Stop. The SDK does not restore the addresses. |
 | Rejected Stop, direct SDK | Same setup and Start; rejected Stop; P0=0 and P1=0 **attempted while active, both rejected**; SDK CCP release. No successful teardown is inferred. |
@@ -44,3 +45,27 @@ history (`D` = address; `P` = port; `S` = selector):
 No physical camera was contacted. Pinned SDK source, project production timing,
 the camera policies of previously admitted profiles, and MEL declarations are
 unchanged. Strict native MEL delivery remains unsupported.
+
+The strict adapter completion criterion could not run. Control loss during
+Stop is covered by the SDK source analysis, not a separate executed strict
+adapter scenario. For a rejected Stop, the strict server must reject the
+subsequent port-write attempts; rejection by this fixture is not a guarantee
+that a physical camera will reject them.
+
+## Local qualification
+
+Executable source: `daeeabbb7ea2f4245b58fbe19ea249454f6f877d`, tree
+`8c7c12c7d9407d7376e7e993048985499047ba2c`. Debian 13 x86-64, Linux 6.12.121,
+GCC 14.2 and Clang 19.1.7. SDK-free Debug passed 74/74. The focused stock
+Aravis set passed 4/4 (`aravis_multistream_contract`, `aravis_selected_timing`,
+`aravis_auxiliary_payload`, `aravis_product_image_fov`). The stock SDK is
+Aravis 0.8.36; all physical-camera switches were off.
+
+The Release native installation runner passed the relocated external-Aravis
+runtime and common package isolation checks with `BUILD_TESTING=OFF` and the
+rebuilt Cognex module. Matched profile closure
+`a306f29a4a67cecc85db0ba57ed76044d65b07af202a2d3e919033aeaf6a1ef7` is identical
+between host and modules; the SDK-free module/closure contracts passed. The
+SDK-free Doxygen 1.14.0 target passed after correcting the new evidence-index
+row, with the known GenTL `with_registers` warning. Pinned upstream/JSON,
+proprietary-content, traceability and evidence-index checks passed.
