@@ -64,7 +64,7 @@ void invalid_snapshots(const File& file, const s::BackendCatalog& catalog) {
     reject(document(row() + "," + row("camera-test-\\u0061")));
     reject(document(row() + "," + row("syntheti\\u0063")));
     reject(document(row("camera-test-a", "synthetic", "mono_free_running_v1", "synthetic-0", ",\"devi\\u0063e_id\":\"x\"")));
-    reject(document(row(), "2"), E::unsupported);
+    reject(document(row(), "3"), E::unsupported);
     reject(document(row(), "-1"), E::unsupported);
     reject(document(row(), "18446744073709551615"), E::unsupported);
     reject(document(row(), "1.0"));
@@ -102,10 +102,45 @@ void invalid_snapshots(const File& file, const s::BackendCatalog& catalog) {
     CHECK(!s::resolve_deployment(catalog, file.path(), std::string{"camera-test-a\0", 14}));
 }
 
+void module_snapshots(const File& file, const s::BackendCatalog& catalog) {
+    const auto native = [](std::string_view extra) {
+        return row("module", "aravis", "cognex_cic_5000r_v1", " Exact Device ", extra);
+    };
+    const auto module = native(",\"profile_module\":\"/missing/module.so\"");
+    file.replace(document(row() + ',' + module, "2"));
+    CHECK(s::resolve_deployment(catalog, file.path(), "camera-test-a"));
+    const auto selected = s::read_deployment(file.path(), "module");
+    CHECK(selected && selected.value().profile_module == "/missing/module.so" &&
+          selected.value().session.device_id == " Exact Device ");
+    CHECK(!s::resolve_deployment(catalog, file.path(), "module"));
+    const auto reject = [&](const std::string& text) {
+        file.replace(text);
+        CHECK(!s::read_deployment(file.path(), "camera-test-a"));
+    };
+    reject(document(row() + ',' + module));
+    reject(document(row() + ',' + module, "2", "unknown"));
+    reject(document(row() + ',' + module, "3"));
+    reject(document(row() + ',' + row("syntheti\\u0063"), "2"));
+    for (const auto* extra : {",\"profile_module\":\"\"", ",\"profile_module\":\"relative.so\"",
+                              ",\"profile_module\":\"/mod\\u0000ule.so\"", ",\"profile_module\":null",
+                              ",\"profile_module\":\"/a\",\"profile_m\\u006fdule\":\"/b\"",
+                              ",\"profile_module\":\"/a\",\"unknown\":0", ",\"image_agreements\":[]"})
+        reject(document(row() + ',' + native(extra), "2"));
+    const auto path = "/" + std::string(s::deployment_max_path_bytes - 1, 'x');
+    file.replace(document(native(",\"profile_module\":\"" + path + "\""), "2"));
+    CHECK(s::read_deployment(file.path(), "module").value().profile_module == path);
+    reject(document(row() + ',' + native(",\"profile_module\":\"" + path + "x\""), "2"));
+}
+
 void recording_contract(const File& file, s::BackendCatalog& catalog) {
     Calls calls;
     CHECK(catalog.register_backend("recording", std::string(s::mono_free_running_v1),
                                   [&]() -> std::shared_ptr<b::ICameraBackend> { return std::make_shared<RecordingBackend>(calls); }));
+    file.replace(document(row("camera-test-a", "recording") + ',' +
+        row("other", "aravis", "module", "not-opened", ",\"profile_module\":\"relative\""), "2"));
+    CHECK(!s::resolve_deployment(catalog, file.path(), "camera-test-a") && calls.created == 0);
+    file.replace(document(row() + ',' + row("other", "recording"), "2"));
+    CHECK(s::resolve_deployment(catalog, file.path(), "camera-test-a") && calls.created == 0);
     file.replace(document(row("camera-test-a", "recording", "mono_free_running_v1", " Exact Device ",
         ",\"maximum_registered_buffers\":256,\"horizontal_radians_per_pixel\":0.002,"
         "\"vertical_radians_per_pixel\":3e-3,\"timestamp_domain\":\"device\"") + ',' + row("other", "unavailable")));
@@ -202,7 +237,7 @@ void no_float_agreement(const File& file) {
     const std::string id{mixed->id()};
     CHECK(catalog.register_backend(id, std::string(s::mono_free_running_v1),
                                    [] { return b::make_synthetic_mixed_image_backend(); }));
-    file.replace(document(row("camera-test-a", id, "mono_free_running_v1", "synthetic-mixed-0")));
+    file.replace(document(row("camera-test-a", id, "mono_free_running_v1", "synthetic-mixed-0"), "2"));
     auto selected = s::resolve_deployment(catalog, file.path(), "camera-test-a");
     CHECK(selected);
     auto session = std::move(selected).value();
@@ -224,6 +259,7 @@ int main() {
         CHECK(::mkfifo(file.path().c_str(), 0600) == 0);
         CHECK(!s::resolve_deployment(catalog.value(), file.path(), "camera-test-a"));
         invalid_snapshots(file, catalog.value());
+        module_snapshots(file, catalog.value());
         recording_contract(file, catalog.value());
         independent_statistics(file);
         no_float_agreement(file);

@@ -110,6 +110,26 @@ jobs:
             --consumer-source tests/install_consumer \
             --consumer-build build/install-consumer-aravis
 
+      - name: Qualify relocated installed native provider (offline, production build)
+        if: matrix.compiler == 'g++' && matrix.preset == 'dev'
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/aravis-0.8.36"
+          export PKG_CONFIG_PATH="$sdk/lib/pkgconfig"
+          cmake -S . -B build/native-install -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_TESTING=OFF -DGIGE_MEL_BUILD_EXAMPLES=OFF \
+            -DGIGE_MEL_BUILD_ARAVIS=ON -DGIGE_MEL_BUILD_NATIVE_FACTORY=ON \
+            -DGIGE_MEL_INSTALL_NATIVE_FACTORY=ON -DGIGE_MEL_INSTALL_COGNEX_PROFILE=ON
+          cmake --build build/native-install --parallel 2 --target \
+            gige_mel_provider gige_mel_provider_native gige_mel_cognex_profile
+          # External runtime only, deliberately not the SDK build/install path
+          # used to link the provider. These local CI copies are never packaged.
+          mkdir "$RUNNER_TEMP/aravis-runtime"
+          cp -a "$sdk/lib/libaravis-0.8.so.0"* "$RUNNER_TEMP/aravis-runtime/"
+          python3 scripts/qualify_native_install.py --build build/native-install \
+            --aravis-library "$RUNNER_TEMP/aravis-runtime/libaravis-0.8.so.0"
+
   sanitizers:
     runs-on: ubuntu-24.04
     timeout-minutes: 25

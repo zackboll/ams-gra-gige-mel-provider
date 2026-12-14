@@ -343,6 +343,14 @@ MEL provider cannot enable a complete batch at once. See the
 
 ## Matched-C++ dynamic modules, v1 (GIGE-MEL-035)
 
+The [native deployment](native-deployment.md) factory can select one explicitly
+configured trusted module per named instance in deployment schema v2. This
+does not change the module's v1 discovery descriptor or interface revision.
+The Cognex production module has an optional install component; the private
+authoring headers are not installed. Use the matching sources/toolchain and
+rebuild after an interface or build-identity change. Descriptor validation does
+not authenticate or sandbox executable code.
+
 See the [independent build example](../examples/profile_module/README.md),
 [runtime loading](runtime-selection.md#explicit-module-loading), and
 [pre-implementation ownership audit](tasks/GIGE-MEL-035-design.md).

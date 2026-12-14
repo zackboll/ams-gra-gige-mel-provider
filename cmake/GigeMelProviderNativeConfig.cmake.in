@@ -1,0 +1,8 @@
+@PACKAGE_INIT@
+include(CMakeFindDependencyMacro)
+# The sibling package supplies the upstream headers, not an implementation
+# dependency. SDK discovery belongs to the provider build, not the consumer.
+find_dependency(GigeMelProvider @PROJECT_VERSION@ EXACT CONFIG
+  PATHS "${CMAKE_CURRENT_LIST_DIR}/../GigeMelProvider" NO_DEFAULT_PATH)
+include("${CMAKE_CURRENT_LIST_DIR}/GigeMelProviderNativeTargets.cmake")
+check_required_components(GigeMelProviderNative)

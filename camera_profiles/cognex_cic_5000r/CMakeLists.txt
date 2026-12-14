@@ -13,6 +13,8 @@ add_library(cognex_cic_5000r MODULE module.cpp profile.cpp
   "${GIGE_MEL_SOURCE_ROOT}/src/profiles/frame_policy.cpp"
   "${GIGE_MEL_SOURCE_ROOT}/src/profiles/mono_free_running.cpp"
   "${GIGE_MEL_SOURCE_ROOT}/src/profiles/mono_free_running_device.cpp")
+set_target_properties(cognex_cic_5000r PROPERTIES SKIP_BUILD_RPATH TRUE
+  BUILD_WITH_INSTALL_RPATH FALSE)
 target_compile_features(cognex_cic_5000r PRIVATE cxx_std_20)
 target_include_directories(cognex_cic_5000r PRIVATE "${GIGE_MEL_SOURCE_ROOT}/include"
   "${GIGE_MEL_SOURCE_ROOT}/src" "${CMAKE_CURRENT_BINARY_DIR}/generated")

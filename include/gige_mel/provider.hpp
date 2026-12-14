@@ -73,7 +73,9 @@ struct ProviderStatistics {
 /// names do not share sessions. Use the upstream getControl/getBuffer with this
 /// manager and its exact instance. The standard getAPI_Manager factory offers
 /// legacy `synthetic` and exact named instances from GIGE_MEL_DEPLOYMENT_CONFIG.
-/// The installed provider's configured backend is synthetic only. Named
+/// The common provider is synthetic-only. The optional native provider also
+/// supports its compiled adapters and explicitly configured matched-C++ profile
+/// modules in deployment schema v2. Use only one provider per process. Named
 /// settings are captured at creation; device open still requires Control::init.
 /// @warning Control retains the session independently of the manager. Releasing
 /// Control detaches its channels; retained channels can keep the runtime alive.

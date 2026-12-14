@@ -32,6 +32,11 @@ The intended dual-spectrum detector is **not supported**. Its
 `BLOCKED_SENSOR_INTERFACE_EVIDENCE`; the controlled auxiliary fixture does not
 identify the detector or establish its payload, sequencing or timing contract.
 
+[Native deployment](native-deployment.md) explicitly installs a separate factory
+DSO and optional independently built Cognex profile. Named v2 selection supports
+the configured module only for a compatible compiled adapter. This is offline
+deployment evidence, not a change to physical support or MEL capabilities.
+
 ## Backend and camera-profile matrix
 
 | Backend / profile | Implemented path and availability | Evidence and important limits |

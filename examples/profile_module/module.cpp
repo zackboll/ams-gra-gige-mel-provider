@@ -7,10 +7,18 @@
 namespace p = gige_mel::backend::profiles;
 namespace m = p::module;
 namespace {
+void deployment_event(const char* event) noexcept {
+    if (const auto* path = std::getenv("GIGE_MEL_TEST_DEPLOYMENT_LOG")) {
+        if (auto* file = std::fopen(path, "a")) { std::fputs(event, file); std::fclose(file); }
+    }
+}
+
 // Test-only observation of actual ELF finalization. Never used to manage lifetime.
 struct UnloadObserver {
+    UnloadObserver() { deployment_event("load\n"); }
     ~UnloadObserver() {
         if (rate_limited::live_profiles || rate_limited::live_states) std::abort();
+        deployment_event("unload\n");
         if (const auto* path = std::getenv("GIGE_MEL_TEST_UNLOAD_LOG")) {
             if (auto* file = std::fopen(path, "a")) { std::fputs("unloaded\n", file); std::fclose(file); }
         }
@@ -18,6 +26,7 @@ struct UnloadObserver {
 } observer;
 
 std::int32_t create(const p::ICameraProfile** out, char* error, std::uint32_t capacity) noexcept {
+    deployment_event("create\n");
 #if MODULE_VARIANT == 16
     *out = nullptr;
     constexpr char reason[] = "expected factory error";
@@ -46,7 +55,10 @@ std::int32_t create(const p::ICameraProfile** out, char* error, std::uint32_t ca
     });
 #endif
 }
-void destroy(const p::ICameraProfile* profile) noexcept { delete profile; }
+void destroy(const p::ICameraProfile* profile) noexcept {
+    delete profile;
+    deployment_event("destroy\n");
+}
 [[maybe_unused]] const m::Descriptor descriptor = [] {
     m::Descriptor d{m::api_version, sizeof(m::Descriptor), m::interface_version,
         m::aravis | m::pleora, GIGE_MEL_PROFILE_BUILD_ID, "test_rate_limited_v1",
@@ -71,6 +83,8 @@ void destroy(const p::ICameraProfile* profile) noexcept { delete profile; }
     d.destroy = nullptr;
 #elif MODULE_VARIANT == 17
     d.compatible_backends = m::aravis;
+#elif MODULE_VARIANT == 18
+    d.compatible_backends = m::pleora;
 #endif
     return d;
 }();

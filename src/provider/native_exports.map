@@ -1,0 +1,16 @@
+/* The native DSO exposes only the MEL factories and public provider.hpp
+   functions. Localize everything else, including template instantiations. */
+{
+  global:
+    getAPI_Manager;
+    getControl;
+    getBuffer;
+    extern "C++" {
+      gige_mel::buffer_for*;
+      gige_mel::control_for*;
+      gige_mel::make_api_manager*;
+      gige_mel::parse_camera_config*;
+      gige_mel::provider_statistics*;
+    };
+  local: *;
+};

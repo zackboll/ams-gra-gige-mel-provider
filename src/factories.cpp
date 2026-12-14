@@ -28,21 +28,26 @@ extern "C" __attribute__((visibility("default"))) std::shared_ptr<API_Manager> g
             return gige_mel::make_api_manager({}, gige_mel::backend::make_synthetic_backend());
         const auto* path = std::getenv(s::deployment_config_env);
 #ifdef GIGE_MEL_NATIVE_FACTORY
-        auto catalog = s::make_builtin_catalog();
+        auto entry = s::read_deployment(path ? path : "", instance);
+        if (!entry) {
+            deployment_diagnostic(entry.error().message.c_str());
+            return {};
+        }
+        auto selected = s::select_builtin_deployment(std::move(entry).value());
 #else
         auto catalog = s::make_synthetic_catalog();
-#endif
         if (!catalog) {
             deployment_diagnostic("could not compose the deployment backend catalog");
             return {};
         }
         auto selected = s::resolve_deployment(catalog.value(), path ? path : "", instance);
+#endif
         if (!selected) {
             deployment_diagnostic(selected.error().message.c_str());
             return {};
         }
         auto session = std::move(selected).value();
-        // Deliberately no representation agreement in deployment v1.
+        // Neither deployment schema supplies a Float32 representation agreement.
         auto manager = gige_mel::make_api_manager(std::move(session.settings), std::move(session.backend));
         if (!manager) deployment_diagnostic("provider rejected the selected deployment session");
         return manager;

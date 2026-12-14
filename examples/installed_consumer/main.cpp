@@ -1,4 +1,4 @@
-// A linked MEL consumer: only installed upstream declarations and the STL.
+// A linked or dynamically loaded MEL consumer, using only installed headers.
 #include <irmel/library/irmel-types/Buffer.h>
 #include <irmel/library/irmel-types/Control.h>
 #include <irmel/library/irmel-types/FrameHeader.h>
@@ -14,6 +14,10 @@
 #include <mutex>
 #include <stdexcept>
 #include <vector>
+#ifdef GIGE_MEL_DYNAMIC_CONSUMER
+#include <dlfcn.h>
+#include <filesystem>
+#endif
 
 namespace ir = ams::iface::irmel;
 using namespace std::chrono_literals;
@@ -24,9 +28,38 @@ void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 
+#ifdef GIGE_MEL_DYNAMIC_CONSUMER
+class SharedLibrary {
+public:
+    explicit SharedLibrary(const std::filesystem::path& path) : path_(path) {
+        require(path.is_absolute(), "Use an absolute provider library path");
+        handle_ = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (!handle_) throw std::runtime_error(::dlerror());
+    }
+    ~SharedLibrary() { ::dlclose(handle_); }
+    SharedLibrary(const SharedLibrary&) = delete;
+    SharedLibrary& operator=(const SharedLibrary&) = delete;
+
+    template<class Function> Function symbol(const char* name) const {
+        ::dlerror();
+        auto* address = ::dlsym(handle_, name);
+        const auto* error = ::dlerror();
+        require(!error && address, "Missing upstream MEL factory");
+        Dl_info info{};
+        require(::dladdr(address, &info) && info.dli_fname && std::filesystem::equivalent(path_, info.dli_fname),
+                "Factory did not resolve to the requested provider");
+        return reinterpret_cast<Function>(address);
+    }
+private:
+    std::filesystem::path path_;
+    void* handle_{};
+};
+#endif
+
 class Listener final : public ir::ImageListener {
 public:
-    Listener(std::uint32_t width, std::uint32_t height) : width_(width), height_(height) {}
+    Listener(std::uint32_t width, std::uint32_t height, const std::vector<std::byte>& storage)
+        : width_(width), height_(height), storage_(storage) {}
 
     void onImage(const ir::Channel&, const ir::FrameHeader& header,
                  std::shared_ptr<ir::Buffer> buffer) override {
@@ -40,11 +73,14 @@ public:
                 const auto bytes = std::uint64_t{width_} * height_;
                 const auto* pixels = static_cast<const std::byte*>(buffer->getImageAddress());
                 require(pixels && pixels == buffer->getBufferAddress() && buffer->getSize() > 0 &&
-                            bytes <= static_cast<std::uint64_t>(buffer->getSize()),
+                            pixels == storage_.data() && buffer->getContext() == 17 &&
+                            bytes <= storage_.size() && bytes <= static_cast<std::uint64_t>(buffer->getSize()),
                         "Invalid frame address or size");
                 frame_id_ = header.getFrameID();
                 image_.assign(pixels, pixels + static_cast<std::size_t>(bytes));
             }
+            require(header.getIntegrationTime().count() > 0 && header.getSystemTime().count() > 0,
+                    "Missing synthetic frame timing metadata");
         } catch (...) {
             failed_ = true;
         }
@@ -54,7 +90,9 @@ public:
         } catch (...) {
             failed_ = true;
         }
-        complete_ = true;
+        // Wait for two successful deliveries through the single registered
+        // slot; the second demonstrates that release returned it to the pool.
+        complete_ = ++deliveries_ >= 2 || failed_;
         ready_.notify_one();
     }
 
@@ -72,9 +110,11 @@ public:
 
 private:
     const std::uint32_t width_, height_;
+    const std::vector<std::byte>& storage_;
     std::mutex mutex_;
     std::condition_variable ready_;
     bool complete_{}, failed_{};
+    unsigned deliveries_{};
     std::uint32_t frame_id_{};
     std::vector<std::byte> image_;
 };
@@ -111,17 +151,58 @@ struct CaptureSession {
 } // namespace
 
 int main(int argc, char** argv) {
+#ifdef GIGE_MEL_DYNAMIC_CONSUMER
+    if (argc != 4 || (std::string_view(argv[3]) != "capture-synthetic" &&
+                      std::string_view(argv[3]) != "offline" && std::string_view(argv[3]) != "reject")) {
+        std::cerr << "Usage: " << argv[0] << " /absolute/provider.so instance {capture-synthetic|offline|reject}\n";
+        return 2;
+    }
+    const std::string instance = argv[2];
+#else
     if (argc > 2) {
         std::cerr << "Usage: " << argv[0] << " [instance]\n";
         return 2;
     }
     const std::string instance = argc == 2 ? argv[1] : "synthetic";
+#endif
     try {
+#ifdef GIGE_MEL_DYNAMIC_CONSUMER
+        // First declared, last destroyed: all sessions and deleters retire
+        // before the library. The offline modes never call Control::init.
+        const SharedLibrary library(argv[1]);
+        const auto get_manager = library.symbol<decltype(&getAPI_Manager)>("getAPI_Manager");
+        const auto get_control = library.symbol<decltype(&ir::getControl)>("getControl");
+        const auto get_buffer = library.symbol<decltype(&ir::getBuffer)>("getBuffer");
+        const std::string_view mode = argv[3];
+        std::cout << "Resolved all factories in " << argv[1] << '\n';
+#else
+        const auto get_manager = &getAPI_Manager;
+        const auto get_control = &ir::getControl;
+        const auto get_buffer = &ir::getBuffer;
+#endif
         CaptureSession session;
-        session.manager = getAPI_Manager(instance);
+        session.manager = get_manager(instance);
+#ifdef GIGE_MEL_DYNAMIC_CONSUMER
+        if (mode == "reject") {
+            require(!session.manager, "Unexpected manager for rejected instance");
+            std::cout << "Rejected instance without fallback\n";
+            return 0;
+        }
+#endif
         require(session.manager != nullptr, "Could not create the requested manager");
-        session.control = ir::getControl(instance, session.manager);
+        session.control = get_control(instance, session.manager);
         require(session.control != nullptr, "Could not create Control");
+        session.buffer = get_buffer(instance, session.manager);
+        require(session.buffer != nullptr, "Could not create Buffer");
+#ifdef GIGE_MEL_DYNAMIC_CONSUMER
+        if (mode == "offline") {
+            require(session.control->getCapabilities().empty(), "Pre-init capabilities must be empty");
+            require(!get_control(instance + "-other", session.manager) &&
+                    !get_buffer(instance + "-other", session.manager), "Wrong-name factory lookup succeeded");
+            std::cout << "Selected manager, Control and Buffer without init or capabilities\n";
+            return 0;
+        }
+#endif
         require(session.control->init("") == ir::Return::Success, "Control initialization failed");
 
         const auto& capabilities = session.control->getCapabilities();
@@ -131,7 +212,7 @@ int main(int argc, char** argv) {
         });
         require(image != capabilities.end(), "No advertised Image channel");
 
-        session.listener = std::make_shared<Listener>(image->getWidth(), image->getHeight());
+        session.listener = std::make_shared<Listener>(image->getWidth(), image->getHeight(), session.storage);
         ir::Config config;
         config.setChanID(image->getChanID());
         config.setChannelType(ir::ChannelType::IRSTImage);
@@ -150,9 +231,7 @@ int main(int argc, char** argv) {
                 "Example requires tightly packed Mono8");
 
         session.storage.resize(layout.getBufferSize());
-        session.buffer = ir::getBuffer(instance, session.manager);
-        require(session.buffer != nullptr, "Could not create Buffer");
-        require(session.buffer->init(session.storage.data(), session.storage.size(), 0) == ir::Return::Success,
+        require(session.buffer->init(session.storage.data(), session.storage.size(), 17) == ir::Return::Success,
                 "Buffer initialization failed");
         require(session.channel->registerBuffer(session.buffer) == ir::Return::Success, "Buffer registration failed");
         session.registered = true;
@@ -161,7 +240,7 @@ int main(int argc, char** argv) {
         session.close();
         session.listener->report();
     } catch (const std::exception& error) {
-        std::cerr << "capture_one: " << error.what() << '\n';
+        std::cerr << argv[0] << ": " << error.what() << '\n';
         return 1;
     }
 }

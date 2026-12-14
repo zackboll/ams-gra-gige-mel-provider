@@ -326,8 +326,10 @@ remain unresolved; see the integration record for the scope of hardware tests.
 
 The standard factory accepts reserved `synthetic` and exact
 [named deployment instances](deployment-configuration.md); unknown names return
-null. The installed provider is SDK-free; the opt-in native factory artifact can
-bind enabled Aravis or Pleora backends without changing this Image profile. The
+null. The common installed provider is SDK-free; the optional installed native
+factory can bind enabled Aravis or Pleora backends and explicitly configured v2
+modules without changing this Image profile or admitting Float32. See the
+[deployment guide](native-deployment.md). The
 Aravis [GIGE-MEL-009](aravis-integration.md)
 source acquisition returns frames with an invalid `FrameTimestamp{}`, which the
 provider rejects under the rules below; no Aravis MEL profile is supported.

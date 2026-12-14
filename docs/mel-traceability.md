@@ -159,6 +159,10 @@ data before the provider can truthfully expose sensor-dependent capabilities.
 
 ## C++ Implementation and evidence
 
+The [native deployment qualification](tasks/GIGE-MEL-DEPLOY-002-validation.md)
+uses the exact same installed MEL factory declarations. Native selection is
+offline; only synthetic Image delivery is tested by the external consumer.
+
 Read [factory exports](../src/factories.cpp), [manager/session construction](../src/provider.cpp),
 the [private provider component map](architecture.md#private-provider-source-organization)
 and [installed backend/provider interfaces](../include/gige_mel/provider.hpp).

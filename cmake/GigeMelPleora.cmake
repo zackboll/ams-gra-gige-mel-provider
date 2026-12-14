@@ -43,6 +43,9 @@ foreach(component GenApi GCBase)
     PATHS "${pleora_root}/lib/genicam/bin/Linux64_x64" NO_DEFAULT_PATH NO_CACHE REQUIRED)
   list(APPEND pleora_libraries "${pleora_${component}}")
 endforeach()
+if(GIGE_MEL_INSTALL_NATIVE_FACTORY)
+  gige_mel_validate_deployment_sdk(${pleora_libraries})
+endif()
 add_library(gige_mel_pleora STATIC
   src/backends/pleora/pleora_backend.cpp
   src/backends/pleora/pleora_device.cpp

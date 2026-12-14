@@ -8,6 +8,12 @@ a stable cross-toolchain plugin ABI. See [authoring](../../docs/camera-profile-a
 
 ## Build and select
 
+For an installed native provider, use the optional `CognexProfile` component in
+the [deployment guide](../../docs/native-deployment.md). It runs this same
+independent build and installs only the matched module. Select it with an
+explicit absolute `profile_module` in a v2 deployment row. Offline selection
+is not evidence of a physical Cognex camera open.
+
 Use the **same compiler, configuration, ABI flags, interface revision and
 sanitizers as the host** (including `CMAKE_CXX_FLAGS_<CONFIG>` when customized):
 

@@ -78,7 +78,9 @@ authoritative. `dev`, `release`, `asan` (Address/UndefinedBehaviorSanitizer) and
 | `GIGE_MEL_SANITIZERS` | empty | GCC/Clang sanitizer list; set by sanitizer presets |
 | `GIGE_MEL_BUILD_ARAVIS` | `OFF` | Internal adapter; requires exactly Aravis 0.8.36. [Setup and tests](docs/aravis-integration.md) |
 | `GIGE_MEL_BUILD_PLEORA` | `OFF` | Internal adapter; requires external eBUS SDK and matching GenApi headers. [Setup, licensing and runtime](docs/pleora-integration.md) |
-| `GIGE_MEL_BUILD_NATIVE_FACTORY` | `OFF` | Distinct, uninstalled factory DSO with the enabled Aravis/Pleora adapters. [Setup and limits](docs/deployment-configuration.md#build-local-native-composition) |
+| `GIGE_MEL_BUILD_NATIVE_FACTORY` | `OFF` | Build a distinct factory DSO with the enabled Aravis/Pleora adapters. Not installed by default. |
+| `GIGE_MEL_INSTALL_NATIVE_FACTORY` | `OFF` | Enable explicit `NativeFactory` component and `GigeMelProviderNative` package; requires the native factory build. [Deployment guide](docs/native-deployment.md) |
+| `GIGE_MEL_INSTALL_COGNEX_PROFILE` | `OFF` | Independently build and enable explicit `CognexProfile` component; requires native install. Works with tests disabled. |
 | `GIGE_MEL_BUILD_GENTL_PROBE` | `OFF` | Uninstalled diagnostic probe/fixtures; requires explicitly provisioned EMVA GenTL.h. [Probe design/setup](docs/tasks/GIGE-MEL-GENTL-001-design.md) |
 | `GIGE_MEL_BUILD_GENTL_BACKEND` | `OFF` | Internal read-only foundation; requires the probe and Aravis 0.8.36 GenApi. [Backend design/setup](docs/tasks/GIGE-MEL-GENTL-002-design.md) |
 | `GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE` | `OFF` | Qualification build: software Aravis tests without TSan suppressions. Requires `thread` and the instrumented GLib/Aravis prefix. Runs only through `scripts/instrumented_tsan_matrix.py` / `instrumented_tsan_lane.py`, as the hosted `Aravis instrumented TSan` check does. [QA-003](docs/tasks/GIGE-MEL-QA-003-design.md), [QA-004](docs/tasks/GIGE-MEL-QA-004-design.md) |
@@ -92,7 +94,8 @@ integration guides, not enabled by this quick start.
 
 - **`C++ provider`** ([ci.yml](.github/workflows/ci.yml)): GCC development and
   release builds, Clang development builds, and the installed-consumer and
-  package-isolation checks. ASan/UBSan and the stock-library TSan
+  package-isolation checks, including separate relocated native installation
+  qualification with Aravis (offline). ASan/UBSan and the stock-library TSan
   compatibility lane, whose Aravis tests use uninstrumented SDK libraries
   **with** suppressions.
 - **`Aravis instrumented TSan`**
@@ -134,14 +137,16 @@ callbacks, futures and outstanding buffers have retired. See
 | --- | --- |
 | Upstream MEL headers and `getAPI_Manager` / `getControl` / `getBuffer` | Installed consumer-facing interface. Exact pinned C++ signatures; C linkage is for symbol discovery, **not a C-callable provider API**. Requires a compatible C++ ABI. |
 | `include/gige_mel/` | Installed project headers: `provider.hpp` embedding/diagnostics, `backend.hpp` source contract, and navigation/LOS value headers. These are project-owned C++ seams, not a stable runtime plugin ABI; `backend.hpp` stays independent of MEL and vendor SDK types. |
-| `src/profiles/`, `src/device_features.hpp`, `src/selection/` | Internal, uninstalled camera-profile, typed feature, catalog, session-selection and module-loader interfaces. SDK adapters and profile targets are also uninstalled. |
+| `src/profiles/`, `src/device_features.hpp`, `src/selection/` | Internal, uninstalled camera-profile, typed feature, catalog, session-selection and module-loader interfaces. SDK adapter targets are private; the independent Cognex module can be explicitly installed. |
 | Explicit camera-profile modules | Trusted, opt-in Linux x86-64 matched-C++ implementations. A versioned C-linkage discovery symbol does **not** make virtual calls, STL values or destructors a stable cross-toolchain ABI. Compiler/stdlib/ABI flags, interface revision and sanitizer/build settings must match. No dynamic backend plugin ABI, automatic search or fallback. |
 
 The installed CMake package exports `gige_mel::provider`, `gige_mel::backend`
 and `gige_mel::mel_headers`. Internal composition uses
 `gige_mel::make_api_manager(settings, backend)`; standard factory calls can resolve
 configured names without consumer-side composition. Optional adapters are only
-available from the separate native artifact. See [internal runtime selection](docs/runtime-selection.md)
+available from the separate native artifact, with CMake target `gige_mel::provider_native`
+in `GigeMelProviderNative` when installed. See [native deployment](docs/native-deployment.md),
+[internal runtime selection](docs/runtime-selection.md)
 and [matched-C++ profile authoring](docs/camera-profile-authoring.md).
 
 ## Backend and profile capabilities

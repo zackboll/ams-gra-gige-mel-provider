@@ -32,8 +32,9 @@ also accepts an optional instance argument: `capture_one camera-test-a`.
   working-directory fallback, remote fetch, backend fallback or implicit discovery.
 - Every named call reads and validates its own snapshot, then binds the exact
   device ID to an independent backend/manager. Other entries must be structurally
-  valid; only the selected row's backend/profile pair must be available in the
-  current build. Device existence, compatibility, actual settings and exclusivity
+   valid; only the selected row's backend/profile pair must be available in the
+   current build, and only its module (if any) is loaded. Device existence,
+   compatibility, actual settings and exclusivity
   are checked at `Control::init`, not by the factory. Creating a manager or its
   Control/Buffer wrappers does not open a device, enumerate, configure, create
   a stream or acquire.
@@ -95,33 +96,36 @@ exception text. Unknown instance names fail rather than selecting a default.
 Control and Buffer factory mismatches or foreign managers return empty as
 before; init failures use the existing MEL results and provider diagnostics.
 
-## Build-local native composition
+## Schema version 2
 
-The common installed `libgige_mel_provider.so` is SDK-independent even when
-SDK adapters are built. It only makes `synthetic` available as a backend. For a
-separate **uninstalled** Aravis composition, first provision pinned Aravis per
-[Aravis integration](aravis-integration.md), then configure with its pkg-config
-path set:
+Version `2` has exactly the same root and row grammar, limits, required members
+and defaults, with one additional optional **row** member:
 
-```sh
-cmake --preset dev -B build/deploy-native \
-  -DGIGE_MEL_BUILD_ARAVIS=ON -DGIGE_MEL_BUILD_NATIVE_FACTORY=ON
-cmake --build build/deploy-native --parallel 2 --target loader_tests
-ctest --test-dir build/deploy-native -R '^native_loader_named_sdk$' --output-on-failure
-```
+| Instance member | Required / default | Meaning |
+| --- | --- | --- |
+| `profile_module` | Optional; absent | Nonempty absolute local filesystem path (starts with `/`), at most **4095 decoded bytes**, NUL-free UTF-8. No path search or working-directory interpretation. |
 
-For Pleora, enable `GIGE_MEL_BUILD_PLEORA=ON` and supply the external SDK,
-GenApi headers and runtime environment per [Pleora integration](pleora-integration.md).
-At least one of Aravis/Pleora must be enabled. The resulting distinct
-`libgige_mel_provider_native.so` supports `synthetic` and exactly the enabled
-`aravis`/`pleora` IDs, with the same MEL entry points and production adapter
-defaults. Load **only one** provider artifact per consumer process. An `aravis`
-row needs its exact Aravis device ID; a `pleora` row needs its exact Pleora MAC
-ID. Distinct IDs do not establish distinct physical devices. The offline loader
-test selects native entries but deliberately never initializes their Control.
+`null` is not an omitted path. Version 1 continues to reject `profile_module`
+anywhere. Version 2 still supplies no Float32 representation agreement. See
+the [v2 example](../examples/deployment-v2.json) (illustrative path and ID).
 
-No fixture profile, virtual native clock, evaluation permission, camera
-enumeration or physical camera is needed for that test. Configured availability
-is not camera, timestamp, optics or production Image qualification. Installing
-and exporting the native artifact, packaging runtime dependencies, file-driven
-profile modules and external deployment qualification remain DEPLOY-002 work.
+The provider validates the entire snapshot, including every path's syntax,
+before loading anything or constructing a backend. A structurally valid
+nonselected entry can reference a missing module or unavailable backend without
+affecting selection. Only a compiled native backend accepts a selected module;
+synthetic and the common factory never load one. The validated canonical module
+ID must equal `profile` byte for byte and its compatibility mask must explicitly
+include the adapter. An external module cannot replace the built-in
+`mono_free_running_v1`. Missing or incompatible modules fail without fallback.
+Modules are **trusted executable code**: initializers can run before validation,
+which checks compatibility, not authenticity, and provides no sandbox.
+
+## Native composition
+
+The common `libgige_mel_provider.so` is SDK-independent and synthetic-only.
+The separate `libgige_mel_provider_native.so` supports synthetic and the enabled
+`aravis`/`pleora` IDs, with the same MEL factories and production defaults. An
+`aravis` row uses the exact Aravis device ID; a `pleora` row uses the exact
+Pleora MAC ID. Distinct IDs do not establish distinct physical devices. Load
+**one** provider per process. See [native deployment](native-deployment.md) for
+installation, external runtime requirements, relocation, and the offline checks.

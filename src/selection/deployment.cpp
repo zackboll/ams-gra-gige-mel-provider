@@ -15,9 +15,13 @@ namespace {
 namespace b = backend;
 using Json = nlohmann::json;
 
+bool valid_absolute_path(std::string_view path) {
+    return path.starts_with('/') && path.size() <= deployment_max_path_bytes && path.find('\0') == path.npos;
+}
+
 b::Result<std::string> read_snapshot(std::string_view path) {
     if (path.empty()) return b::Error{b::ErrorCode::not_found, "deployment configuration is not set"};
-    if (path.front() != '/' || path.size() > 4095 || path.find('\0') != path.npos)
+    if (!valid_absolute_path(path))
         return b::Error{b::ErrorCode::invalid_argument, "deployment configuration requires a bounded absolute path"};
     // Open once so atomic replacement cannot switch the file mid-read. Do not
     // wait for a FIFO writer; reject anything but a regular file on that fd.
@@ -60,12 +64,12 @@ std::string get_id(const Json& row, const char* key) {
     return value.get<std::string>();
 }
 
-SessionSelection parse_row(const Json& row) {
+DeploymentInstance parse_row(const Json& row, bool allow_module) {
     if (!row.is_object()) throw Invalid{"each instances entry must be an object"};
-    SessionSelection request{get_id(row, "backend"), get_id(row, "device_id"), get_id(row, "profile"), {}};
-    auto& settings = request.settings;
+    DeploymentInstance entry{{get_id(row, "backend"), get_id(row, "device_id"), get_id(row, "profile"), {}}, {}};
+    auto& settings = entry.session.settings;
     settings.instance = get_id(row, "instance");
-    settings.device_id = request.device_id;
+    settings.device_id = entry.session.device_id;
     if (settings.instance == legacy_instance) throw Invalid{"deployment configuration uses the reserved synthetic instance"};
     for (auto it = row.begin(); it != row.end(); ++it) {
         const auto& key = it.key();
@@ -85,16 +89,20 @@ SessionSelection parse_row(const Json& row) {
             else if (*it == "device") settings.timestamp_domain = b::ClockDomain::device;
             else if (*it == "utc") settings.timestamp_domain = b::ClockDomain::utc;
             else throw Invalid{"timestamp_domain must be host_monotonic, device or utc"};
+        } else if (allow_module && key == "profile_module") {
+            if (!it->is_string() || !valid_absolute_path(it->get_ref<const std::string&>()))
+                throw Invalid{"profile_module requires a NUL-free absolute path of at most 4095 bytes"};
+            entry.profile_module = it->get<std::string>();
         } else {
             throw Invalid{"unknown deployment instance member"};
         }
     }
     if (!provider_detail::valid_provider_settings(settings))
         throw Invalid{"invalid provider settings (buffer limit or angular pitch out of range)"};
-    return request;
+    return entry;
 }
 
-b::Result<std::vector<SessionSelection>> parse_snapshot(const std::string& input) try {
+b::Result<DeploymentInstance> parse_snapshot(const std::string& input, std::string_view instance) try {
     if (input.find('\0') != input.npos || input.starts_with("\xef\xbb\xbf"))
         throw Invalid{"deployment configuration contains a NUL byte or UTF-8 BOM"};
     std::array<std::set<std::string>, 3> members;
@@ -119,21 +127,25 @@ b::Result<std::vector<SessionSelection>> parse_snapshot(const std::string& input
     if (!doc.at("schema").is_string() || !doc.at("version").is_number_integer() ||
         !rows.is_array() || rows.empty() || rows.size() > deployment_max_instances)
         throw Invalid{"expected a string schema, integer version and 1 to 64 instances"};
-    std::vector<SessionSelection> snapshot;
-    snapshot.reserve(rows.size());
+    // Compare in the original integer range; no narrowing of large versions.
+    const auto& version = doc.at("version");
+    const auto is_version = [&](int v) {
+        return version.is_number_unsigned() ? version.get<std::uint64_t>() == static_cast<std::uint64_t>(v)
+                                            : version.get<std::int64_t>() == v;
+    };
+    const bool v2 = is_version(2);
+    std::optional<DeploymentInstance> selected;
     std::set<std::string> names;
     for (const auto& row : rows) {
-        auto request = parse_row(row);
-        if (!names.insert(request.settings.instance).second) throw Invalid{"duplicate deployment instance name"};
-        snapshot.push_back(std::move(request));
+        auto entry = parse_row(row, v2);
+        const auto& name = entry.session.settings.instance;
+        if (!names.insert(name).second) throw Invalid{"duplicate deployment instance name"};
+        if (name == instance) selected = std::move(entry);
     }
-    // Check the numeric type above, and compare in its original integer range.
-    const auto& version = doc.at("version");
-    const bool v1 = version.is_number_unsigned() ? version.get<std::uint64_t>() == 1
-                                                 : version.get<std::int64_t>() == 1;
-    if (doc.at("schema") != "gige-mel.deployment" || !v1)
+    if (doc.at("schema") != "gige-mel.deployment" || !(is_version(1) || v2))
         return b::Error{b::ErrorCode::unsupported, "unsupported deployment schema or version"};
-    return snapshot;
+    if (!selected) return b::Error{b::ErrorCode::not_found, "deployment instance is not configured"};
+    return std::move(*selected);
 } catch (const Invalid& error) {
     return b::Error{b::ErrorCode::invalid_argument, error.reason};
 } catch (const Json::exception&) {
@@ -142,28 +154,33 @@ b::Result<std::vector<SessionSelection>> parse_snapshot(const std::string& input
 
 } // namespace
 
-b::Result<SelectedSession> resolve_deployment(const BackendCatalog& catalog, std::string_view path,
-                                             std::string_view instance) {
+b::Result<DeploymentInstance> read_deployment(std::string_view path, std::string_view instance) {
     if (!valid_id(instance) || instance == legacy_instance)
         return b::Error{b::ErrorCode::invalid_argument, "invalid named deployment instance request"};
     auto input = read_snapshot(path);
     if (!input) return input.error();
-    auto snapshot = parse_snapshot(input.value());
-    if (!snapshot) return snapshot.error();
-    for (auto& row : snapshot.value()) {
-        if (row.settings.instance != instance) continue;
-        auto selected = select_session(catalog, std::move(row));
-        if (selected) return selected;
-        // Catalog/native errors may contain caller-supplied IDs. Keep the
-        // category but don't propagate arbitrary text to the factory log.
-        const auto code = selected.error().code;
-        switch (code) {
-        case b::ErrorCode::not_found: return b::Error{code, "selected deployment backend is unavailable"};
-        case b::ErrorCode::unsupported: return b::Error{code, "selected deployment profile is unknown or incompatible"};
-        default: return b::Error{code, "could not construct the selected deployment session"};
-        }
+    return parse_snapshot(input.value(), instance);
+}
+
+b::Result<SelectedSession> select_deployment(const BackendCatalog& catalog, SessionSelection request) {
+    auto selected = select_session(catalog, std::move(request));
+    if (selected) return selected;
+    // Catalog/native/module errors can contain arbitrary diagnostic text.
+    const auto code = selected.error().code;
+    switch (code) {
+    case b::ErrorCode::not_found: return b::Error{code, "selected deployment backend is unavailable"};
+    case b::ErrorCode::unsupported: return b::Error{code, "selected deployment profile is unknown or incompatible"};
+    default: return b::Error{code, "could not construct the selected deployment session"};
     }
-    return b::Error{b::ErrorCode::not_found, "deployment instance is not configured"};
+}
+
+b::Result<SelectedSession> resolve_deployment(const BackendCatalog& catalog, std::string_view path,
+                                             std::string_view instance) {
+    auto entry = read_deployment(path, instance);
+    if (!entry) return entry.error();
+    if (entry.value().profile_module)
+        return b::Error{b::ErrorCode::unsupported, "external deployment profiles require a native backend"};
+    return select_deployment(catalog, std::move(entry).value().session);
 }
 
 } // namespace gige_mel::selection

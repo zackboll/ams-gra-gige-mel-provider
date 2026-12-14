@@ -5,11 +5,15 @@ operation-by-operation status and evidence. This roadmap keeps milestone history
 and sequencing; see [current status](status.md) for audited backend boundaries
 and [Qualification Evidence](qualification-evidence.md) for original runs.
 
+GIGE-MEL-DEPLOY-002 adds [opt-in native installation](native-deployment.md) and
+explicit matched-profile paths in schema v2. This is a packaging and offline
+selection increment, not a new MEL surface or hardware/time qualification.
+
 GIGE-MEL-DEPLOY-001 connects the upstream factories to [named deployment
 bindings](deployment-configuration.md). The common library remains SDK-free;
-the separate native build artifact demonstrates offline composition only.
-Installation, native runtime packaging and file-driven profile modules are
-DEPLOY-002 gates. No MEL channel or production timestamp capability changes.
+the separate native build artifact demonstrated offline composition only.
+Installation and file-driven profile modules were deferred to DEPLOY-002.
+No MEL channel or production timestamp capability changes.
 
 GIGE-MEL-PAYLOAD-001 qualifies [bounded component delivery](tasks/GIGE-MEL-PAYLOAD-001-validation.md)
 from controlled multipart input, without adding MEL declarations, receivers for

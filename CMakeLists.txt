@@ -28,9 +28,41 @@ endif()
 option(GIGE_MEL_WARNINGS_AS_ERRORS "Treat warnings in project code as errors" ON)
 option(GIGE_MEL_BUILD_ARAVIS "Build the optional, internal Aravis 0.8.36 camera-control adapter, its SDK tests and diagnostic tool" OFF)
 option(GIGE_MEL_BUILD_PLEORA "Build the optional Pleora eBUS backend" OFF)
-option(GIGE_MEL_BUILD_NATIVE_FACTORY "Build a separate uninstalled MEL factory with the compiled native adapters" OFF)
+option(GIGE_MEL_BUILD_NATIVE_FACTORY "Build a separate MEL factory with the compiled native adapters" OFF)
+option(GIGE_MEL_INSTALL_NATIVE_FACTORY "Enable the explicit NativeFactory install component" OFF)
+option(GIGE_MEL_INSTALL_COGNEX_PROFILE "Enable the explicit CognexProfile install component" OFF)
 if(GIGE_MEL_BUILD_NATIVE_FACTORY AND NOT (GIGE_MEL_BUILD_ARAVIS OR GIGE_MEL_BUILD_PLEORA))
   message(FATAL_ERROR "GIGE_MEL_BUILD_NATIVE_FACTORY requires at least one enabled Aravis or Pleora adapter")
+endif()
+if(GIGE_MEL_INSTALL_NATIVE_FACTORY AND NOT GIGE_MEL_BUILD_NATIVE_FACTORY)
+  message(FATAL_ERROR "GIGE_MEL_INSTALL_NATIVE_FACTORY requires GIGE_MEL_BUILD_NATIVE_FACTORY")
+endif()
+if(GIGE_MEL_INSTALL_COGNEX_PROFILE AND NOT GIGE_MEL_INSTALL_NATIVE_FACTORY)
+  message(FATAL_ERROR "GIGE_MEL_INSTALL_COGNEX_PROFILE requires GIGE_MEL_INSTALL_NATIVE_FACTORY")
+endif()
+if(GIGE_MEL_INSTALL_NATIVE_FACTORY)
+  get_property(multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+  if(multi_config)
+    message(FATAL_ERROR "Native deployment requires a single-config generator for matched profile build identity")
+  endif()
+  if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}" OR IS_ABSOLUTE "${CMAKE_INSTALL_INCLUDEDIR}")
+    message(FATAL_ERROR "Native deployment requires prefix-relative library and include install directories")
+  endif()
+
+  # Static SDK artifacts would be incorporated into the DSO, and shared
+  # objects without a usable SONAME could bake an absolute path into NEEDED.
+  function(gige_mel_validate_deployment_sdk)
+    foreach(sdk_library IN LISTS ARGN)
+      execute_process(COMMAND "${CMAKE_READELF}" -dWs "${sdk_library}"
+        RESULT_VARIABLE elf_result OUTPUT_VARIABLE elf_info)
+      if(NOT elf_result STREQUAL "0" OR NOT elf_info MATCHES "\\(SONAME\\)[^\n]*\\[[^/\n]+\\]")
+        message(FATAL_ERROR "Native deployment requires external shared ELF SDK libraries with relative SONAMEs: ${sdk_library}")
+      endif()
+      if(elf_info MATCHES "libtsan|__tsan_(init|read|write|func_entry)")
+        message(FATAL_ERROR "Native deployment does not accept a ThreadSanitizer-instrumented SDK: ${sdk_library}")
+      endif()
+    endforeach()
+  endfunction()
 endif()
 option(GIGE_MEL_PLEORA_STREAM_TRAFFIC_AUDIT "Build the uninstalled, explicitly launched isolated native stream audit" OFF)
 if(GIGE_MEL_PLEORA_STREAM_TRAFFIC_AUDIT AND NOT GIGE_MEL_BUILD_PLEORA)
@@ -369,7 +401,7 @@ endif()
 
 # Optional Aravis camera-control foundation (GIGE-MEL-008). OFF by default:
 # when OFF nothing below searches for Aravis, pkg-config or GLib. Everything
-# here is internal: never installed, exported or selectable by getAPI_Manager().
+# here is internal; selectable only through the separate native composition.
 if(GIGE_MEL_BUILD_ARAVIS)
   include(cmake/GigeMelAravis.cmake)
 endif()
@@ -408,6 +440,7 @@ set_target_properties(gige_mel_deployment PROPERTIES POSITION_INDEPENDENT_CODE O
 target_include_directories(gige_mel_deployment SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/nlohmann-json/include)
 target_link_libraries(gige_mel_deployment PUBLIC gige_mel_selection PRIVATE gige_mel_build_options)
 add_dependencies(gige_mel_deployment verify_upstream)
+target_link_libraries(gige_mel_selection_builtins PRIVATE gige_mel_deployment)
 
 function(gige_mel_attach_deployment target)
   target_link_libraries(${target} PRIVATE gige_mel_deployment)
@@ -425,15 +458,50 @@ if(GIGE_MEL_BUILD_NATIVE_FACTORY)
     endif()
   endforeach()
   add_library(gige_mel_provider_native SHARED ${gige_mel_provider_sources})
-  gige_mel_hide_provider_components(gige_mel_provider_native)
+  add_library(gige_mel::provider_native ALIAS gige_mel_provider_native)
+  set_target_properties(gige_mel_provider_native PROPERTIES
+    VERSION ${PROJECT_VERSION} SOVERSION 0 EXPORT_NAME provider_native
+    INSTALL_RPATH "" INSTALL_RPATH_USE_LINK_PATH FALSE BUILD_WITH_INSTALL_RPATH FALSE)
+  set(native_exports "${CMAKE_CURRENT_SOURCE_DIR}/src/provider/native_exports.map")
+  target_link_options(gige_mel_provider_native PRIVATE "LINKER:--version-script=${native_exports}")
+  set_property(TARGET gige_mel_provider_native APPEND PROPERTY LINK_DEPENDS "${native_exports}")
   gige_mel_attach_deployment(gige_mel_provider_native)
   target_include_directories(gige_mel_provider_native SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/nlohmann-json/include)
-  target_link_libraries(gige_mel_provider_native PRIVATE gige_mel_selection_builtins Threads::Threads gige_mel_build_options)
-  target_link_options(gige_mel_provider_native PRIVATE "LINKER:--exclude-libs,libgige_mel_selection_builtins.a:libgige_mel_aravis.a:libgige_mel_pleora.a")
+  target_include_directories(gige_mel_provider_native PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+  target_link_libraries(gige_mel_provider_native PUBLIC gige_mel_headers
+    PRIVATE gige_mel_selection_builtins Threads::Threads gige_mel_build_options)
+  target_link_options(gige_mel_provider_native PRIVATE
+    "LINKER:--exclude-libs,libgige_mel_selection_builtins.a:libgige_mel_aravis.a:libgige_mel_pleora.a:libgige_mel_backend.a")
   target_compile_definitions(gige_mel_provider_native PRIVATE GIGE_MEL_NATIVE_FACTORY
     GIGE_MEL_VERSION_MAJOR=${PROJECT_VERSION_MAJOR} GIGE_MEL_VERSION_MINOR=${PROJECT_VERSION_MINOR}
     GIGE_MEL_VERSION_PATCH=${PROJECT_VERSION_PATCH})
   add_dependencies(gige_mel_provider_native verify_upstream)
+endif()
+if(BUILD_TESTING OR GIGE_MEL_INSTALL_COGNEX_PROFILE)
+  # Use the independent authoring build in production as well as in tests.
+  # Compute the identity independently from the actual compiler, flags and
+  # interface headers. Never pass a host-generated identity to the child.
+  include(ExternalProject)
+  ExternalProject_Add(gige_mel_cognex_profile
+    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/camera_profiles/cognex_cic_5000r
+    BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/cognex-profile
+    CMAKE_ARGS -DGIGE_MEL_SOURCE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}
+      -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER} -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
+      -DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS}
+      -DCMAKE_CXX_FLAGS_DEBUG=${CMAKE_CXX_FLAGS_DEBUG}
+      -DCMAKE_CXX_FLAGS_RELEASE=${CMAKE_CXX_FLAGS_RELEASE}
+      -DCMAKE_CXX_FLAGS_RELWITHDEBINFO=${CMAKE_CXX_FLAGS_RELWITHDEBINFO}
+      -DCMAKE_CXX_FLAGS_MINSIZEREL=${CMAKE_CXX_FLAGS_MINSIZEREL}
+      -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}
+      -DCMAKE_CXX_COMPILER_TARGET=${CMAKE_CXX_COMPILER_TARGET}
+      -DCMAKE_CXX_COMPILER_EXTERNAL_TOOLCHAIN=${CMAKE_CXX_COMPILER_EXTERNAL_TOOLCHAIN}
+      -DCMAKE_SYSROOT=${CMAKE_SYSROOT}
+      -DGIGE_MEL_SANITIZERS=${GIGE_MEL_SANITIZERS}
+    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --parallel 2
+    BUILD_ALWAYS TRUE INSTALL_COMMAND "")
+  set(cognex_module "${CMAKE_CURRENT_BINARY_DIR}/cognex-profile/libcognex_cic_5000r.so")
 endif()
 if(GIGE_MEL_BUILD_EXAMPLES)
   add_executable(gige_mel_select examples/select_session.cpp)
@@ -477,6 +545,25 @@ if(BUILD_TESTING)
     BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --parallel 2
     BUILD_ALWAYS TRUE INSTALL_COMMAND "")
   set(profile_test_module "${CMAKE_CURRENT_BINARY_DIR}/external-profile/librate_limited_profile.so")
+  add_dependencies(loader_tests gige_mel_external_test_profile)
+  add_test(NAME deployment_modules_common COMMAND loader_tests $<TARGET_FILE:gige_mel_provider>
+    --deployment-modules "${CMAKE_CURRENT_BINARY_DIR}/external-profile" common)
+  set_tests_properties(deployment_modules_common PROPERTIES TIMEOUT 30)
+  if(GIGE_MEL_BUILD_NATIVE_FACTORY)
+    foreach(adapter aravis pleora)
+      string(TOUPPER "${adapter}" adapter_upper)
+      if(GIGE_MEL_BUILD_${adapter_upper})
+        add_test(NAME deployment_modules_${adapter} COMMAND loader_tests $<TARGET_FILE:gige_mel_provider_native>
+          --deployment-modules "${CMAKE_CURRENT_BINARY_DIR}/external-profile" ${adapter})
+        set_tests_properties(deployment_modules_${adapter} PROPERTIES TIMEOUT 30
+          FAIL_REGULAR_EXPRESSION "gige-mel getAPI_Manager:[^\n]*(missing\\.so|invalid_profile|expected factory error|OFFLINE_ONLY|different_profile)")
+        if(GIGE_MEL_BUILD_PLEORA)
+          set_tests_properties(deployment_modules_${adapter} PROPERTIES ENVIRONMENT
+            "LD_LIBRARY_PATH=${pleora_runtime};GENICAM_ROOT_V3_4=${pleora_root}/lib/genicam;GENICAM_CACHE_V3_4=${CMAKE_CURRENT_BINARY_DIR}/genicam-cache")
+        endif()
+      endif()
+    endforeach()
+  endif()
   target_link_libraries(provider_multistream_tests PRIVATE gige_mel_selection)
   target_compile_definitions(provider_multistream_tests PRIVATE
     GIGE_MEL_TEST_PRODUCT_OPTICS_MODULE="${CMAKE_CURRENT_BINARY_DIR}/external-profile/libvirtual_product_optics_profile.so")
@@ -484,20 +571,6 @@ if(BUILD_TESTING)
   add_test(NAME provider_product_image_fov COMMAND provider_multistream_tests optics)
   add_test(NAME provider_product_image_fov_geometry_negative COMMAND provider_multistream_tests optics-geometry-only)
   set_tests_properties(provider_product_image_fov provider_product_image_fov_geometry_negative PROPERTIES TIMEOUT 30)
-  ExternalProject_Add(gige_mel_cognex_profile
-    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/camera_profiles/cognex_cic_5000r
-    BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/cognex-profile
-    CMAKE_ARGS -DGIGE_MEL_SOURCE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}
-      -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER} -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
-      -DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS}
-      -DCMAKE_CXX_FLAGS_DEBUG=${CMAKE_CXX_FLAGS_DEBUG}
-      -DCMAKE_CXX_FLAGS_RELEASE=${CMAKE_CXX_FLAGS_RELEASE}
-      -DCMAKE_CXX_FLAGS_RELWITHDEBINFO=${CMAKE_CXX_FLAGS_RELWITHDEBINFO}
-      -DCMAKE_CXX_FLAGS_MINSIZEREL=${CMAKE_CXX_FLAGS_MINSIZEREL}
-      -DGIGE_MEL_SANITIZERS=${GIGE_MEL_SANITIZERS}
-    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --parallel 2
-    BUILD_ALWAYS TRUE INSTALL_COMMAND "")
-  set(cognex_module "${CMAKE_CURRENT_BINARY_DIR}/cognex-profile/libcognex_cic_5000r.so")
   add_executable(profile_policy_mel_tests tests/profile_policy_mel_tests.cpp)
   target_link_libraries(profile_policy_mel_tests PRIVATE gige_mel_selection gige_mel_provider gige_mel_build_options)
   add_test(NAME profile_policy_mel_contract COMMAND profile_policy_mel_tests)
@@ -626,6 +699,24 @@ install(EXPORT GigeMelProviderTargets NAMESPACE gige_mel:: DESTINATION ${CMAKE_I
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/GigeMelProviderConfig.cmake
   ${CMAKE_CURRENT_BINARY_DIR}/GigeMelProviderConfigVersion.cmake
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/GigeMelProvider)
+if(GIGE_MEL_INSTALL_NATIVE_FACTORY)
+  set(native_package_dir ${CMAKE_INSTALL_LIBDIR}/cmake/GigeMelProviderNative)
+  configure_package_config_file(cmake/GigeMelProviderNativeConfig.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/GigeMelProviderNativeConfig.cmake INSTALL_DESTINATION ${native_package_dir})
+  write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/GigeMelProviderNativeConfigVersion.cmake
+    VERSION ${PROJECT_VERSION} COMPATIBILITY SameMinorVersion)
+  install(TARGETS gige_mel_provider_native EXPORT GigeMelProviderNativeTargets
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT NativeFactory EXCLUDE_FROM_ALL)
+  install(EXPORT GigeMelProviderNativeTargets NAMESPACE gige_mel:: DESTINATION ${native_package_dir}
+    COMPONENT NativeFactory EXCLUDE_FROM_ALL)
+  install(FILES ${CMAKE_CURRENT_BINARY_DIR}/GigeMelProviderNativeConfig.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/GigeMelProviderNativeConfigVersion.cmake
+    DESTINATION ${native_package_dir} COMPONENT NativeFactory EXCLUDE_FROM_ALL)
+endif()
+if(GIGE_MEL_INSTALL_COGNEX_PROFILE)
+  install(FILES "${cognex_module}" DESTINATION ${CMAKE_INSTALL_LIBDIR}/gige-mel/profiles
+    COMPONENT CognexProfile EXCLUDE_FROM_ALL)
+endif()
 foreach(component ir-mel common-mel ams-math)
   install(FILES third_party/${component}/LICENSE third_party/${component}/INTENT.md
     DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/ams-gra-gige-mel-provider/third_party/${component})
