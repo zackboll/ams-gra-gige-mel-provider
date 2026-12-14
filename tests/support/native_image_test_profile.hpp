@@ -125,4 +125,10 @@ inline p::NativeImagePlan auxiliary_plan(bool join = true) {
         {1, {1}, {{{{200}, {1}, b::float32, primary, {}, {}}}}, 156}}, true, join, true};
 }
 
+inline p::NativeImagePlan stopped_only_auxiliary_plan() {
+    auto plan = auxiliary_plan(false);
+    plan.select_while_acquiring = plan.retire_while_acquiring = false;
+    return plan;
+}
+
 } // namespace native_image_test_profile

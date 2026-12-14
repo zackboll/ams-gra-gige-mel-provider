@@ -33,7 +33,10 @@ publication, sequential logical enables do not join natively, and final
 logical disable retires the batch. See [loopback and regression evidence](tasks/GIGE-MEL-MSTREAM-005-validation.md).
 Independent native retirement and live selection remain required; the scope
 does not extend to physical cameras, whole-group native retirement or production
-Pleora fixed plans.
+Pleora fixed plans. [Explicit whole-group retirement](tasks/GIGE-MEL-MSTREAM-006-design.md)
+is exercised separately by the SDK-free provider fixture. Aravis 0.8.36 refuses
+the stopped-only plan: its native finalizer attempts a destination-port write
+even when Stop is unconfirmed. See [controlled negative evidence](tasks/GIGE-MEL-MSTREAM-006-validation.md).
 
 The intended dual-spectrum detector is **not supported**. Its
 [profile evidence audit](tasks/GIGE-MEL-PROFILE-001-design.md) is

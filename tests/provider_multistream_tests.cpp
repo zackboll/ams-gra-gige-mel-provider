@@ -617,15 +617,16 @@ void detach_before_admission() {
     CHECK(a->at(0).header.getFrameID() == 2 && ownership(s, 0).starts == 1);
 }
 
-std::shared_ptr<rm::Recording> prepared_recording() {
+std::shared_ptr<rm::Recording> prepared_recording(bool whole_group = false) {
     auto r = std::make_shared<rm::Recording>();
     r->batch = std::make_shared<rm::Batch>();
+    if (whole_group) r->batch->policy = b::ImageReceiverCoordination::PreparedWholeGroup;
     return r;
 }
 
-void callback_fault_and_final_owner_cases(bool prepared) {
+void callback_fault_and_final_owner_cases(bool prepared, bool whole_group = false) {
     {
-        Session s(prepared ? prepared_recording() : std::make_shared<rm::Recording>());
+        Session s(prepared ? prepared_recording(whole_group) : std::make_shared<rm::Recording>());
         CHECK(s.control->init("") == ir::Return::Success);
         auto a = std::make_shared<Listener>(), b = std::make_shared<Listener>();
         a->retain = true;
@@ -642,7 +643,7 @@ void callback_fault_and_final_owner_cases(bool prepared) {
         CHECK(ca->enable() == ir::Return::Success && ownership(s, 0).starts == 1);
     }
     for (unsigned i = 0; i != 12; ++i) {
-        Session s(prepared ? prepared_recording() : std::make_shared<rm::Recording>());
+        Session s(prepared ? prepared_recording(whole_group) : std::make_shared<rm::Recording>());
         CHECK(s.control->init("") == ir::Return::Success);
         auto a = std::make_shared<Listener>(), b = std::make_shared<Listener>();
         auto ca = s.image(100, a), cb = s.image(200, b);
@@ -673,8 +674,8 @@ void wait_receives(rm::Source& source, unsigned count) {
     CHECK(source.changed.wait_for(lock, 3s, [&] { return source.receives >= count; }));
 }
 
-void prepared_lifecycle() {
-    auto r = prepared_recording();
+void prepared_lifecycle(bool whole_group) {
+    auto r = prepared_recording(whole_group);
     // Reverse discovery order, and enable the transport that will be returned
     // second. Neither numeric order nor the initiating product controls setup.
     std::ranges::reverse(r->declaration.streams);
@@ -722,9 +723,18 @@ void prepared_lifecycle() {
     CHECK(s.control->detachChannel(cc) == ir::Return::Success); // remaining subscription
     for (auto& source : r->sources) {
         std::lock_guard lock(source.mutex);
-        CHECK(!source.live && source.stop_calls == 1 && source.cancellations == 1 && source.retirements == 1);
+        CHECK(!source.live && source.stop_calls == (whole_group ? 0u : 1u) && source.cancellations == 1 && source.retirements == 1);
     }
     CHECK(r->batch->stops == 1 && r->batch->receivers == 0);
+    if (whole_group) {
+        using enum rm::Batch::Operation;
+        const auto& h = r->batch->history;
+        CHECK(r->batch->group_calls == 1);
+        CHECK(std::ranges::equal(h, std::array{prepare, prepare, start, group_retire, stop_attempt,
+                                             stop_confirmed, finalize, finalize, restore, restore}, {}, &rm::Batch::Event::operation));
+        CHECK(h.front().source == 1 && h[1].source == 0);
+        CHECK(std::ranges::all_of(h, [&](const auto& e) { return e.token == r->batch->tokens.front(); }));
+    }
     CHECK(std::ranges::equal(retained.bytes, std::span(static_cast<const std::byte*>(retained.held->getImageAddress()), retained.bytes.size())));
     CHECK(retained.held->release() == ir::Return::Success);
     CHECK(ca->enable() == ir::Return::Success && r->batch->tokens[1] > r->batch->tokens[0]);
@@ -739,7 +749,7 @@ void prepared_lifecycle() {
     CHECK(s.control && s.control->init("") == ir::Return::Success && r->opens == 1 && r->batch->stops == 2);
 }
 
-void prepared_rollback() {
+void prepared_rollback(bool whole_group) {
     using Policy = b::ImageReceiverCoordination;
     for (const auto policy : {Policy::PreparedAllReceivers, static_cast<Policy>(99)}) {
         auto r = prepared_recording();
@@ -749,7 +759,7 @@ void prepared_rollback() {
         CHECK(s.control->init("") == ir::Return::Fail && s.control->getCapabilities().empty());
         CHECK(r->batch->attempts == 0 && r->closes == 1);
     }
-    auto r = prepared_recording();
+    auto r = prepared_recording(whole_group);
     Session s(r);
     CHECK(s.control->init("") == ir::Return::Success);
     auto listener = std::make_shared<Listener>();
@@ -813,10 +823,16 @@ void prepared_rollback() {
     CHECK(channel->disable() == ir::Return::Success && r->batch->starts == 7 && r->batch->stops == 7);
     CHECK(std::ranges::is_sorted(r->batch->tokens) &&
           std::adjacent_find(r->batch->tokens.begin(), r->batch->tokens.end()) == r->batch->tokens.end());
+    if (whole_group) {
+        CHECK(r->batch->group_calls == 7);
+        CHECK(std::ranges::count(r->batch->history, rm::Batch::Operation::group_retire, &rm::Batch::Event::operation) == 7);
+        CHECK(ownership(s, 0).retirements == 7 && ownership(s, 1).retirements == 7);
+        for (auto& source : r->sources) { std::lock_guard lock(source.mutex); CHECK(source.stop_calls == 0); }
+    }
 }
 
-void prepared_faults() {
-    auto r = prepared_recording();
+void prepared_faults(bool whole_group) {
+    auto r = prepared_recording(whole_group);
     r->product_optics = [](auto id, const auto&) -> b::Result<std::optional<b::ImageFieldOfView>> {
         if (id.value == 300) return b::Error{b::ErrorCode::invalid_argument, "fixture refuses product FOV"};
         return std::optional{b::ImageFieldOfView{0.125, 0.25}};
@@ -876,18 +892,37 @@ void prepared_faults() {
     error(c2->send(mode(true)), mel::ErrorCode::InvalidState);
     CHECK(c2->send(mode(false)).get() && r->batch->stops == 1);
     wait_health("idle", "0", "0", "0", "0");
+    if (whole_group) {
+        std::lock_guard lock(health_mutex);
+        CHECK(observed["gige_mel.prepared_retirement_outcome"] == "retired");
+    }
     CHECK(peer->enable() == ir::Return::Success); // Fresh clock history.
     r->batch->unresolved = true;
+    r->batch->next_outcome = b::PreparedRetirementState::acquisition_unresolved;
     CHECK(peer->disable() == ir::Return::Success && r->batch->stops == 2);
     wait_health("retirement_unresolved", "0", "0", "0", "0");
     CHECK(s.stats().last_error.find("fixture transport failure") != std::string::npos &&
           s.stats().last_error.find("fixture native outcome unresolved") != std::string::npos);
     CHECK(primary->enable() == ir::Return::Fail && r->batch->starts == 2);
     error(c2->send(mode(false)), mel::ErrorCode::InvalidState);
+    if (whole_group) {
+        {
+            std::lock_guard lock(health_mutex);
+            CHECK(observed["gige_mel.prepared_retirement_outcome"] == "acquisition_unresolved");
+        }
+        CHECK(peer->disable() == ir::Return::Success && r->batch->stops == 2);
+        CHECK(stack->enable() == ir::Return::Fail && r->stack_opens == 0);
+        error(c2->send(mode(true)), mel::ErrorCode::InvalidState);
+        s.control.reset();
+        s.control = ir::getControl("routing", s.manager);
+        CHECK(s.control && s.control->init("") == ir::Return::Success && r->opens == 1);
+        CHECK(s.image(100, std::make_shared<Listener>())->enable() == ir::Return::Fail);
+        CHECK(r->batch->stops == 2 && s.stats().last_error.find("remote cleanup skipped") != std::string::npos);
+    }
 }
 
-void prepared_callback_drain() {
-    auto r = prepared_recording();
+void prepared_callback_drain(bool whole_group) {
+    auto r = prepared_recording(whole_group);
     Session s(r);
     CHECK(s.control->init("") == ir::Return::Success);
     auto a = std::make_shared<Listener>(), b = std::make_shared<Listener>();
@@ -911,7 +946,84 @@ void prepared_callback_drain() {
     CHECK(r->batch->starts == 2 && r->batch->stops == 1 && r->batch->tokens[0] != r->batch->tokens[1]);
     rm::deliver(r, {200}, 1); b->wait(1);
     CHECK(cb->disable() == ir::Return::Success && r->batch->stops == 2);
-    callback_fault_and_final_owner_cases(true);
+    callback_fault_and_final_owner_cases(true, whole_group);
+}
+
+void whole_group_backend() {
+    using enum rm::Batch::Operation;
+    using State = b::PreparedRetirementState;
+    using Code = b::ErrorCode;
+    constexpr std::array both{b::StreamId{0}, b::StreamId{1}};
+    {
+        auto r = prepared_recording(true);
+        r->batch->group_companion = false;
+        Session s(r);
+        CHECK(s.control->init("") == ir::Return::Fail && s.control->getCapabilities().empty());
+        CHECK(r->closes == 1 && r->batch->attempts == 0);
+        CHECK(s.stats().last_error.find("retirement companion") != std::string::npos);
+    }
+    auto r = prepared_recording(true);
+    auto device = rm::Backend(r).open("fixture").value();
+    auto& retirement = dynamic_cast<b::IPreparedAcquisitionRetirement&>(*device);
+    CHECK(!device->start_acquisition(std::span{both}.first(1), 1));
+    r->batch->reply = rm::Batch::Reply::partial_setup;
+    CHECK(!device->start_acquisition(both, 2));
+    CHECK(std::ranges::equal(r->batch->history, std::array{prepare, finalize, restore}, {}, &rm::Batch::Event::operation));
+    CHECK(!retirement.retire_prepared_acquisition(2) && r->batch->stops == 0);
+    r->batch->reply = rm::Batch::Reply::complete;
+    auto receivers = std::move(device->start_acquisition(both, 3)).value();
+    rm::deliver(r, {200}, 1);
+    auto lease = std::move(receivers[1]->receive(1s)).value();
+    const std::vector bytes(lease.bytes().begin(), lease.bytes().end());
+    receivers[0]->request_stop(); receivers[0]->stop(); receivers[0].reset();
+    CHECK(r->batch->receivers == 2 && r->batch->stops == 0);
+    rm::deliver(r, {200}, 2);
+    CHECK(receivers[1]->receive(1s));
+    CHECK(!device->start_acquisition(both, 4));
+    CHECK(retirement.retire_prepared_acquisition(3).value().state == State::retired);
+    const auto count = r->batch->history.size();
+    CHECK(retirement.retire_prepared_acquisition(3).value().state == State::retired);
+    CHECK(r->batch->history.size() == count && r->batch->stops == 1);
+    auto next = std::move(device->start_acquisition(both, 5)).value();
+    CHECK(!retirement.retire_prepared_acquisition(3) && r->batch->stops == 1);
+    CHECK(receivers[1]->receive(0ms).error().code == Code::stopped);
+    receivers.clear();
+    rm::deliver(r, {200}, 3);
+    CHECK(next[1]->receive(1s));
+    next.clear(); // device still owns even when every wrapper is gone
+    CHECK(r->batch->receivers == 2 && device->close() && r->batch->stops == 2);
+    CHECK(device->close() && r->closes == 1 && !retirement.retire_prepared_acquisition(5));
+    device.reset();
+    CHECK(std::ranges::equal(lease.bytes(), bytes));
+
+    {
+        auto pending = prepared_recording(true);
+        auto dev = rm::Backend(pending).open("fixture").value();
+        auto& retire = dynamic_cast<b::IPreparedAcquisitionRetirement&>(*dev);
+        auto group = std::move(dev->start_acquisition(both, 1)).value();
+        auto waiting = std::async(std::launch::async, [&] { return group[0]->receive(3s); });
+        wait_receives(pending->sources[0], 1);
+        CHECK(retire.retire_prepared_acquisition(1).value().state == State::retired);
+        const auto received = waiting.get();
+        CHECK(!received && received.error().code == Code::stopped);
+        CHECK(pending->sources[0].waiting == 0);
+    }
+
+    for (auto state : {State::acquisition_unresolved, State::cleanup_unresolved, State::control_lost}) {
+        auto failure = prepared_recording(true);
+        auto dev = rm::Backend(failure).open("fixture").value();
+        auto& retire = dynamic_cast<b::IPreparedAcquisitionRetirement&>(*dev);
+        auto group = std::move(dev->start_acquisition(both, 1)).value();
+        failure->batch->next_outcome = state;
+        CHECK(retire.retire_prepared_acquisition(1).value().state == state);
+        const auto& h = failure->batch->history;
+        const auto n = h.size();
+        CHECK(std::ranges::count(h, stop_attempt, &rm::Batch::Event::operation) == (state != State::control_lost));
+        CHECK(std::ranges::count(h, restore, &rm::Batch::Event::operation) == (state == State::cleanup_unresolved ? 2 : 0));
+        CHECK(retire.retire_prepared_acquisition(1).value().state == state && !dev->start_acquisition(both, 2));
+        group.clear();
+        CHECK(!dev->close() && h.size() == n);
+    }
 }
 
 struct CallbackFovMismatch : std::runtime_error { using std::runtime_error::runtime_error; };
@@ -1047,10 +1159,13 @@ void product_optics(bool geometry_only = false) {
 int main(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "prepared") {
         try {
-            prepared_lifecycle(); std::cout << "PASS prepared batch, dormancy, independent subscriptions and final retirement\n";
-            prepared_rollback(); std::cout << "PASS prepared declaration, malformed returns and staged worker rollback\n";
-            prepared_faults(); std::cout << "PASS prepared dormant clock/transport faults, Health and uncertainty fence\n";
-            prepared_callback_drain(); std::cout << "PASS prepared callback drain, concurrent enable and final Control release\n";
+            for (bool whole_group : {false, true}) {
+                prepared_lifecycle(whole_group); std::cout << "PASS prepared batch, dormancy, independent subscriptions and final retirement\n";
+                prepared_rollback(whole_group); std::cout << "PASS prepared declaration, malformed returns and staged worker rollback\n";
+                prepared_faults(whole_group); std::cout << "PASS prepared dormant clock/transport faults, Health and uncertainty fence\n";
+                prepared_callback_drain(whole_group); std::cout << "PASS prepared callback drain, concurrent enable and final Control release\n";
+            }
+            whole_group_backend(); std::cout << "PASS explicit whole-group token ownership, ordering, leases and failure outcomes\n";
             return 0;
         } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
     }

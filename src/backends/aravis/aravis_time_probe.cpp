@@ -691,6 +691,9 @@ SelectedTimeProbeOutcome selected_probe(ICameraBackend& backend, const SelectedT
                 session.device = std::move(opened).value();
                 if (!session.device) return fail(ErrorCode::io_error, "Aravis returned no open device");
                 checkpoint("opened");
+                if (const auto* coordination = dynamic_cast<const IImageReceiverCoordination*>(session.device.get());
+                    coordination && coordination->image_receiver_coordination() == ImageReceiverCoordination::PreparedWholeGroup)
+                    return fail(ErrorCode::unsupported, "Selected timing does not support whole-group retirement");
                 auto topology = session.device->stream_topology();
                 if (!topology) return topology.error();
                 const auto& t = topology.value();

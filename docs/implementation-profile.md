@@ -1,5 +1,15 @@
 # Experimental image-stream profile, version 0.1
 
+## Explicit whole-group retirement (GIGE-MEL-MSTREAM-006)
+
+The same standard Image subscriptions support an explicitly declared complete
+batch whose native retirement belongs to the opened device. The provider
+retires the exact start token, once, after draining publication and workers.
+This is SDK-free recording-fixture evidence only: pinned Aravis rejects strict
+stopped-only profiles because stream finalization writes a destination port
+even on Stop uncertainty. Existing Image layouts, clock and camera policies
+are unchanged. See the [design](tasks/GIGE-MEL-MSTREAM-006-design.md).
+
 ## Prepared Image receiver groups (GIGE-MEL-MSTREAM-005)
 
 An explicitly admitted batch-only backend can expose the same standard Image

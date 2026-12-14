@@ -250,7 +250,7 @@ ir::Return ChannelCore::start_image_locked() {
     const auto source = std::find_if(sources.begin(), sources.end(), [&](const auto& s) { return s.id == product.source; });
     if (source == sources.end()) return ir::Return::Fail;
     const auto index = static_cast<std::size_t>(source - sources.begin());
-    if (runtime_->image_coordination == backend::ImageReceiverCoordination::PreparedAllReceivers)
+    if (runtime_->image_coordination != backend::ImageReceiverCoordination::IndependentReceivers)
         return start_prepared_image_locked(index, product, sub);
     auto& slot = runtime_->image_receivers[index];
     if (slot) {
@@ -349,6 +349,7 @@ ir::Return ChannelCore::start_prepared_image_locked(std::size_t index, const bac
     if (runtime_->image_run_token == std::numeric_limits<std::uint64_t>::max()) return ir::Return::Fail;
     const auto group = std::make_shared<PreparedImageGroup>();
     group->generation = ++runtime_->image_run_token;
+    group->retirement = runtime_->prepared_retirement;
     std::vector<backend::StreamId> selected;
     for (const auto& source : runtime_->topology.streams) {
         selected.push_back(source.id);
@@ -362,17 +363,19 @@ ir::Return ChannelCore::start_prepared_image_locked(std::size_t index, const bac
     {
         std::lock_guard state(runtime_->state_mutex);
         runtime_->prepared_starting = true;
+        runtime_->prepared_retirement_state.reset();
     }
     bool auxiliary_attempted = false;
+    bool admitted = false;
+    std::vector<std::unique_ptr<backend::IFrameStream>> streams;
     try {
         auto started = runtime_->device->start_acquisition(selected, group->generation);
         if (!started) report_startup(started.error().message.c_str());
         else {
-            auto streams = std::move(started).value();
+            admitted = true;
+            streams = std::move(started).value();
             if (streams.size() != selected.size() || std::ranges::any_of(streams, [](const auto& s) { return !s; })) {
                 report_startup("backend returned an invalid prepared receiver set");
-                for (const auto& stream : streams) if (stream) stream->request_stop();
-                for (const auto& stream : streams) if (stream) stream->stop();
             } else {
                 for (std::size_t i = 0; i < streams.size(); ++i) group->receivers[i]->stream = std::move(streams[i]);
                 auxiliary_attempted = true;
@@ -404,9 +407,14 @@ ir::Return ChannelCore::start_prepared_image_locked(std::size_t index, const bac
 
     group->phase = Phase::retiring;
     group->cancel();
+    for (const auto& stream : streams) if (stream) stream->request_stop();
     group->ready.count_down();
     if (auxiliary_attempted) stop_auxiliary_locked();
-    group->join_and_stop();
+    // A malformed success still owns the exact native token. Its unadmitted
+    // wrappers stay alive until explicit group retirement has returned.
+    if (!group->retirement) for (const auto& stream : streams) if (stream) stream->stop();
+    runtime_->retire_prepared_locked(*group, admitted);
+    streams.clear();
     runtime_->observe_prepared_cleanup_locked();
     {
         std::lock_guard state(runtime_->state_mutex);

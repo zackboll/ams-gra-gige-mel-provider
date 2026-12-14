@@ -316,6 +316,13 @@ first enable commits one complete receiver batch and one worker per transport;
 later enables only join a product route. The last logical subscription retires
 the batch, including dormant receivers. See the [group state machine and lock
 order](tasks/GIGE-MEL-MSTREAM-005-design.md).
+For the separately admitted whole-group policy, the same provider group calls
+the device's typed retirement companion once after cancelling and joining all
+workers. It transfers the exact start token and never substitutes individual
+native stops. Local rollback and callback-thread teardown use the same path.
+A native uncertainty fence survives local release and Control replacement.
+The [whole-group contract](tasks/GIGE-MEL-MSTREAM-006-design.md) is qualified by
+an SDK-free fixture; pinned Aravis cannot safely admit a stopped-only plan.
 Routing checks both IDs, the frozen product descriptor and the receiver generation;
 callback admission is per attachment/enable. A transport worker calls listeners
 synchronously, so a slow listener delays siblings on that transport but not on

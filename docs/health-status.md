@@ -167,12 +167,22 @@ Prepared coordination also uses `preparing`, `retiring` and
 `retirement_unresolved` for `acquisition_state`. The last value means no
 further enable is allowed on this session, even after local receiver
 retirement. It reports Degraded, not proof of a hardware stop. Appended fields
-are `gige_mel.image_coordination` (`prepared_all_receivers`),
+are `gige_mel.image_coordination` (`prepared_all_receivers` or `prepared_whole_group`),
 `gige_mel.prepared_receivers_owned`, `gige_mel.image_subscriptions_owned`,
 `gige_mel.image_subscriptions_faulted` and `gige_mel.image_route_clock_faults`.
 Counts describe published local ownership and observations, not camera
 telemetry. A terminal transport fault fences every owned subscription; a
 dormant route clock fault can be observable with no faulted subscription.
+
+In `prepared_whole_group` mode, `gige_mel.prepared_retirement_outcome` is
+`none` until a retirement outcome is available, then `retired`,
+`acquisition_unresolved`, `cleanup_unresolved`, `control_lost`, or `unresolved`
+if no typed result could be established. `retired` requires successful native
+retirement under the admitted contract, the adapter diagnostic check and local
+unpublication, not merely worker join. A new start resets the last successful
+outcome. Cleanup failure diagnostics remain appended to `last_error_history`
+even if another diagnostic is reported. Repeated disable and Control replacement
+do not clear the fence; retire the manager to close the open device.
 
 Core configuration/ownership facts and diagnostic text are captured under the
 runtime state mutex. The current acquisition's failure flag is sampled atomically

@@ -69,11 +69,14 @@ struct Runtime {
     bool legacy_image{false}; // one transport/product, both compatibility IDs
     // Admitted once, before discovery, fixed for this initialized manager.
     backend::ImageReceiverCoordination image_coordination{backend::ImageReceiverCoordination::IndependentReceivers};
+    backend::IPreparedAcquisitionRetirement* prepared_retirement{}; // borrowed from immutable device
     // Published together under operations and state_mutex; null means no group
     // owns receivers. A cleanup fence is separate from local receiver ownership.
     std::shared_ptr<PreparedImageGroup> prepared_images;
     bool prepared_starting{false}; // Health sees the transition, never staged ownership
     bool prepared_cleanup_fault{false};
+    std::optional<backend::PreparedRetirementState> prepared_retirement_state; // state_mutex; last explicit outcome
+    std::string prepared_cleanup_diagnostic; // state_mutex; sticky independently of last_error
     // Indexed by admitted transport, not by the numeric StreamId. Mutations
     // hold operations AND state_mutex; Health only takes state_mutex.
     std::vector<std::shared_ptr<ImageTransport>> image_receivers;
@@ -87,6 +90,9 @@ struct Runtime {
     void begin_prepared_retirement_locked(); // operations, cancels every receiver
     void finish_prepared_retirement_locked(); // operations, after subscription drains
     void observe_prepared_cleanup_locked(); // operations, no state/routing lock on adapter entry
+    void retire_prepared_locked(PreparedImageGroup& group, bool admitted); // operations, workers already cancelled
+    void record_prepared_cleanup_fault(const char* message);
+    std::string diagnostic_locked() const; // state_mutex
     std::atomic<std::uint64_t> delivered{0}, dropped{0}, rejected{0}, callback_failures{0}, stream_failures{0};
     std::string last_error;
     // Manager lifetime; bounded latest completion and two category observations.

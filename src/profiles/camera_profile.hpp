@@ -27,6 +27,9 @@ struct NativeImagePlan {
     std::vector<NativeImageTransport> transports;
     // A declaration authorizes checked selection at rest. During acquisition,
     // opt in separately to selection, joining and retiring a native receiver.
+    // A multi-transport plan with no independent retirement requires an
+    // adapter-qualified whole-group transaction, including uncertainty paths.
+    // Live join is inconsistent when it requires a prohibited operation.
     bool select_while_acquiring{false};
     bool join_while_acquiring{false};
     bool retire_while_acquiring{false};

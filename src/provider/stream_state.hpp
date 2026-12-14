@@ -70,11 +70,12 @@ struct PreparedImageGroup {
     std::latch ready{1};
     std::vector<std::shared_ptr<ImageTransport>> receivers;
     std::uint64_t generation{};
+    backend::IPreparedAcquisitionRetirement* retirement{}; // borrowed from Runtime's device
     std::size_t subscriptions{}; // state_mutex and operations for writers
     bool terminal_fault{false}; // state_mutex, remains visible during retirement
 
     void cancel() noexcept;
-    void join_and_stop() noexcept;
+    void join() noexcept;
 };
 
 } // namespace provider_detail

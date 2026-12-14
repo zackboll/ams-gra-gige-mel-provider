@@ -116,12 +116,13 @@ HealthSnapshot health_snapshot(Runtime& r, bool execute, bool prepare_bit,
     HealthSnapshot s{r.initialized, r.configuration_valid, r.acquisition_active_locked(),
         failed, r.configuration_generation,
         {r.delivered.load(), r.dropped.load(), r.rejected.load(),
-         r.callback_failures.load(), r.stream_failures.load(), r.last_error}, {}, {},
+         r.callback_failures.load(), r.stream_failures.load(), r.diagnostic_locked()}, {}, {},
         r.bit_revision, {}, {}, r.tasking_active,
-        r.image_coordination == backend::ImageReceiverCoordination::PreparedAllReceivers,
+        r.image_coordination != backend::ImageReceiverCoordination::IndependentReceivers,
         r.prepared_starting, group && group->phase == PreparedImageGroup::Phase::retiring, r.prepared_cleanup_fault,
         group ? group->receivers.size() : 0, group ? group->subscriptions : 0,
-        group && group->terminal_fault ? group->subscriptions : faulted_subscriptions, clock_faults};
+        group && group->terminal_fault ? group->subscriptions : faulted_subscriptions, clock_faults,
+        r.prepared_retirement != nullptr, r.prepared_retirement_state};
     if (!prepare_bit) return s;
     try {
         auto observations = r.fault_observations;

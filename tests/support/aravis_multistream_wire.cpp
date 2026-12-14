@@ -96,8 +96,8 @@ void Camera::Socket::bind(std::uint32_t ip, std::uint16_t port) {
 
 Camera::Camera(std::array<Image, 2> images, bool multipart) : Camera(images, multipart, Timing{}) {}
 
-Camera::Camera(std::array<Image, 2> images, bool multipart, Timing timing)
-    : images_(images), multipart_(multipart), timing_(timing), memory_(32768) {
+Camera::Camera(std::array<Image, 2> images, bool multipart, Timing timing, Sequencing sequencing)
+    : images_(images), multipart_(multipart), timing_(timing), sequencing_(sequencing), memory_(32768) {
     const auto text = [&](std::size_t address, std::string_view value) {
         std::transform(value.begin(), value.end(), memory_.begin() + static_cast<std::ptrdiff_t>(address),
                        [](char c) { return static_cast<std::byte>(c); });
@@ -150,18 +150,24 @@ std::uint32_t Camera::reg(std::uint32_t address) const {
     std::lock_guard lock(mutex_);
     return get<std::uint32_t>(memory_, address);
 }
-bool Camera::write(std::uint32_t address, std::uint32_t value) {
+Camera::Ack Camera::write(std::uint32_t address, std::uint32_t value) {
     std::lock_guard lock(mutex_);
-    if (address > xml_address - 4) return false;
+    if (address > xml_address - 4) return Ack::rejected;
     const auto f = fault_.load();
+    const bool acquiring = get<std::uint32_t>(memory_, acquisition) != 0;
+    const bool stop = address == acquisition && value == 0;
+    const bool channel_change = address == selector || address == port(0) || address == port(1) ||
+        address == destination(0) || address == destination(1);
     const bool ignore = (f == Fault::ignore_select_one && address == selector && value == 1) ||
         (f == Fault::ignore_restore_zero && address == selector && value == 0) ||
         (f == Fault::ignore_port_one && address == port(1) && value != 0) ||
         (f == Fault::ignore_clear_one && address == port(1) && value == 0);
-    const bool allowed = address == ccp || get<std::uint32_t>(memory_, ccp) != 0;
-    writes_.push_back({address, value, allowed && !ignore});
+    const bool allowed = (address == ccp || get<std::uint32_t>(memory_, ccp) != 0) &&
+        !(sequencing_ == Sequencing::stopped_only && acquiring && channel_change) && !(stop && f == Fault::reject_stop);
+    const bool drop = allowed && stop && f == Fault::drop_stop_ack;
+    writes_.push_back({address, value, allowed && !ignore, acquiring, !drop});
     if (allowed && !ignore) put(std::span(memory_), address, value);
-    return allowed;
+    return drop ? Ack::dropped : allowed ? Ack::accepted : Ack::rejected;
 }
 
 void Camera::handle(int fd) {
@@ -193,7 +199,9 @@ void Camera::handle(int fd) {
         std::copy_n(memory_.begin() + address, count, response.begin() + 12);
     } else if ((type == 0x82 || type == 0x86) && length == 8) {
         bytes = 4;
-        if (!write(address, get<std::uint32_t>(request, 12))) put(std::span(response), 0, std::uint16_t{0x8006});
+        const auto ack = write(address, get<std::uint32_t>(request, 12));
+        if (ack == Ack::dropped) return;
+        if (ack == Ack::rejected) put(std::span(response), 0, std::uint16_t{0x8006});
         put(std::span(response), 8, type == 0x86 ? address : std::uint32_t{1});
     } else return;
     put(std::span(response), 2, static_cast<std::uint16_t>(type + 1));
