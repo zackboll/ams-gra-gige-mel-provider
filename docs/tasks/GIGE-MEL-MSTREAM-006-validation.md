@@ -56,10 +56,22 @@ that a physical camera will reject them.
 
 Executable source: `daeeabbb7ea2f4245b58fbe19ea249454f6f877d`, tree
 `8c7c12c7d9407d7376e7e993048985499047ba2c`. Debian 13 x86-64, Linux 6.12.121,
-GCC 14.2 and Clang 19.1.7. SDK-free Debug passed 74/74. The focused stock
+GCC 14.2 and Clang 19.1.7. The focused stock
 Aravis set passed 4/4 (`aravis_multistream_contract`, `aravis_selected_timing`,
 `aravis_auxiliary_payload`, `aravis_product_image_fov`). The stock SDK is
 Aravis 0.8.36; all physical-camera switches were off.
+
+| Lane | Full CTest result |
+| --- | --- |
+| SDK-free GCC Debug | 74/74 |
+| SDK-free GCC Release | 74/74 |
+| SDK-free Clang Debug | 74/74 |
+| SDK-free GCC ASan/UBSan | 74/74 |
+| SDK-free GCC TSan | 74/74 |
+| Stock Aravis Debug | 87/87 |
+
+No failing full suite was replaced by an isolated rerun. All loopback runs
+were serialized across the suites and the instrumented matrix.
 
 The Release native installation runner passed the relocated external-Aravis
 runtime and common package isolation checks with `BUILD_TESTING=OFF` and the
@@ -69,3 +81,21 @@ between host and modules; the SDK-free module/closure contracts passed. The
 SDK-free Doxygen 1.14.0 target passed after correcting the new evidence-index
 row, with the known GenTL `with_registers` warning. Pinned upstream/JSON,
 proprietary-content, traceability and evidence-index checks passed.
+
+## Unsuppressed Aravis matrix
+
+One complete run with TSan-instrumented GLib 2.84.4 and Aravis 0.8.36, using
+the existing verified GCC 14.2 instrumented prefix. Matrix identity:
+`f5523fb2d4028bb9f99dff17c9a8710530aee4ac`, tree
+`07d0e9c238dd2b4dda80c1f5e837b0c02f18a23c`, clean tracked checkout. This only
+adds documentation to the local executable source above. **13/13 passed,
+zero sanitizer reports**, E3 retained 11/11 native-child and 3/3 Python
+orchestration records, the selected-timing analyzer passed, and process
+cleanup completed. Both the prior prepared MEL and new strict-finalizer path
+markers were required and observed in the auxiliary target. No suppressions
+or CTest registrations were added. The seal verifier confirmed 137 files;
+`MANIFEST.sha256` SHA-256:
+`229514f812096e8eb0b2d482d93f01218a01810088ffafdd0c81836c00ff6bc0`.
+
+Hosted checks and independent review are tracked on the pull request, not
+inferred from these local results.
