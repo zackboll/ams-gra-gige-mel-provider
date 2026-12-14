@@ -1,0 +1,19 @@
+{
+  "schema": "gige-mel.deployment",
+  "version": 2,
+  "instances": [
+    {
+      "instance": "camera-test-a",
+      "backend": "synthetic",
+      "profile": "mono_free_running_v1",
+      "device_id": "synthetic-0"
+    },
+    {
+      "instance": "camera-native-a",
+      "backend": "aravis",
+      "profile": "cognex_cic_5000r_v1",
+      "device_id": "OFFLINE_ONLY",
+      "profile_module": "/opt/gige-mel/lib/gige-mel/profiles/libcognex_cic_5000r.so"
+    }
+  ]
+}

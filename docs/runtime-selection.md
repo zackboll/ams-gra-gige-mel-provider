@@ -3,9 +3,11 @@
 ## Scope and API
 
 [Named deployment instances](deployment-configuration.md) use this same catalog
-and session binding from the standard MEL manager factory. The installed DSO
-uses the SDK-free synthetic catalog; the opt-in build-local native DSO uses the
-compiled builtins. No deployment file can install a module or enable a backend.
+and session binding from the standard MEL manager factory. The common DSO uses
+the SDK-free synthetic catalog; the opt-in [native DSO](native-deployment.md)
+uses the compiled builtins. Version 2 can select an external profile for an
+available native backend. No deployment file installs a module or enables an
+uncompiled backend.
 
 This is build-local C++20 composition, not a new MEL consumer interface, public
 provider ABI or stable cross-toolchain binary plugin contract. The opt-in
@@ -154,6 +156,12 @@ No physical camera tests run
 implicitly; no new SDK/camera combination or production timestamp is qualified.
 
 ## Explicit module loading
+
+The native factory validates one complete [v2 deployment snapshot](deployment-configuration.md#schema-version-2),
+then checks the selected adapter and loads at most its one explicit module.
+It checks the exact canonical profile ID and declared adapter bit before
+composing a local catalog. The common factory never loads modules. No module
+state, catalog or file snapshot becomes global. `Control::init` still owns open.
 
 `selection::load_profile_module(absolute_path)` in `src/selection/profile_loader.*`
 uses dlopen with `RTLD_NOW | RTLD_LOCAL`, dlsym of exactly

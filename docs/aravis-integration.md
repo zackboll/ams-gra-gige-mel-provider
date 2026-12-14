@@ -7,6 +7,12 @@ This guide retains the GIGE-MEL-008 through GIGE-MEL-022 milestone records.
 The optional adapter now acquires native source frames; production timestamps
 remain invalid. Positive MEL delivery in the recorded tests used virtual time.
 
+For the explicit installed native factory, see [native deployment](native-deployment.md).
+It uses the same pinned Aravis 0.8.36 and requires a separately provisioned stock
+runtime. The common package still does not link or discover Aravis. The separate
+relocated-install qualification performs no native initialization; the fixed
+instrumented Aravis TSan matrix continues to qualify the software SDK lifecycle.
+
 ## Fixed native GVSP transports (GIGE-MEL-MSTREAM-003)
 
 An explicit fixed profile can use independent `ArvStream` receivers on one

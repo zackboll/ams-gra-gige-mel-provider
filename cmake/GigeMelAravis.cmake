@@ -23,6 +23,13 @@ if(NOT GIGE_MEL_ARAVIS_FOUND)
 endif()
 message(STATUS "Aravis ${GIGE_MEL_QUALIFIED_ARAVIS_VERSION} (internal camera-control and acquisition adapter): ${GIGE_MEL_ARAVIS_LINK_LIBRARIES}")
 
+if(GIGE_MEL_INSTALL_NATIVE_FACTORY)
+  # Production deployment requires shared, uninstrumented SDK libraries. Keep
+  # the instrumented qualification prefix out of the deployment configuration,
+  # even if the host itself is built without -fsanitize=thread.
+  gige_mel_validate_deployment_sdk(${GIGE_MEL_ARAVIS_LINK_LIBRARIES})
+endif()
+
 # Internal adapter. Not installed or exported; consumers of the installed
 # package never see Aravis, GLib or this target.
 add_library(gige_mel_aravis STATIC

@@ -91,6 +91,13 @@ not sanitizer-instrumented.
 
 ## Build and run (external SDK; entitlement remains the operator's responsibility)
 
+[Native deployment](native-deployment.md) can explicitly install a provider
+linked to this SDK, but not the SDK, adapter target, development headers or
+runtime files. Use an external licensed installation with the pinned Pv and
+GenApi versions and the same GenICam/library environment below. The factory
+uses default admission (no watermarked evaluation) and no native open is part
+of the installed-consumer qualification.
+
 The default build does not search for or link Pleora. The optional target,
 diagnostic and private headers are never installed/exported. SDK roots inside
 the project are rejected. Configure/build does not download anything:

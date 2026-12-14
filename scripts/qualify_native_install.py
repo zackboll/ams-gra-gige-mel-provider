@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Qualify a staged, relocated native deployment without opening any native device.
+
+The build must enable both install components. SDK runtime files are supplied
+externally (ideally from a different prefix than used at configure time).
+The host's default linker search must not resolve all required native SDKs;
+the deliberately missing-runtime test uses that search with no overrides.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+SOURCE = Path(__file__).resolve().parents[1]
+ARAVIS = "libaravis-0.8.so.0"
+PLEORA = "libPvBase.so.6.5"
+GENAPI = "libGenApi_gcc48_v3_4.so"
+FACTORIES = {"getAPI_Manager", "getControl", "getBuffer"}
+PROVIDER_API = {"buffer_for", "control_for", "make_api_manager", "parse_camera_config", "provider_statistics"}
+SDK_NAME = re.compile(r"^lib(?:aravis|glib-|gobject-|gio-|gmodule-|Pv[A-Z]|GenApi|GCBase)")
+
+
+def check(condition: bool, reason: str) -> None:
+    if not condition:
+        raise RuntimeError(reason)
+
+
+def run(*args: str | Path, env: dict[str, str], cwd: Path, failure: bool = False,
+        show: bool = False) -> str:
+    command = list(map(str, args))
+    result = subprocess.run(command, capture_output=True, text=True, env=env, cwd=cwd, timeout=90)
+    output = result.stdout + result.stderr
+    if (result.returncode != 0) != failure or show:
+        print(f"$ {' '.join(command)}\n{output}", flush=True)
+    check(result.returncode == (1 if failure else 0), f"unexpected exit status {result.returncode}: {command[0]}")
+    return output
+
+
+def inventory(prefix: Path) -> set[Path]:
+    return {path.relative_to(prefix) for path in prefix.rglob("*") if path.is_file() or path.is_symlink()}
+
+
+def exports(binary: Path, env: dict[str, str], cwd: Path) -> set[str]:
+    output = run("nm", "-D", "--defined-only", "--format=posix", "--demangle", binary, env=env, cwd=cwd)
+    return {line.rsplit(maxsplit=3)[0] for line in output.splitlines()}
+
+
+def runtime_entries(output: str) -> dict[str, Path]:
+    return {name: Path(path).resolve(strict=True) for name, path in
+            re.findall(r"^\s*(\S+) => (/.+) \(0x[0-9a-f]+\)$", output, re.MULTILINE)}
+
+
+def qualify(args: argparse.Namespace, work: Path) -> None:
+    build = args.build.resolve(strict=True)
+    stage = work / "stage"
+    installed = work / "deployment"
+    source = work / "consumer-source"
+    consumer = work / "consumer-build"
+    clean = {key: value for key, value in os.environ.items() if key not in {
+        "CMAKE_PREFIX_PATH", "GigeMelProvider_DIR", "GigeMelProviderNative_DIR", "DESTDIR",
+        "PKG_CONFIG_PATH", "PKG_CONFIG_LIBDIR", "GENICAM_ROOT_V3_4", "GENICAM_CACHE_V3_4",
+        "GIGE_MEL_DEPLOYMENT_CONFIG", "LIBRARY_PATH", "CPATH", "CPLUS_INCLUDE_PATH",
+    } and not key.startswith("LD_")}
+    runtime = clean.copy()
+    sdk_paths = []
+    expected = {}
+    if args.aravis_library:
+        lib = args.aravis_library.resolve(strict=True)
+        sdk_paths.append(args.aravis_library.absolute().parent)
+        expected[ARAVIS] = lib
+    if args.pleora_root:
+        root = args.pleora_root.resolve(strict=True)
+        genicam = root / "lib/genicam"
+        sdk_paths += [root / "lib", genicam / "bin/Linux64_x64"]
+        runtime.update(GENICAM_ROOT_V3_4=str(genicam), GENICAM_CACHE_V3_4=str(work / "genicam-cache"))
+        expected[PLEORA] = (sdk_paths[-2] / PLEORA).resolve(strict=True)
+        expected[GENAPI] = (sdk_paths[-1] / GENAPI).resolve(strict=True)
+    check(bool(sdk_paths), "specify an external runtime for each compiled adapter")
+    check(all(not path.resolve().is_relative_to(build) for path in sdk_paths), "SDK runtime is in the provider build tree")
+    runtime["LD_LIBRARY_PATH"] = os.pathsep.join(map(str, sdk_paths))
+
+    def install(*options: str) -> None:
+        run("cmake", "--install", build, "--prefix", stage, *options, env=clean, cwd=work)
+
+    install()
+    common_files = inventory(stage)
+    install("--component", "NativeFactory")
+    install("--component", "CognexProfile")
+    stage.rename(installed)
+    libdir = Path(args.libdir)
+    common = installed / libdir / "libgige_mel_provider.so"
+    native = installed / libdir / "libgige_mel_provider_native.so"
+    module = installed / libdir / "gige-mel/profiles/libcognex_cic_5000r.so"
+
+    def provider_identity(library: Path, e: dict[str, str]) -> tuple[set[str], str]:
+        soname = library.name + ".0"
+        target = (library.parent / soname).readlink()
+        check(library.readlink() == Path(soname) and target.parent == Path(".") and
+              re.fullmatch(re.escape(library.name) + r"\.0\.\d+\.\d+", target.name) is not None and
+              not (library.parent / target).is_symlink(), f"wrong version symlinks: {library}")
+        elf = run("readelf", "-d", library, env=e, cwd=work, show=True)
+        check(f"Library soname: [{soname}]" in elf and not re.search(r"\((RUNPATH|RPATH)\)", elf),
+              f"incorrect installed SONAME or search path: {library}")
+        needs = set(re.findall(r"Shared library: \[([^\]]+)\]", elf))
+        check(all("/" not in name and "gige_mel_provider" not in name and "tsan" not in name for name in needs),
+              f"unexpected provider, ThreadSanitizer or absolute dependency: {needs}")
+        symbols = exports(library, e, work)
+        check(FACTORIES <= symbols, f"missing MEL factory in {library}")
+        print(f"nm: {library.name} factories: {', '.join(sorted(symbols & FACTORIES))}")
+        if library == native:
+            api = {match[1] for symbol in symbols - FACTORIES
+                   if (match := re.match(r"^gige_mel::(\w+)\(", symbol))}
+            check(api == PROVIDER_API and all(re.match(r"^gige_mel::(\w+)\(", symbol)
+                                             for symbol in symbols - FACTORIES),
+                  f"unexpected native exports: {sorted(symbols)}")
+            print(f"nm: native defined exports: {', '.join(sorted(symbols))}")
+        linkage = run("ldd", library, env=e, cwd=work, show=True)
+        check("not found" not in linkage and str(build) not in linkage and str(stage) not in linkage,
+              "unexpected/missing installed runtime dependency")
+        return needs, linkage
+
+    common_needs, common_ldd = provider_identity(common, clean)
+    check(not any(SDK_NAME.match(name) for name in common_needs | runtime_entries(common_ldd).keys()),
+          "common provider depends on camera SDK libraries")
+    native_needs, native_ldd = provider_identity(native, runtime)
+    for soname in (ARAVIS, PLEORA):
+        check((soname in native_needs) == (soname in expected), f"unexpected compiled runtime: {soname}")
+    resolved = runtime_entries(native_ldd)
+    check(not any("tsan" in name for name in resolved), "ThreadSanitizer runtime resolved in deployment")
+    for name, path in expected.items():
+        check(resolved.get(name) == path, f"wrong runtime resolved for {name}: {resolved.get(name)}")
+        print(f"Resolved {name}: {path} SHA-256 {hashlib.sha256(path.read_bytes()).hexdigest()}")
+    for name, path in resolved.items():
+        if name.startswith(("libPv", "libGenApi", "libGCBase")):
+            check(args.pleora_root is not None and path.is_relative_to(args.pleora_root.resolve()),
+                  f"mixed Pleora/GenApi runtime: {path}")
+
+    native_files = {path.relative_to(installed) for path in native.parent.glob(native.name + "*")}
+    package = libdir / "cmake/GigeMelProviderNative"
+    package_files = {path.relative_to(installed) for path in (installed / package).glob("*.cmake")}
+    package_names = {path.name for path in package_files}
+    check(len(native_files) == 3 and len(package_names) == 4 and
+          {"GigeMelProviderNativeConfig.cmake", "GigeMelProviderNativeConfigVersion.cmake",
+           "GigeMelProviderNativeTargets.cmake"} <= package_names and
+          any(name.startswith("GigeMelProviderNativeTargets-") for name in package_names),
+          "wrong native component layout")
+    added = native_files | package_files | {module.relative_to(installed)}
+    check(not common_files & added and inventory(installed) == common_files | added,
+          "unexpected component files or native runtime in default install")
+    check(not any(SDK_NAME.match(path.name) or path.name == "arv.h" or "native" in path.name
+                  for path in common_files if not path.is_relative_to(Path("share/doc"))),
+          "SDK or native artifact in the common install")
+    for path in (installed / libdir / "cmake").rglob("*.cmake"):
+        content = path.read_text()
+        check(not any(str(root) in content for root in (build, SOURCE, stage, *sdk_paths)) and
+              not re.search(r"PkgConfig|libaravis|libPv|libGenApi", content), f"SDK/build path leaked in {path}")
+    module_elf = run("readelf", "-d", module, env=clean, cwd=work, show=True)
+    check(not re.search(r"\((RUNPATH|RPATH)\)|Shared library: \[(?:/|libgige|libaravis|libPv)", module_elf) and
+          exports(module, clean, work) == {"gige_mel_camera_profile_module_v1"}, "wrong installed module linkage/exports")
+
+    shutil.copytree(SOURCE / "examples/installed_consumer", source)
+    run("cmake", "-S", source, "-B", consumer, "-G", "Ninja", f"-DCMAKE_PREFIX_PATH={installed}",
+        "-DGIGE_MEL_DYNAMIC_ONLY=ON", "-DGIGE_MEL_REQUIRE_NATIVE_PACKAGE=ON", env=clean, cwd=work)
+    check(Path((consumer / "native-location.txt").read_text().strip()).resolve() == native.resolve(),
+          "native imported target does not refer to relocated library")
+    cache = (consumer / "CMakeCache.txt").read_text()
+    check(not re.search(r"^(?!//|#)[^:\n]*(?:pkgconfig|pkg_config|aravis|pleora|genapi|glib)[^:\n]*:",
+                        cache, re.IGNORECASE | re.MULTILINE), "consumer package searched for a camera SDK")
+    run("cmake", "--build", consumer, "--parallel", "2", env=clean, cwd=work)
+    exe = consumer / "capture_dynamic"
+    dependencies = run("readelf", "-d", exe, env=clean, cwd=work)
+    check(not re.search(r"gige_mel_provider|\((RUNPATH|RPATH)\)", dependencies),
+          "consumer is not independent of the provider and its search path")
+
+    def row(name: str, adapter: str, profile: str, device: str, **extra: str) -> dict[str, str]:
+        return dict(instance=name, backend=adapter, profile=profile, device_id=device, **extra)
+
+    config = work / "deploy.json"
+    rows = [row("test", "synthetic", "mono_free_running_v1", "synthetic-0"),
+            row("unavailable", "uncompiled", "mono_free_running_v1", "OFFLINE_ONLY")]
+    for adapter in ("aravis", "pleora"):
+        rows += [row(adapter, adapter, "mono_free_running_v1", "OFFLINE_ONLY"),
+                 row(adapter + "-cognex", adapter, "cognex_cic_5000r_v1", "OFFLINE_ONLY", profile_module=str(module)),
+                 row(adapter + "-wrong", adapter, "different_profile", "OFFLINE_ONLY", profile_module=str(module)),
+                 row(adapter + "-stale", adapter, "cognex_cic_5000r_v1", "OFFLINE_ONLY",
+                     profile_module=str(stage / module.relative_to(installed)))]
+    config.write_text(json.dumps(dict(schema="gige-mel.deployment", version=2, instances=rows)))
+    clean["GIGE_MEL_DEPLOYMENT_CONFIG"] = runtime["GIGE_MEL_DEPLOYMENT_CONFIG"] = str(config)
+    for name, mode in (("synthetic", "capture-synthetic"), ("test", "capture-synthetic"),
+                       ("aravis", "reject"), ("aravis-cognex", "reject"),
+                       ("pleora", "reject"), ("pleora-cognex", "reject")):
+        run(exe, common, name, mode, env=clean, cwd=work, show=True)
+    run(exe, native, "test", "capture-synthetic", env=runtime, cwd=work, show=True)
+    run(exe, native, "unavailable", "reject", env=runtime, cwd=work, show=True)
+    for adapter, enabled in (("aravis", bool(args.aravis_library)), ("pleora", bool(args.pleora_root))):
+        mode = "offline" if enabled else "reject"
+        run(exe, native, adapter, mode, env=runtime, cwd=work, show=True)
+        traced = run(exe, native, adapter + "-cognex", mode, env=dict(runtime, LD_DEBUG="libs"), cwd=work)
+        print("\n".join(line for line in traced.splitlines() if line.startswith(("Resolved", "Selected", "Rejected"))))
+        check(str(build) not in traced and str(stage) not in traced, "loader used original build/stage artifacts")
+        initialized = {Path(name).resolve() for name in re.findall(r"calling init:\s*(/[^\n]+)", traced)}
+        check(native.resolve() in initialized and common.resolve() not in initialized and
+              set(expected.values()) <= initialized and (module.resolve() in initialized) == enabled,
+              "unexpected loader identities for provider, profile or SDKs")
+        print(f"LD_DEBUG {adapter}-cognex: " + ", ".join(str(path) for path in
+              sorted(initialized & ({native.resolve(), module.resolve()} | set(expected.values())))))
+        for suffix in ("-wrong", "-stale"):
+            run(exe, native, adapter + suffix, "reject", env=runtime, cwd=work, show=True)
+
+    # dlopen must fail, before factory lookup (even synthetic), without the
+    # explicit SDK environment. A loader error is not a fallback path.
+    missing = run(exe, native, "test", "capture-synthetic", env=clean, cwd=work, failure=True, show=True)
+    sdk_missing = any(soname in missing for soname in expected) or (
+        args.pleora_root is not None and re.search(r"lib(?:Pv[A-Z]|GenApi|GCBase)\w*", missing))
+    check("cannot open shared object file" in missing and bool(sdk_missing) and
+          "Resolved all factories" not in missing, "expected missing SDK at dlopen, not a factory failure")
+    print("PASS: relocated native deployment and common isolation (offline native selection only)")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build", type=Path, required=True)
+    parser.add_argument("--libdir", default="lib", help="provider CMAKE_INSTALL_LIBDIR")
+    parser.add_argument("--aravis-library", type=Path, help="external libaravis-0.8.so.0")
+    parser.add_argument("--pleora-root", type=Path, help="external licensed eBUS SDK root")
+    args = parser.parse_args()
+    try:
+        with tempfile.TemporaryDirectory(prefix="gige-mel-native-install-") as directory:
+            qualify(args, Path(directory))
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+        print(f"FAIL: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

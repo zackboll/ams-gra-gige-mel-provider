@@ -67,7 +67,10 @@ library path. For deployment, arrange for the loader to find the matching
 Use [named deployment instances](deployment-configuration.md) to bind a backend,
 profile and device without writing C++ composition code. The common installed
 package exposes configured synthetic instances; the separate native composition
-is build-local only. Native embedding is separate: [provider.hpp](../include/gige_mel/provider.hpp)
+is [explicitly installable](native-deployment.md) and also supports compiled SDK
+adapters and selected matched-C++ profiles. The standalone project's
+`capture_dynamic` loads exactly one provider from an absolute path. Native
+embedding is separate: [provider.hpp](../include/gige_mel/provider.hpp)
 declares `gige_mel::make_api_manager`, `ProviderSettings` and optional
 `provider_statistics` diagnostics. An embedder explicitly supplies an
 `ICameraBackend` from [backend.hpp](../include/gige_mel/backend.hpp). These are

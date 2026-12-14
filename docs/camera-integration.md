@@ -12,6 +12,7 @@ transport needs a backend, not a camera-specific branch in the MEL provider.
 
 ## Backend guides
 
+- <!-- subpage --> [Native Deployment](native-deployment.md) — install the alternative factory and configure named instances and profiles.
 - <!-- subpage --> [Aravis Integration](genicam-sdk-guide.md) — native acquisition, timing gates, and fixture records.
 - <!-- subpage --> [Pleora Integration](pleora-guide.md) — native reception, licensing, and evaluation limits.
 - <!-- subpage --> [GenTL Status and Limitations](gentl-status.md) — advanced, internal work; not a streaming option.

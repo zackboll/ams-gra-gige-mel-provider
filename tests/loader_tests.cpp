@@ -334,6 +334,73 @@ void run_named(decltype(&getAPI_Manager) manager, decltype(&ir::getControl) cont
     second_listener->check_no_error();
 }
 
+void run_modules(decltype(&getAPI_Manager) manager, decltype(&ir::getControl) control,
+                 decltype(&ir::getBuffer) buffer, const std::filesystem::path& modules,
+                 std::string_view backend) {
+    using namespace deployment_fixture;
+    File config, events;
+    require(::setenv("GIGE_MEL_DEPLOYMENT_CONFIG", config.path().c_str(), 1) == 0 &&
+            ::setenv("GIGE_MEL_TEST_DEPLOYMENT_LOG", events.path().c_str(), 1) == 0, "setenv failed");
+    const auto observed = [&] {
+        std::ifstream input(events.path());
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    constexpr auto id = "test_rate_limited_v1";
+    constexpr auto name = "module";
+    const auto entry = [&](std::string_view adapter, std::string_view profile = "test_rate_limited_v1",
+                           std::string_view library = "librate_limited_profile.so") {
+        return row(name, adapter, profile, "OFFLINE_ONLY",
+                   ",\"profile_module\":\"" + (modules / library).string() + "\"");
+    };
+    const auto available = backend != "common";
+    const auto native = available ? backend : "aravis";
+    config.replace(document(row() + ',' + entry(native), "2"));
+    require(manager("camera-test-a") && observed().empty(), "nonselected module was loaded");
+    config.replace(document(entry(native) + ',' + row("other", "aravis", id, "unused",
+                   ",\"profile_module\":\"relative.so\""), "2"));
+    require(!manager(name) && observed().empty(), "module loaded before validation of the last row");
+    for (const auto adapter : {std::string_view{"synthetic"}, std::string_view{"uncompiled"}}) {
+        config.replace(document(entry(adapter), "2"));
+        require(!manager(name) && observed().empty(), "module loaded for synthetic or unavailable backend");
+    }
+    if (!available) {
+        config.replace(document(entry(native), "2"));
+        require(!manager(name) && observed().empty(), "common factory loaded a native module");
+        return;
+    }
+    config.replace(document(entry(native, "mono_free_running_v1"), "2"));
+    require(!manager(name) && observed().empty(), "external path accepted for a built-in profile");
+    for (const auto* library : {"missing.so", "libinvalid_profile_1.so", "libinvalid_profile_3.so",
+                                "libinvalid_profile_4.so", "libinvalid_profile_13.so", "libinvalid_profile_16.so"}) {
+        config.replace(document(entry(native, id, library), "2"));
+        require(!manager(name), "bad module admitted or fallback occurred");
+    }
+    events.replace("");
+    config.replace(document(entry(native, "different_profile"), "2"));
+    require(!manager(name) && observed() == "load\ncreate\ndestroy\nunload\n", "module ID mismatch not retired");
+    events.replace("");
+    config.replace(document(entry(native, id, native == "aravis" ? "libpleora_only_profile.so" : "libinvalid_profile_17.so"), "2"));
+    require(!manager(name) && observed() == "load\ncreate\ndestroy\nunload\n", "compatibility mismatch not retired");
+
+    events.replace("");
+    config.replace(document(entry(native), "2"));
+    auto first = manager(name);
+    auto second = manager(name);
+    require(first && second && first != second, "matching module did not produce independent managers");
+    const std::string created = "load\ncreate\ncreate\ndestroy\ncreate\ncreate\ndestroy\n";
+    require(observed() == created, "each lookup must create and retire a probe and select a fresh profile");
+    config.replace(document(entry(native, id, "missing.so"), "2"));
+    require(!manager(name) && observed() == created, "new lookup reused stale configuration/module");
+    first.reset();
+    require(observed() == created + "destroy\n", "destroying one manager must not unload its peer's code");
+    auto peer_control = control(name, second);
+    require(peer_control && peer_control->getCapabilities().empty() && buffer(name, second) &&
+            !control("other", second) && !buffer("other", second), "existing manager lost offline factory affinity");
+    peer_control.reset();
+    second.reset();
+    require(observed() == created + "destroy\ndestroy\nunload\n", "profile destruction must precede module unload");
+}
+
 void run(const char* library_path, const std::string& mode) {
     // First declared, last destroyed: no MEL object or deleter may outlive DSO.
     SharedLibrary library(library_path);
@@ -410,6 +477,16 @@ void run(const char* library_path, const std::string& mode) {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 5 && std::string_view(argv[2]) == "--deployment-modules") {
+        try {
+            SharedLibrary library(argv[1]);
+            run_modules(library.symbol<decltype(&getAPI_Manager)>("getAPI_Manager"),
+                        library.symbol<decltype(&ir::getControl)>("getControl"),
+                        library.symbol<decltype(&ir::getBuffer)>("getBuffer"), argv[3], argv[4]);
+            std::cout << "PASS: deployment module admission and offline manager lifetime\n";
+            return 0;
+        } catch (const std::exception& error) { std::cerr << "FAIL: " << error.what() << '\n'; return 1; }
+    }
     if (argc < 2 || argc > 3) {
         std::cerr << "Usage: " << argv[0] << " /path/to/libams_gige_mel.so\n";
         return 2;
