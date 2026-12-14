@@ -507,7 +507,8 @@ class RealRunnerTests(unittest.TestCase):
 # fallback evidence) and evidence publication run in this guard as well.
 from instrumented_tsan_matrix_supervision_tests import (  # noqa: E402,F401
     FallbackEvidenceTests, MatrixDeadlineTests, OriginalDefectTests, OuterBoundTests)
-from published_evidence_tests import RetrievalTests, RuntimeProbeTests, VerificationTests  # noqa: E402,F401
+from published_evidence_tests import (  # noqa: E402,F401
+    RetrievalTests, RuntimeProbeTests, VerificationTests, WorkflowContractTests)
 
 
 if __name__ == "__main__":
