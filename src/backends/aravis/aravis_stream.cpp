@@ -512,17 +512,25 @@ namespace {
 template <class Operation>
 auto with_timing_access(DeviceCore& core, Operation operation) {
     AravisDeviceFeatures features(core.device.get());
+    const auto check = [&core]() -> Status {
+        if (core.lost()) return control_loss_error();
+        if (core.setup_fenced) return setup_refusal(core);
+        return {};
+    };
     profiles::ImageTimingAccess access{features,
-        [&core](StreamId source, const std::function<Status(device_features::IDeviceFeatures&)>& op) -> Status {
+        [&core, &check](StreamId source, const std::function<Status(device_features::IDeviceFeatures&)>& op) -> Status {
+            if (auto ok = check(); !ok) return ok;
+            if (!core.active.empty() && !core.image_plan->select_while_acquiring)
+                return fail(ErrorCode::invalid_state, "Native timing selection is not allowed during acquisition");
             const auto entry = std::ranges::find(core.image_plan->transports, source, &profiles::NativeImageTransport::source);
             if (entry == core.image_plan->transports.end()) return fail(ErrorCode::invalid_argument, "Unknown timing transport");
             return with_channel(core, entry->channel, [&](AravisDeviceFeatures& selected) { return op(selected); });
         },
-        [&core]() -> Status { return core.lost() ? Status(control_loss_error()) : Status{}; },
-        [&core](std::string_view feature) -> Status {
-            if (core.lost()) return control_loss_error();
+        check,
+        [&core, &check](std::string_view feature) -> Status {
+            if (auto ok = check(); !ok) return ok;
             if (core.hooks && core.hooks->before_write) core.hooks->before_write(feature, core.device.get());
-            return core.lost() ? Status(control_loss_error()) : Status{};
+            return check();
         }};
     return operation(access);
 }
@@ -532,6 +540,7 @@ Status timing_admission(const DeviceCore& core) {
     if (!core.device) return fail(ErrorCode::disconnected, "Aravis device is logically closed");
     if (!core.timing_policy || !core.image_plan) return fail(ErrorCode::unsupported, "The profile declares no timing configuration");
     if (core.setup_fenced) return setup_refusal(core);
+    if (core.acquisition == Acquisition::uncertain) return uncertain_refusal(core, "native timing access refused");
     return {};
 }
 } // namespace
@@ -543,6 +552,7 @@ Result<ImageTimingSnapshot> read_image_timing_locked(DeviceCore& core) {
         return core.timing_policy->read_image_timing(access);
     });
     if (!actual) return actual.error();
+    if (core.lost()) return control_loss_error();
     if (core.setup_fenced) return setup_refusal(core); // selector restoration failure during the read
     if (auto valid = validate_image_timing(core.topology, core.timing_policy->image_timing_support(), actual.value()); !valid)
         return fail(ErrorCode::io_error, "Profile timing readback is invalid: " + valid.error().message);
@@ -557,9 +567,14 @@ Status apply_image_timing_locked(DeviceCore& core, const ImageTimingSnapshot& de
         return fail(ErrorCode::invalid_state, "Native acquisition owns this device; nothing was written");
     if (core.acquisition != Acquisition::none) return uncertain_refusal(core, "nothing was written");
     const auto& support = core.timing_policy->image_timing_support();
-    auto current = read_image_timing_locked(core); // fresh baseline for read-only fields
-    if (!current) return current.error();
-    if (auto valid = validate_image_timing(core.topology, support, desired, &current.value()); !valid) return valid;
+    if (auto valid = validate_image_timing(core.topology, support, desired); !valid) return valid;
+    if (std::ranges::any_of(support, [](const auto& entry) {
+            return entry.frame_rate == TimingControl::fixed || entry.exposure == TimingControl::fixed;
+        })) {
+        auto current = read_image_timing_locked(core);
+        if (!current) return context(current.error(), "Cannot establish a fixed timing baseline");
+        if (auto valid = validate_image_timing(core.topology, support, desired, &current.value()); !valid) return valid;
+    }
     struct Invalidate {
         DeviceCore& core;
         ~Invalidate() { core.admitted_timing.reset(); } // a write may have changed native timing
@@ -567,6 +582,7 @@ Status apply_image_timing_locked(DeviceCore& core, const ImageTimingSnapshot& de
     auto status = with_timing_access(core, [&](profiles::ImageTimingAccess& access) {
         return core.timing_policy->apply_image_timing(access, desired);
     });
+    if (status && core.lost()) return control_loss_error();
     if (status && core.setup_fenced) return setup_refusal(core);
     return status;
 }

@@ -29,6 +29,7 @@ constexpr const char* fault_descriptions[] = {"Initialized provider configuratio
 constexpr const char* unresolved_description = "Prepared native acquisition or cleanup is unresolved; retire the manager session";
 
 const char* fault_description(const HealthSnapshot& s, std::size_t item) {
+    if (item == 0 && s.timing_supported) return "Exact timing configuration recovery is required";
     return item == 1 && s.prepared_cleanup_fault ? unresolved_description : fault_descriptions[item];
 }
 

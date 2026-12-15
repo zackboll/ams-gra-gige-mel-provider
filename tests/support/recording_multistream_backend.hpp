@@ -63,6 +63,7 @@ struct Batch {
     std::atomic<unsigned> receivers{}, stops{};
     std::atomic<unsigned> group_calls{};
     bool unresolved{}; // test writes before the retirement call
+    bool retirement_status_throws{};
     bool group_companion{true}; // test sets before open
     b::PreparedRetirementState next_outcome{b::PreparedRetirementState::retired};
     std::vector<Event> history; // serialized group device operations; read at quiescence
@@ -86,7 +87,7 @@ struct Recording {
 // (products 100 and 300), and an independent exposure for product 200. These
 // are fixture scopes, not facts about a detector.
 struct Timing {
-    enum class Op { read, write_rate, write_exposure_t0, write_exposure_200 };
+    enum class Op { read, select_transport, write_rate, write_exposure_t0, write_exposure_200 };
     struct Event { Op op; std::uint64_t value; bool applied; };
     enum class Fault { none, first_setter, later_setter, quantize, missing_readback, malformed_readback,
                        apply_throw_after_write, readback_throw, drift };
@@ -99,6 +100,7 @@ struct Timing {
     Fault fault{Fault::none};
     std::vector<Event> history;
     unsigned applies{}, reads{};
+    bool selected_read{}; // model a baseline requiring select and restore
     // Deterministic barriers (null when unused) inside apply and readback.
     std::function<void()> in_apply, in_read;
     b::ImageTimingSnapshot snapshot_locked() const {
@@ -253,6 +255,7 @@ public:
     explicit PreparedDevice(std::shared_ptr<Recording> r) : ProductDevice(r), r_(std::move(r)), policy_(r_->batch->policy) {}
     b::ImageReceiverCoordination image_receiver_coordination() const noexcept override { return policy_; }
     b::Status prepared_retirement_status() const override {
+        if (r_->batch->retirement_status_throws) throw std::runtime_error("fixture status unavailable");
         if (r_->batch->receivers || r_->batch->unresolved)
             return b::Error{b::ErrorCode::invalid_state, "fixture native outcome unresolved"};
         return {};
@@ -463,6 +466,10 @@ public:
         std::lock_guard lock(t_->mutex);
         ++t_->reads;
         t_->history.push_back({Timing::Op::read, 0, true});
+        if (t_->selected_read) {
+            t_->history.push_back({Timing::Op::select_transport, 1, true});
+            t_->history.push_back({Timing::Op::select_transport, 0, true});
+        }
         using F = Timing::Fault;
         if (t_->fault == F::readback_throw) throw std::runtime_error("fixture readback exception");
         if (t_->fault == F::missing_readback) return b::Error{b::ErrorCode::io_error, "fixture readback unavailable"};

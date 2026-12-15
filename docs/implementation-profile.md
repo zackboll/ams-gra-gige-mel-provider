@@ -11,6 +11,10 @@ FrameHeader integration time follows it. Geometry, representation, identities
 and payload are unchanged; there is no live configuration. Evidence: SDK-free
 recording and one controlled Aravis wire profile. See the
 [configuration schema](configuration.md#multi-image-timing-schema-version-1).
+After invalid readback, only successful exact ConfigSet recovery restores
+admission. Valid observations from rejected recovery remain historical. The
+[R1 design](tasks/GIGE-MEL-MSTREAM-007-R1-design.md) defines the native authority
+and layout verification boundaries.
 
 ## Explicit whole-group retirement (GIGE-MEL-MSTREAM-006)
 

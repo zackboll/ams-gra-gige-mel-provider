@@ -253,12 +253,16 @@ inline Status validate_image_timing(const StreamTopology& topology, const ImageT
 }
 
 /// Optional stopped-state configuration on the same opened ICameraDevice.
-/// Support is immutable and I/O-free. Readback verifies the immutable native
-/// layout as well as timing. Apply enforces ownership, native constraints and
-/// access; it never starts acquisition, rolls back, or reports requested values
-/// as readback. Read back after any attempted apply, including an error or throw.
-/// The adapter must freeze the observed timing into subsequent runs and reject
-/// unexpected drift at native start without silently adopting it.
+/// Support is immutable and I/O-free. Readback verifies actual timing, not
+/// immutable layout. Verify layout at admission and before native receiver
+/// setup; validate each frame against the frozen run layout. Apply enforces
+/// ownership, native constraints and access, including a trustworthy actual
+/// baseline for fixed fields. Invalid writable values need not block a repair
+/// whose sequencing the selected policy can establish. Apply never starts
+/// acquisition, rolls back, or reports requested values as readback. Read back
+/// after any attempted apply, including an error or throw, when native access
+/// is safe. Freeze the observed timing into subsequent runs and reject
+/// unexpected timing drift at native start without silently adopting it.
 class IMultiImageTimingConfiguration {
 public:
     virtual ~IMultiImageTimingConfiguration() = default;

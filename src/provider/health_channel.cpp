@@ -137,7 +137,8 @@ private:
             s.prepared_starting ? mel::MFA_State::Unknown :
             s.active || s.tasking ? mel::MFA_State::Operate : mel::MFA_State::Standby;
         const auto description = !s.initialized ? "Provider not initialized" :
-            !s.configuration_valid ? "Actual camera configuration is not known valid" :
+            !s.configuration_valid ? (s.timing_supported ? "Exact timing configuration recovery is required" :
+                                       "Actual camera configuration is not known valid") :
             s.prepared_cleanup_fault ? "Prepared native acquisition or cleanup unresolved; retire the manager session" :
             s.failed ? "Owned Image/Stack acquisition has observed a terminal failure; explicitly disable before recovery" :
             s.prepared_starting ? "Prepared Image startup is in progress; no receiver group is published" :
@@ -172,6 +173,7 @@ private:
             // current only when valid and no transaction is in progress.
             const bool current = s.configuration_valid && !s.timing_applying && s.timing;
             add("image_timing_state", s.timing_applying ? "applying" : current ? "current" : "invalid");
+            add("image_timing_recovery_required", s.configuration_valid ? "false" : "true");
             add("image_timing_products", s.timing && !s.timing_applying ? std::to_string(s.timing->size()) : "0");
             // No values while a native transaction may be partially applied.
             if (s.timing && !s.timing_applying) for (const auto& entry : *s.timing) {

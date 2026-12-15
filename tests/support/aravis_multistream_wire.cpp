@@ -336,6 +336,8 @@ void Camera::serve(std::stop_token stop) {
                 emit(i, frame[i]);
                 if (++frame[i] == 0) frame[i] = 1;
             }
+            // Fixed test traffic pacing, independent of the timing registers.
+            // Register readback and frozen metadata do not qualify cadence.
             next[i] = now + 20ms;
         }
     }

@@ -75,7 +75,7 @@ struct Fixture {
     b::ImageTimingSnapshot native() { std::lock_guard lock(timing->mutex); return timing->snapshot_locked(); }
     unsigned writes() {
         unsigned n = 0;
-        for (const auto& e : timing->events()) n += e.op != Op::read;
+        for (const auto& e : timing->events()) n += e.op != Op::read && e.op != Op::select_transport;
         return n;
     }
 };
@@ -296,6 +296,114 @@ void failures_and_recovery() {
     attempt(Fault::apply_throw_after_write, mel::ErrorCode::InsufficientRemoteResources, true,
             ImageTimingSnapshot{{{100}, 20, 1005us}, {{300}, 20, 1005us}, {{200}, 20, 3ms}}, "fixture apply exception after a write");
     attempt(Fault::readback_throw, mel::ErrorCode::InsufficientRemoteResources, false, {}, "fixture readback exception");
+}
+
+void rejected_recovery(Fault fault, bool replace_control = false) {
+    auto batch = std::make_shared<rm::Batch>();
+    Fixture f(batch);
+    f.recording->stacks = std::make_shared<recording_stack::Recording>();
+    f.recording->tasks = std::make_shared<recording_task::Recording>();
+    f.init();
+    const auto initial = std::stoull(health_detail(f).at("gige_mel.configuration_generation"));
+    f.timing->fault = Fault::missing_readback;
+    const auto invalid = f.send(70, payload(11, 4'000'000, 3'000'000));
+    CHECK(is(invalid, mel::ErrorCode::InsufficientRemoteResources));
+    CHECK(f.last_status().getState() == ir::CommandState::Rejected);
+    auto h = health_detail(f);
+    CHECK(h.at("gige_mel.configuration_valid") == "false" && h.at("gige_mel.image_timing_state") == "invalid");
+    CHECK(h.at("gige_mel.image_timing_historical.100.frame_rate_hz") == "10");
+    auto listener = std::make_shared<Listener>();
+    auto image = f.image(100, listener);
+    CHECK(image->enable() == ir::Return::Fail && batch->attempts == 0);
+    f.timing->fault = fault;
+    const auto result = f.send(71, payload(20, 1'005'000, 2'000'000));
+    CHECK(fault == Fault::quantize ? is(result, ir::Return::Fail) : is(result, mel::ErrorCode::InsufficientRemoteResources));
+    CHECK(f.last_status().getCommandID() == 71 && f.last_status().getState() == ir::CommandState::Rejected);
+    h = health_detail(f);
+    const auto enabled = image->enable();
+    std::cout << "rejected recovery fault=" << static_cast<int>(fault) << " valid=" << h.at("gige_mel.configuration_valid")
+              << " state=" << h.at("gige_mel.image_timing_state") << " enabled=" << (enabled == ir::Return::Success) << '\n';
+    CHECK(enabled == ir::Return::Fail && batch->attempts == 0);
+    CHECK(h.at("gige_mel.configuration_valid") == "false" && h.at("gige_mel.image_timing_state") == "invalid");
+    CHECK(h.at("gige_mel.image_timing_recovery_required") == "true");
+    CHECK(!h.contains("gige_mel.image_timing.100.frame_rate_hz"));
+    CHECK(std::stoull(h.at("gige_mel.configuration_generation")) == initial + 2);
+    CHECK(h.at("gige_mel.image_timing_historical.100.frame_rate_hz") ==
+          (fault == Fault::missing_readback ? "10" : fault == Fault::first_setter ? "11" : "20"));
+    if (replace_control) {
+        image.reset(); f.c2.reset(); f.control.reset();
+        f.control = ir::getControl("timing", f.manager);
+        f.init();
+        image = f.image(100, listener);
+        CHECK(health_detail(f).at("gige_mel.image_timing_recovery_required") == "true");
+        CHECK(image->enable() == ir::Return::Fail && batch->attempts == 0);
+    }
+    ir::Config cfg;
+    cfg.setChannelType(ir::ChannelType::StackedImage); cfg.setImgLstnr(std::make_shared<StackListener>());
+    for (const auto& c : f.control->getCapabilities())
+        if (c.getChannelTypes() == std::vector{ir::ChannelType::StackedImage}) cfg.setChanID(c.getChanID());
+    auto stack = f.control->attachChannel(cfg);
+    auto buffer = ir::getBuffer("timing", f.manager);
+    CHECK(stack && buffer->init(f.storage.emplace_back(24).data(), 24, 0) == ir::Return::Success);
+    CHECK(stack->registerBuffer(buffer) == ir::Return::Success && stack->enable() == ir::Return::Fail);
+    error(f.c2->send(mode(true)), mel::ErrorCode::InvalidState);
+    CHECK(f.recording->task_opens == 0 && f.recording->stack_opens == 0);
+    f.timing->fault = Fault::none;
+    CHECK(is(f.send(72, payload(25, 3'000'000, 2'000'000)), ir::Return::Success));
+    h = health_detail(f);
+    CHECK(h.at("gige_mel.image_timing_recovery_required") == "false" && h.at("gige_mel.image_timing_state") == "current");
+    CHECK(std::stoull(h.at("gige_mel.configuration_generation")) == initial + 3);
+    CHECK(image->enable() == ir::Return::Success);
+    rm::deliver(f.recording, {100}, 1); listener->wait(1);
+    CHECK(listener->at(0).header.getIntegrationTime() == 3ms && image->disable() == ir::Return::Success);
+    if (fault == Fault::apply_throw_after_write) {
+        // A secondary readback exception must not replace the primary apply
+        // failure, nor leave the newly recovered authorization intact.
+        f.timing->fault = fault;
+        f.timing->in_read = [] { throw std::runtime_error("secondary readback failure"); };
+        CHECK(is(f.send(73, payload(30, 2'000'000, 2'000'000)), mel::ErrorCode::InsufficientRemoteResources));
+        const auto description = f.last_status().getReasonDescription();
+        CHECK(description.starts_with("timing apply: fixture apply exception") &&
+              description.find("actual timing readback: secondary readback failure") != std::string::npos);
+        CHECK(health_detail(f).at("gige_mel.image_timing_recovery_required") == "true");
+        CHECK(image->enable() == ir::Return::Fail);
+    }
+}
+
+void recovery_authority_order() {
+    auto batch = std::make_shared<rm::Batch>();
+    Fixture f(batch);
+    for (auto& item : f.timing->support) item.frame_rate = b::TimingControl::fixed;
+    f.timing->selected_read = true;
+    f.init();
+    f.timing->fault = Fault::missing_readback;
+    CHECK(is(f.send(80, payload(10, 2'000'000, 3'000'000)), mel::ErrorCode::InsufficientRemoteResources));
+    CHECK(health_detail(f).at("gige_mel.configuration_valid") == "false");
+    const auto generation = health_detail(f).at("gige_mel.configuration_generation");
+    const auto applies = f.timing->applies;
+    const auto writes = f.writes();
+    // With authority intact an unavailable fixed baseline is a read-only refusal.
+    CHECK(is(f.send(81, payload(10, 3'000'000, 3'000'000)), mel::ErrorCode::InsufficientRemoteResources));
+    CHECK(f.timing->applies == applies && f.writes() == writes);
+    f.timing->fault = Fault::none;
+    for (const bool throws : {false, true}) {
+        batch->unresolved = !throws;
+        batch->retirement_status_throws = throws;
+        const auto n = f.timing->events().size();
+        const auto reads = f.timing->reads;
+        CHECK(is(f.send(82, payload(10, 3'000'000, 3'000'000)), mel::ErrorCode::InvalidState));
+        const auto events = f.timing->events();
+        const auto selections = std::count_if(events.begin() + static_cast<std::ptrdiff_t>(n), events.end(),
+                                              [](const auto& e) { return e.op == Op::select_transport; });
+        std::cout << "unresolved status throws=" << throws << " reads=" << f.timing->reads - reads
+                  << " selections=" << selections << " applies=" << f.timing->applies - applies
+                  << " writes=" << f.writes() - writes << " starts=" << batch->attempts << '\n';
+        CHECK(f.timing->reads == reads && selections == 0 && f.timing->applies == applies && f.writes() == writes);
+        CHECK(batch->attempts == 0 && batch->stops == 0);
+        CHECK(health_detail(f).at("gige_mel.configuration_generation") == generation);
+    }
+    batch->retirement_status_throws = false;
+    CHECK(is(f.send(83, payload(10, 3'000'000, 3'000'000)), ir::Return::Success));
 }
 
 // D. Acquisition integration, prepared ownership, Stack/task exclusion.

@@ -88,6 +88,17 @@ matrix requires that marker. See the [design](tasks/GIGE-MEL-MSTREAM-007-design.
 and [validation](tasks/GIGE-MEL-MSTREAM-007-validation.md). No physical camera
 timing control is qualified.
 
+[R1](tasks/GIGE-MEL-MSTREAM-007-R1-design.md) removes the requirement for a
+valid pre-write snapshot of entirely writable timing. The selected policy must
+still establish readable and writable features, compatible units and constraints,
+and a safe intermediate pair. A fixed field still needs a reliable actual
+baseline. Timing readback does not verify layout: discovery and native start
+preflight verify geometry, format, endianness and payload, and the frame path
+validates the frozen layout. The device-wide fixture does not select a transport
+during timing configuration. The wire simulator still emits at fixed 20 ms
+pacing, unrelated to the configured rate register. Native register readback and
+frozen integration time are not evidence of delivery cadence or sensor timing.
+
 ## Unpacked Mono12 (GIGE-MEL-022)
 
 The current device format may be Mono8 or PFNC **0x01100005 Mono12**, never

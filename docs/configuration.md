@@ -64,9 +64,16 @@ cannot change; conflicting shared values are rejected, never reconciled.
 | Apply transport/state failure or exception, or failed/invalid readback | Mapped error | Rejected; apply error first, readback appended |
 | Callback reentry, detached channel, closing Control | `InvalidState` | No status |
 
-After any attempted apply, the provider reads back, advances the generation
-and publishes the complete actual snapshot if valid; otherwise configuration
-is invalid and Image enable fails until a new complete transaction succeeds.
+After any dispatched apply, the provider reads back, advances the generation
+once, and retains the latest complete valid observation. While configuration
+is authorized, a valid partial or quantized result preserves permission; the
+command is still rejected. Invalid readback revokes permission for Image,
+prepared, Stack and task admission. After revocation, **only** successful apply
+with exact valid readback restores permission, including after Control
+replacement. A valid observation from a rejected recovery is history, not
+authorization. An unresolved or unreportable retirement status is refused
+before any baseline access; with authority intact, fixed fields require a
+trustworthy actual baseline. Neither refusal advances the generation.
 Configuration never starts or stops acquisition. Disable every product (the
 last disable retires prepared groups), submit, check the result, then enable.
 Each new receiver run freezes the actual snapshot; FrameHeader integration time

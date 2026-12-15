@@ -9,6 +9,8 @@ GIGE-MEL-MSTREAM-007 adds [multi-image timing configuration](tasks/GIGE-MEL-MSTR
 through the existing C2 ConfigSet with a provider-defined schema, explicit
 profile timing scopes and authoritative readback. No MEL declaration, channel
 family, geometry/representation change or live configuration is added.
+[R1](tasks/GIGE-MEL-MSTREAM-007-R1-design.md) requires successful exact recovery
+after invalid readback and strengthens profile-owned native validation.
 
 GIGE-MEL-DEPLOY-002 adds [opt-in native installation](native-deployment.md) and
 explicit matched-profile paths in schema v2. This is a packaging and offline

@@ -1172,12 +1172,20 @@ int main(int argc, char** argv) {
              [] { timing_tests::acquisition_integration(true); }},
             {"timing independent restart and native drift refusal", timing_tests::independent_restart_and_drift},
             {"timing concurrency, Health during apply/readback and callback reentry", timing_tests::concurrency},
+            {"timing rejected recovery: first setter", [] { timing_tests::rejected_recovery(timing_tests::Fault::first_setter, true); }},
+            {"timing rejected recovery: later setter", [] { timing_tests::rejected_recovery(timing_tests::Fault::later_setter); }},
+            {"timing rejected recovery: valid quantization", [] { timing_tests::rejected_recovery(timing_tests::Fault::quantize); }},
+            {"timing rejected recovery: apply exception", [] { timing_tests::rejected_recovery(timing_tests::Fault::apply_throw_after_write); }},
+            {"timing rejected recovery: repeated invalid readback", [] { timing_tests::rejected_recovery(timing_tests::Fault::missing_readback); }},
+            {"timing fixed-field baseline and retirement authority ordering", timing_tests::recovery_authority_order},
         };
+        bool passed = true;
         for (const auto& [name, test] : tests) {
             try { test(); std::cout << "PASS " << name << '\n'; }
-            catch (const std::exception& e) { std::cerr << "FAIL " << name << ": " << e.what() << '\n'; return 1; }
+            catch (const std::exception& e) { std::cerr << "FAIL " << name << ": " << e.what() << '\n'; passed = false; }
         }
-        std::cout << "MSTREAM007_TIMING_COMPLETE 7 scenarios\n";
+        if (!passed) return 1;
+        std::cout << "MSTREAM007_TIMING_COMPLETE 13 scenarios\n";
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "prepared") {

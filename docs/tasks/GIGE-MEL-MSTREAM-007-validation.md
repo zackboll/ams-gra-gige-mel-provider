@@ -1,5 +1,8 @@
 # GIGE-MEL-MSTREAM-007 — Validation
 
+Historical reviewed-source evidence. See the [R1 validation](GIGE-MEL-MSTREAM-007-R1-validation.md)
+for the corrections and their qualification.
+
 Starting commit `a813a1e8a4ca5432a483d3fa646b03e31d295b40`, tree
 `5a550ec39a3916dd5a38ca0cd2746005d27cc030`. See the
 [design](GIGE-MEL-MSTREAM-007-design.md). No physical camera was contacted.

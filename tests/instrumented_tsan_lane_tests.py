@@ -362,15 +362,17 @@ class ScenarioOrderAndCoverageTests(unittest.TestCase):
     def test_auxiliary_completion_requires_prepared_batch_finalizer_boundary_and_timing(self):
         contract = lane.CONTRACTS["aravis-auxiliary-payload"]
         self.assertEqual(contract.arguments, ("auxiliary",))
-        (prepared, n), (boundary, m), (timing, k) = contract.path_markers
-        self.assertEqual((n, m, k), (1, 1, 1))
+        (prepared, n), (boundary, m), (timing, k), (recovery, j) = contract.path_markers
+        self.assertEqual((n, m, k, j), (1, 1, 1, 1))
         self.assertIn("2 receivers, 3 products, 1 Start, 1 Stop", prepared)
         self.assertIn("pinned finalizer attempted writes verified", boundary)
         self.assertIn("native multi-image timing", timing)
-        for marker in (prepared, boundary, timing):
+        self.assertIn("zero exposure repaired", recovery)
+        markers = [prepared, boundary, timing, recovery]
+        for marker in markers:
             with self.assertRaisesRegex(lane.LaneError, "required path marker missing"):
-                lane.verify_output(0, f"{marker}\n{contract.completion}\n", contract)
-        lane.verify_output(0, f"{prepared}\n{boundary}\n{timing}\n{contract.completion}\n", contract)
+                lane.verify_output(0, "\n".join([m for m in markers if m != marker] + [contract.completion]) + "\n", contract)
+        lane.verify_output(0, "\n".join(markers + [contract.completion]) + "\n", contract)
 
     def test_selected_timing_requires_its_analyzer_validation(self):
         timing = lane.CONTRACTS["aravis-selected-timing"]

@@ -579,6 +579,17 @@ ConfigurationOutcome ChannelCore::configure_timing_locked(const backend::ImageTi
             r.configuration_valid ? r.actual_timing.get() : nullptr); !valid)
         return ConfigurationOutcome::failure(valid.error());
 
+    if (const auto* coordination = dynamic_cast<const IImageReceiverCoordination*>(r.device.get())) {
+        // Check latched native ownership before any baseline I/O (which may
+        // select a transport). This check neither creates nor clears a fence.
+        try {
+            if (auto status = coordination->prepared_retirement_status(); !status)
+                return failure(ErrorCode::invalid_state, "native acquisition/setup outcome is unresolved: " + status.error().message);
+        } catch (...) {
+            return failure(ErrorCode::invalid_state, "native acquisition/setup outcome could not be reported");
+        }
+    }
+
     const auto exception_error = [](const std::exception_ptr& exception, const char* operation) -> Error {
         try { std::rethrow_exception(exception); }
         catch (const std::bad_alloc&) { return {ErrorCode::resource_exhausted, std::string(operation) + " allocation failed"}; }
@@ -600,17 +611,6 @@ ConfigurationOutcome ChannelCore::configure_timing_locked(const backend::ImageTi
             return ConfigurationOutcome::failure(exception_error(std::current_exception(), "read-only timing baseline"));
         }
     }
-    if (const auto* coordination = dynamic_cast<const IImageReceiverCoordination*>(r.device.get())) {
-        // Latched adapter outcome only, no native I/O. Rejection does not
-        // create a new provider fence; it also cannot clear an existing one.
-        try {
-            if (auto status = coordination->prepared_retirement_status(); !status)
-                return failure(ErrorCode::invalid_state, "native acquisition/setup outcome is unresolved: " + status.error().message);
-        } catch (...) {
-            return failure(ErrorCode::invalid_state, "native acquisition/setup outcome could not be reported");
-        }
-    }
-
     std::exception_ptr apply_exception, readback_exception;
     Status applied, valid;
     std::optional<Result<ImageTimingSnapshot>> actual;
@@ -628,10 +628,13 @@ ConfigurationOutcome ChannelCore::configure_timing_locked(const backend::ImageTi
             if (valid) observed = std::make_shared<const ImageTimingSnapshot>(std::move(*actual).value());
         }
     } catch (...) { readback_exception = std::current_exception(); }
+    const bool exact = observed && applied && !apply_exception && same_image_timing(requested, *observed);
     {
         std::lock_guard state(r.state_mutex);
         ++r.configuration_generation;
-        r.configuration_valid = static_cast<bool>(observed);
+        // Valid partial results preserve existing authorization but can never
+        // restore it after invalidation. Keep the observation as history.
+        r.configuration_valid = observed && (r.configuration_valid || exact);
         if (observed) r.actual_timing = observed;
         r.timing_in_progress = false;
     }
@@ -657,7 +660,7 @@ ConfigurationOutcome ChannelCore::configure_timing_locked(const backend::ImageTi
     else if (!valid) readback_failed({ErrorCode::io_error, "invalid actual timing: " + valid.error().message});
     ConfigurationOutcome outcome;
     if (error) outcome = ConfigurationOutcome::failure(*error, error_only);
-    else if (!same_image_timing(requested, *observed)) {
+    else if (!exact) {
         outcome.description = "actual timing readback differs from the requested values; actual values retained";
     } else outcome.success = true;
     if (!outcome.success) r.report(outcome.description);

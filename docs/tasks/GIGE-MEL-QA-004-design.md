@@ -69,6 +69,8 @@ MSTREAM-007 likewise adds a third required marker,
 `PASS native multi-image timing: ...`, after the MSTREAM-006 finalizer marker
 in the same target; no target or registration is added. See the
 [timing evidence](GIGE-MEL-MSTREAM-007-validation.md#controlled-aravis-wire-qualification).
+R1 keeps those markers and adds a fourth, requiring native zero-exposure repair
+and layout-drift refusal in the same target.
 
 ### Build check before execution
 

@@ -307,8 +307,10 @@ SOFTWARE_TARGETS = (
                            ("PASS strict Aravis admission refused and pinned finalizer attempted writes verified", 1),
                            # GIGE-MEL-MSTREAM-007 completion marker in the same fixed target.
                            ("PASS native multi-image timing: ConfigSet, ordered device-wide writes, restart freeze, "
-                            "partial failure and drift refusal", 1)),
-             **dict(_MULTI, allowed_prefixes=_MULTI["allowed_prefixes"] + ("Wire retirement ", "Native timing writes:")),
+                            "partial failure and drift refusal", 1),
+                           ("PASS native timing recovery: zero exposure repaired without acquisition activity; layout drift refused", 1)),
+             **dict(_MULTI, allowed_prefixes=_MULTI["allowed_prefixes"] + (
+                 "Wire retirement ", "Native timing writes:", "Native zero-exposure repair:")),
              timeout=60),
     Contract("aravis-product-image-fov", arguments=("optics",), completion="ARAVIS_MULTISTREAM_COMPLETE optics",
              **_MULTI, timeout=45),

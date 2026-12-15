@@ -355,6 +355,14 @@ native features, units, required modes and order in the profile. Do not
 assume a stream selector also selects timing, infer scope from receivers,
 derive exposure from rate, normalize modes, or round silently. Validate every
 relationship before writing and recheck fresh bounds before each setter. The
+same semantic checks (units, numeric representation, native bounds, increment
+grid and profile-specific relationships) apply to authoritative readback at
+admission, post-apply and start preflight. R1 lets an all-writable policy repair
+invalid current values only if it can verify writable access, trustworthy
+constraints and safe intermediate settings. It must refuse on missing native
+authority or when neither write order is safe. The device-wide test policy
+requires its untouched value to be valid and compatible at each setter; that
+ordering and exposure-period relationship are not imposed on other profiles. The
 loader forwards it with navigation and both FOV companions; `image_timing.hpp`
 is in the build-identity closure, so rebuild modules. The descriptor and
 interface revision are unchanged. The device-wide

@@ -1,5 +1,9 @@
 # GIGE-MEL-MSTREAM-007 — Multi-stream timing configuration and authoritative readback
 
+This is the original design. [R1](GIGE-MEL-MSTREAM-007-R1-design.md) supersedes
+its recovery authorization, native validation and retirement ordering. In
+particular, a valid observation after a rejected recovery never authorizes a run.
+
 Fetched `origin/main` (merged PR #86): `a813a1e8a4ca5432a483d3fa646b03e31d295b40`,
 tree `5a550ec39a3916dd5a38ca0cd2746005d27cc030`. The prior local checkout had
 that same tree. Existing worktrees and qualification artifacts were preserved.

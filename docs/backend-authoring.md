@@ -206,6 +206,14 @@ unresolved command exists. Validate fully before the first write, recheck fresh
 bounds before each setter, never roll back, and never report the request as
 readback. The provider reads back after any apply, including an exception.
 Freeze the last readback into later runs and refuse start on native drift.
+Timing readback validates actual timing, not immutable layout. Verify layout
+at admission and before receiver setup, and validate every frame against its
+frozen layout. A repair may proceed with invalid writable observations if the
+backend can establish safe sequencing, but fixed fields need a reliable actual
+baseline. Return unresolved retirement status without I/O; the provider checks
+it before accessing any pre-write timing baseline. An invalid readback removes
+provider acquisition permission until a successful exact transaction; a valid
+observation after a rejected recovery is retained only as history.
 Absence of the companion preserves all existing rejection behavior. See the
 [design](tasks/GIGE-MEL-MSTREAM-007-design.md).
 

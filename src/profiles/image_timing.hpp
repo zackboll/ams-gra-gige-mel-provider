@@ -28,13 +28,16 @@ public:
     /// Immutable, I/O-free declaration, one entry per admitted product.
     virtual const ImageTimingSupport& image_timing_support() const noexcept = 0;
 
-    /// Fresh, complete, read-only native readback keyed by product. Convert
-    /// units with checked helpers; never report a requested value.
+    /// Fresh, complete native timing observation keyed by product, without
+    /// changing timing. Check units, limits, increments, representability and
+    /// profile relationships; never report a requested value as actual.
     virtual Result<ImageTimingSnapshot> read_image_timing(ImageTimingAccess& access) const = 0;
 
     /// Validate the complete request against fresh native bounds, access and
     /// declared relationships before the first write, then perform ordered,
-    /// guarded writes. Recheck dependent bounds before each setter. No
+    /// guarded writes. Recovery may repair invalid writable values only where
+    /// trusted native facts establish a safe order. Recheck native access,
+    /// semantics and dependent constraints before each setter. No
     /// rollback, no unrelated mode changes, no acquisition commands. Success is
     /// not readback: the caller reads back after any attempt.
     virtual Status apply_image_timing(ImageTimingAccess& access, const ImageTimingSnapshot& desired) const = 0;
