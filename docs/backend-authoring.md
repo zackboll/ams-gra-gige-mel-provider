@@ -194,6 +194,21 @@ and loss of control. See the [native lifecycle audit](tasks/GIGE-MEL-MSTREAM-003
 
 ## Configuration contract
 
+### Multi-image timing companion (GIGE-MEL-MSTREAM-007)
+
+A fixed multi-transport device may implement the optional
+`IMultiImageTimingConfiguration` alongside `ICameraDevice`. Declare immutable,
+I/O-free per-product scopes (`fixed`, `device`, `transport`, `product`) for
+rate and exposure separately, return a complete validated product-keyed
+readback, and apply a complete snapshot only when stopped. Enforce your own
+ownership, connection, access and ordering; refuse while any receiver or
+unresolved command exists. Validate fully before the first write, recheck fresh
+bounds before each setter, never roll back, and never report the request as
+readback. The provider reads back after any apply, including an exception.
+Freeze the last readback into later runs and refuse start on native drift.
+Absence of the companion preserves all existing rejection behavior. See the
+[design](tasks/GIGE-MEL-MSTREAM-007-design.md).
+
 The common provider uses the same transaction for typed CameraCommand and C2
 ConfigSet schema v1. The [configuration profile](configuration.md) separates JSON
 representation validation from backend-specific limits and documents readback,

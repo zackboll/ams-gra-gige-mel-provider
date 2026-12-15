@@ -122,7 +122,8 @@ HealthSnapshot health_snapshot(Runtime& r, bool execute, bool prepare_bit,
         r.prepared_starting, group && group->phase == PreparedImageGroup::Phase::retiring, r.prepared_cleanup_fault,
         group ? group->receivers.size() : 0, group ? group->subscriptions : 0,
         group && group->terminal_fault ? group->subscriptions : faulted_subscriptions, clock_faults,
-        r.prepared_retirement != nullptr, r.prepared_retirement_state};
+        r.prepared_retirement != nullptr, r.prepared_retirement_state, r.timing_device != nullptr, r.timing_in_progress,
+        r.actual_timing};
     if (!prepare_bit) return s;
     try {
         auto observations = r.fault_observations;

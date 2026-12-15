@@ -51,7 +51,8 @@ std::shared_ptr<ImageTransport> make_image_transport(const Runtime& runtime, bac
     receiver->source = source;
     receiver->generation = generation;
     for (const auto& p : runtime.topology.products) if (p.source == source) {
-        const auto& product = p.id == initiating_product.id ? initiating_product : p;
+        auto product = p.id == initiating_product.id ? initiating_product : p;
+        if (runtime.actual_timing) backend::set_image_timing(product, *runtime.actual_timing);
         const auto layout = mel_image_layout(product.representation, product.configuration);
         if (!layout) throw std::logic_error("Image transport has an invalid admitted route layout");
         receiver->routes.push_back({product, *layout, {}, false, {}, {}});
@@ -230,7 +231,7 @@ ir::Return ChannelCore::start_image_locked() {
         const auto changed = product.configuration != runtime_->configuration;
         product.configuration = runtime_->configuration;
         if (changed) { product.row_stride_bytes.reset(); product.span_bytes.reset(); }
-    }
+    } else if (runtime_->actual_timing) backend::set_image_timing(product, *runtime_->actual_timing);
     const auto& c = product.configuration;
     const auto layout = mel_image_layout(product.representation, c);
     if (!layout) return ir::Return::Fail;
@@ -266,8 +267,8 @@ ir::Return ChannelCore::start_image_locked() {
 
     if (!runtime_->legacy_image && runtime_->image_run_token == std::numeric_limits<std::uint64_t>::max())
         return ir::Return::Fail;
-    // Fixed products have no mutable configuration transaction. Use a fresh
-    // echoed token for each attempted start, including retries, so even the
+    // Use a fresh echoed token for each attempted fixed-plan start, independent
+    // of any timing revision, so even the
     // first returned lease cannot replay an earlier run's token.
     const auto generation = runtime_->legacy_image ? runtime_->configuration_generation : ++runtime_->image_run_token;
     auto receiver = make_image_transport(*runtime_, product.source, generation, product);
@@ -562,6 +563,107 @@ ConfigurationOutcome ChannelCore::configure_locked(const backend::CameraConfigur
     return outcome;
 }
 
+ConfigurationOutcome ChannelCore::configure_timing_locked(const backend::ImageTimingSnapshot& requested) {
+    using namespace backend;
+    auto& r = *runtime_;
+    const auto failure = [](ErrorCode code, std::string message) {
+        return ConfigurationOutcome::failure({code, std::move(message)});
+    };
+    if (!r.initialized) return failure(ErrorCode::invalid_state, "initialize the manager before configuring timing");
+    if (!r.timing_device) return failure(ErrorCode::unsupported, "multi-image timing configuration is unsupported");
+    if (r.task_session || r.acquisition_active_locked() || r.prepared_starting || r.prepared_cleanup_fault)
+        return failure(ErrorCode::invalid_state, "retire all acquisition and tasking and resolve native ownership before configuring timing");
+    if (r.configuration_generation == std::numeric_limits<std::uint64_t>::max())
+        return failure(ErrorCode::resource_exhausted, "configuration generation exhausted");
+    if (const auto valid = validate_image_timing(r.topology, r.timing_support, requested,
+            r.configuration_valid ? r.actual_timing.get() : nullptr); !valid)
+        return ConfigurationOutcome::failure(valid.error());
+
+    const auto exception_error = [](const std::exception_ptr& exception, const char* operation) -> Error {
+        try { std::rethrow_exception(exception); }
+        catch (const std::bad_alloc&) { return {ErrorCode::resource_exhausted, std::string(operation) + " allocation failed"}; }
+        catch (const std::exception& e) { return {ErrorCode::io_error, std::string(operation) + ": " + e.what()}; }
+        catch (...) { return {ErrorCode::io_error, std::string(operation) + " threw an unknown exception"}; }
+    };
+    if (!r.configuration_valid && std::ranges::any_of(r.timing_support, [](const auto& entry) {
+            return entry.frame_rate == TimingControl::fixed || entry.exposure == TimingControl::fixed;
+        })) {
+        // Historical values cannot authorize changes to read-only fields.
+        try {
+            const auto baseline = r.timing_device->read_image_timing();
+            if (!baseline) return ConfigurationOutcome::failure(baseline.error());
+            if (const auto valid = validate_image_timing(r.topology, r.timing_support, baseline.value()); !valid)
+                return ConfigurationOutcome::failure(valid.error());
+            if (const auto valid = validate_image_timing(r.topology, r.timing_support, requested, &baseline.value()); !valid)
+                return ConfigurationOutcome::failure(valid.error());
+        } catch (...) {
+            return ConfigurationOutcome::failure(exception_error(std::current_exception(), "read-only timing baseline"));
+        }
+    }
+    if (const auto* coordination = dynamic_cast<const IImageReceiverCoordination*>(r.device.get())) {
+        // Latched adapter outcome only, no native I/O. Rejection does not
+        // create a new provider fence; it also cannot clear an existing one.
+        try {
+            if (auto status = coordination->prepared_retirement_status(); !status)
+                return failure(ErrorCode::invalid_state, "native acquisition/setup outcome is unresolved: " + status.error().message);
+        } catch (...) {
+            return failure(ErrorCode::invalid_state, "native acquisition/setup outcome could not be reported");
+        }
+    }
+
+    std::exception_ptr apply_exception, readback_exception;
+    Status applied, valid;
+    std::optional<Result<ImageTimingSnapshot>> actual;
+    std::shared_ptr<const ImageTimingSnapshot> observed;
+    {
+        std::lock_guard state(r.state_mutex);
+        r.timing_in_progress = true;
+    }
+    try { applied = r.timing_device->apply_image_timing(requested); }
+    catch (...) { apply_exception = std::current_exception(); }
+    try {
+        actual.emplace(r.timing_device->read_image_timing());
+        if (*actual) {
+            valid = validate_image_timing(r.topology, r.timing_support, actual->value());
+            if (valid) observed = std::make_shared<const ImageTimingSnapshot>(std::move(*actual).value());
+        }
+    } catch (...) { readback_exception = std::current_exception(); }
+    {
+        std::lock_guard state(r.state_mutex);
+        ++r.configuration_generation;
+        r.configuration_valid = static_cast<bool>(observed);
+        if (observed) r.actual_timing = observed;
+        r.timing_in_progress = false;
+    }
+
+    // Primary apply error first; readback failure is appended and, like the
+    // legacy transaction, makes the result error-only. A valid actual snapshot
+    // after an ordinary apply rejection or a quantized readback is a negative
+    // response (Return::Fail), never Accepted.
+    std::optional<Error> error;
+    bool error_only = false;
+    if (apply_exception) { error = exception_error(apply_exception, "timing apply"); error_only = true; }
+    else if (!applied) {
+        error = applied.error();
+        error_only = error->code != ErrorCode::invalid_argument && error->code != ErrorCode::unsupported;
+    }
+    const auto readback_failed = [&](Error secondary) {
+        if (error) error->message += "; actual timing readback: " + secondary.message;
+        else error = std::move(secondary);
+        error_only = true;
+    };
+    if (readback_exception) readback_failed(exception_error(readback_exception, "actual timing readback"));
+    else if (!*actual) readback_failed(actual->error());
+    else if (!valid) readback_failed({ErrorCode::io_error, "invalid actual timing: " + valid.error().message});
+    ConfigurationOutcome outcome;
+    if (error) outcome = ConfigurationOutcome::failure(*error, error_only);
+    else if (!same_image_timing(requested, *observed)) {
+        outcome.description = "actual timing readback differs from the requested values; actual values retained";
+    } else outcome.success = true;
+    if (!outcome.success) r.report(outcome.description);
+    return outcome;
+}
+
 mel::RequestFor<ir::Return> ChannelCore::config_set(const ir::ConfigSetCommand& command) {
     // Must precede parsing, operation locks and callback admission, including
     // cross-provider callbacks: a rejection must not recursively send status.
@@ -574,7 +676,10 @@ mel::RequestFor<ir::Return> ChannelCore::config_set(const ir::ConfigSetCommand& 
     {
         std::lock_guard operation(runtime_->operations);
         if (is_detached()) return failed<ir::Return>(mel::ErrorCode::InvalidState, "channel is detached");
-        if (!runtime_->legacy_image) outcome = configure_locked({}); // do not parse an unsupported operation
+        if (runtime_->timing_device) {
+            const auto parsed = parse_image_timing(command.getConfig());
+            outcome = parsed ? configure_timing_locked(parsed.value()) : ConfigurationOutcome::failure(parsed.error());
+        } else if (!runtime_->legacy_image) outcome = configure_locked({}); // do not parse an unsupported operation
         else {
             const auto parsed = parse_camera_config(command.getConfig());
             outcome = parsed ? configure_locked(parsed.value()) : ConfigurationOutcome::failure(parsed.error());

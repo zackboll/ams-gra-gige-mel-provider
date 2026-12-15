@@ -134,6 +134,139 @@ struct StreamTopology {
     std::vector<ImageProductDescriptor> products;
 };
 
+/// @brief Effective timing of one logical Image product (GIGE-MEL-MSTREAM-007).
+/// Keyed by product even when native controls are shared, so a snapshot keeps
+/// independent actual values per product. Not a geometry or format change.
+struct ProductTiming {
+    ImageProductId product;            ///< Exact admitted product identity, never an index.
+    std::uint32_t frame_rate_hz{};     ///< Positive integer frames per second.
+    std::chrono::nanoseconds exposure{}; ///< Positive integration duration.
+    bool operator==(const ProductTiming&) const = default;
+};
+
+/// Complete timing for every admitted product; entry order carries no meaning.
+using ImageTimingSnapshot = std::vector<ProductTiming>;
+/// Upper bound on products in one snapshot (matches the provider topology limit).
+inline constexpr std::size_t max_timing_products = 32;
+
+/// @brief Sharing scope of one timing field, declared explicitly by the profile.
+/// Every value is readable; `fixed` cannot change through this interface.
+enum class TimingControl {
+    fixed,     ///< Read-only for configuration.
+    device,    ///< One value shared by every product of the device.
+    transport, ///< One value shared by the products of a transport.
+    product    ///< Independently writable for this product.
+};
+
+/// Immutable per-product scopes for rate and exposure, which may differ.
+struct ProductTimingSupport {
+    ImageProductId product;
+    TimingControl frame_rate{TimingControl::fixed};
+    TimingControl exposure{TimingControl::fixed};
+};
+
+/// Complete declaration: exactly one entry per admitted product.
+using ImageTimingSupport = std::vector<ProductTimingSupport>;
+
+/// Find a product's entry by exact identity, or null.
+inline const ProductTiming* find_image_timing(const ImageTimingSnapshot& snapshot, ImageProductId id) {
+    const auto found = std::ranges::find(snapshot, id, &ProductTiming::product);
+    return found == snapshot.end() ? nullptr : &*found;
+}
+
+/// Overlay only timing on a private copy used for a receiver run.
+inline void set_image_timing(ImageProductDescriptor& image, const ImageTimingSnapshot& timing) {
+    if (const auto* value = find_image_timing(timing, image.id)) {
+        image.configuration.frame_rate_hz = value->frame_rate_hz;
+        image.configuration.exposure = value->exposure;
+    }
+}
+
+inline bool same_image_timing(const ImageTimingSnapshot& a, const ImageTimingSnapshot& b) {
+    return a.size() == b.size() && std::ranges::all_of(a, [&](const auto& entry) {
+        const auto* other = find_image_timing(b, entry.product);
+        return other && *other == entry;
+    });
+}
+
+/// Validate a complete declaration for an already validated fixed topology.
+/// A device-scoped control covers all products; a transport-scoped control
+/// covers every product on its transport. Rate and exposure are independent.
+inline Status validate_image_timing_support(const StreamTopology& topology, const ImageTimingSupport& support) {
+    if (topology.streams.size() < 2 || support.size() != topology.products.size() || support.size() > max_timing_products)
+        return Error{ErrorCode::invalid_argument, "Timing support requires a bounded, complete multi-transport topology"};
+    for (const auto& image : topology.products) {
+        const auto entry = std::ranges::find(support, image.id, &ProductTimingSupport::product);
+        if (entry == support.end() || std::ranges::count(support, image.id, &ProductTimingSupport::product) != 1)
+            return Error{ErrorCode::invalid_argument, "Timing support must name each admitted product exactly once"};
+        for (const auto field : {&ProductTimingSupport::frame_rate, &ProductTimingSupport::exposure}) {
+            const auto scope = (*entry).*field;
+            using enum TimingControl;
+            if (scope != fixed && scope != device && scope != transport && scope != product)
+                return Error{ErrorCode::invalid_argument, "Unknown timing control scope"};
+            if (scope != device && scope != transport) continue;
+            for (const auto& peer : topology.products) {
+                if (scope == transport && peer.source != image.source) continue;
+                const auto other = std::ranges::find(support, peer.id, &ProductTimingSupport::product);
+                if (other == support.end() || (*other).*field != scope)
+                    return Error{ErrorCode::invalid_argument, "Inconsistent shared timing control scope"};
+            }
+        }
+    }
+    return {};
+}
+
+/// Validate identities, positive values and sharing, using admitted support.
+/// Pass fresh actual values as `baseline` when validating changes to fixed fields.
+inline Status validate_image_timing(const StreamTopology& topology, const ImageTimingSupport& support,
+                                    const ImageTimingSnapshot& snapshot, const ImageTimingSnapshot* baseline = nullptr) {
+    if (snapshot.size() != topology.products.size())
+        return Error{ErrorCode::invalid_argument, "Timing snapshot must contain every admitted product"};
+    for (const auto& image : topology.products) {
+        const auto* value = find_image_timing(snapshot, image.id);
+        if (!value || std::ranges::count(snapshot, image.id, &ProductTiming::product) != 1)
+            return Error{ErrorCode::invalid_argument, "Timing snapshot has missing, duplicate or unknown product IDs"};
+        if (!value->frame_rate_hz || value->exposure.count() <= 0)
+            return Error{ErrorCode::invalid_argument, "Frame rate and exposure must be positive"};
+    }
+    for (const auto& entry : support) {
+        const auto& value = *find_image_timing(snapshot, entry.product);
+        const auto differs = [&](const ProductTiming& other, bool rate) {
+            return rate ? other.frame_rate_hz != value.frame_rate_hz : other.exposure != value.exposure;
+        };
+        for (const bool rate : {true, false}) {
+            const auto scope = rate ? entry.frame_rate : entry.exposure;
+            if (scope == TimingControl::fixed && baseline) {
+                const auto* prior = find_image_timing(*baseline, entry.product);
+                if (!prior || differs(*prior, rate))
+                    return Error{ErrorCode::invalid_argument, "Requested change to a read-only timing field"};
+            }
+            if (scope != TimingControl::device && scope != TimingControl::transport) continue;
+            const auto source = std::ranges::find(topology.products, entry.product, &ImageProductDescriptor::id)->source;
+            for (const auto& peer : topology.products) {
+                if ((scope == TimingControl::device || peer.source == source) && differs(*find_image_timing(snapshot, peer.id), rate))
+                    return Error{ErrorCode::invalid_argument, "Conflicting values for a shared timing control"};
+            }
+        }
+    }
+    return {};
+}
+
+/// Optional stopped-state configuration on the same opened ICameraDevice.
+/// Support is immutable and I/O-free. Readback verifies the immutable native
+/// layout as well as timing. Apply enforces ownership, native constraints and
+/// access; it never starts acquisition, rolls back, or reports requested values
+/// as readback. Read back after any attempted apply, including an error or throw.
+/// The adapter must freeze the observed timing into subsequent runs and reject
+/// unexpected drift at native start without silently adopting it.
+class IMultiImageTimingConfiguration {
+public:
+    virtual ~IMultiImageTimingConfiguration() = default;
+    virtual const ImageTimingSupport& image_timing_support() const noexcept = 0;
+    virtual Result<ImageTimingSnapshot> read_image_timing() const = 0;
+    virtual Status apply_image_timing(const ImageTimingSnapshot& desired) = 0;
+};
+
 /// Reject empty selections and duplicate transport IDs before any setup.
 inline Status validate_stream_selection(std::span<const StreamId> selected) {
     if (selected.empty()) return Error{ErrorCode::invalid_argument, "Select at least one transport stream"};

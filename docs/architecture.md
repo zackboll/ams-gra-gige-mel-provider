@@ -349,6 +349,13 @@ is separate. There is no provider payload decoder, deinterleaving or conversion.
 
 ### SDK adapter and camera profile
 
+GIGE-MEL-MSTREAM-007 keeps the admitted `StreamTopology` immutable and
+separately publishes an immutable, product-keyed actual timing snapshot under
+`state_mutex`. A configuration transaction runs under `operations` with no
+state, routing or callback lock held across native I/O. Every new receiver run
+overlays the snapshot on private product copies; active runs never change. See
+the [timing design](tasks/GIGE-MEL-MSTREAM-007-design.md).
+
 An SDK adapter answers “how do I perform this operation with this library?” A camera profile answers “which features, units, constraints, and ordering does this camera model require?” Those concerns should remain separate as real cameras are added.
 
 The internal device interface uses a typed `CameraConfiguration`. GIGE-MEL-024 extracts SDK-free policy into `src/profiles/mono_free_running.hpp/.cpp`, compiled by the internal `gige_mel_camera_profiles` target. GIGE-MEL-025 adds `src/device_features.hpp` and shared orchestration in `mono_free_running_device.hpp/.cpp`: feature aliases, fresh snapshots, configuration write plans and actual readback now use typed, owned values without SDK handles. Pure profile and recording-service tests run in the default build.

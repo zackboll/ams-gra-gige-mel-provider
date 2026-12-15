@@ -11,6 +11,9 @@
 #include <iostream>
 #include <map>
 #include <cmath>
+#include <condition_variable>
+#include <fstream>
+#include <variant>
 
 namespace ir = ams::iface::irmel;
 namespace mel = ams::iface::mel;
@@ -1155,8 +1158,28 @@ void product_optics(bool geometry_only = false) {
     CHECK(ownership(overflow, 0).starts == 1 && r->legacy_optics_calls == 0);
 }
 } // namespace
+#include "provider_timing_tests.inc"
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "timing") {
+        const std::pair<const char*, void (*)()> tests[]{
+            {"timing admission, strict schema, scopes and no native effects on rejection", timing_tests::admission_and_validation},
+            {"timing stopped transaction, authoritative readback, correlation and Health", timing_tests::stopped_transaction},
+            {"timing partial failures, quantization, invalid readback and explicit recovery", timing_tests::failures_and_recovery},
+            {"timing prepared ownership, Stack/task exclusion, restart freeze and fence",
+             [] { timing_tests::acquisition_integration(false); }},
+            {"timing whole-group ownership, restart freeze and unresolved fence",
+             [] { timing_tests::acquisition_integration(true); }},
+            {"timing independent restart and native drift refusal", timing_tests::independent_restart_and_drift},
+            {"timing concurrency, Health during apply/readback and callback reentry", timing_tests::concurrency},
+        };
+        for (const auto& [name, test] : tests) {
+            try { test(); std::cout << "PASS " << name << '\n'; }
+            catch (const std::exception& e) { std::cerr << "FAIL " << name << ": " << e.what() << '\n'; return 1; }
+        }
+        std::cout << "MSTREAM007_TIMING_COMPLETE 7 scenarios\n";
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "prepared") {
         try {
             for (bool whole_group : {false, true}) {

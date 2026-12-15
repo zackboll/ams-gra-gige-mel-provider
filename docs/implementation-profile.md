@@ -1,5 +1,17 @@
 # Experimental image-stream profile, version 0.1
 
+## Multi-image timing configuration (GIGE-MEL-MSTREAM-007)
+
+C2 ConfigSet accepts the provider-defined `gige-mel.multi-image-timing` v1
+snapshot only for devices with the timing companion, while every Image, Stack
+and task acquisition is retired and native ownership is resolved. Actual
+readback, configuration validity and per-product timing are reported through
+Health detailed status. The next explicit enable freezes the actual timing;
+FrameHeader integration time follows it. Geometry, representation, identities
+and payload are unchanged; there is no live configuration. Evidence: SDK-free
+recording and one controlled Aravis wire profile. See the
+[configuration schema](configuration.md#multi-image-timing-schema-version-1).
+
 ## Explicit whole-group retirement (GIGE-MEL-MSTREAM-006)
 
 The same standard Image subscriptions support an explicitly declared complete

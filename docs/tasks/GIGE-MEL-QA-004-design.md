@@ -65,6 +65,10 @@ MSTREAM-005 extends `aravis-auxiliary-payload` in place: the fixed contract
 requires the prepared-batch path marker before its existing completion line.
 The earlier multipart/live-join scenarios are still run and the total remains
 13 targets. See [prepared acquisition evidence](GIGE-MEL-MSTREAM-005-validation.md#aravis-loopback).
+MSTREAM-007 likewise adds a third required marker,
+`PASS native multi-image timing: ...`, after the MSTREAM-006 finalizer marker
+in the same target; no target or registration is added. See the
+[timing evidence](GIGE-MEL-MSTREAM-007-validation.md#controlled-aravis-wire-qualification).
 
 ### Build check before execution
 

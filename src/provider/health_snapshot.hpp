@@ -27,6 +27,10 @@ struct HealthSnapshot {
     std::size_t prepared_receivers{}, image_subscriptions{}, faulted_image_subscriptions{}, image_clock_faults{};
     bool prepared_whole_group{false};
     std::optional<backend::PreparedRetirementState> prepared_retirement_state;
+    // Multi-image timing: immutable snapshot pointer captured with validity.
+    // Never current while a transaction is in progress or validity is false.
+    bool timing_supported{false}, timing_applying{false};
+    std::shared_ptr<const backend::ImageTimingSnapshot> timing;
 };
 
 /// Build the fixed two-item software-state test catalogue (no hardware BIT).

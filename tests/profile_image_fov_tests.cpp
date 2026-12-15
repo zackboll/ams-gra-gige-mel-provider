@@ -3,6 +3,7 @@
 #include <irmel/library/image/ImageChannel.h>
 #include <irmel/library/irmel-types/ImageListener.h>
 #include "profiles/navigation_handler.hpp"
+#include "profiles/image_timing.hpp"
 #include "selection/profile_loader.hpp"
 #include "support/module_unload_probe.hpp"
 #include "support/profile_fov_backend.hpp"
@@ -59,7 +60,7 @@ void module_and_bridge() {
         CHECK(!p::retain_image_field_of_view(take(loaded.profile->open(cognex_features))));
     }
 
-    struct Case { const char* path; bool navigation, fov, product{}; };
+    struct Case { const char* path; bool navigation, fov, product{}, timing{}; };
     for (const auto& c : {Case{GIGE_MEL_TEST_PROFILE_DIR "/librate_limited_profile.so", false, false},
                           Case{GIGE_MEL_TEST_PROFILE_DIR "/libnavigation_record_profile.so", true, false},
                           Case{optics_module, false, true},
@@ -67,7 +68,9 @@ void module_and_bridge() {
                           Case{product_module, false, false, true},
                           Case{GIGE_MEL_TEST_PROFILE_DIR "/libvirtual_product_navigation_profile.so", true, false, true},
                           Case{GIGE_MEL_TEST_PROFILE_DIR "/libvirtual_product_legacy_profile.so", false, true, true},
-                          Case{GIGE_MEL_TEST_PROFILE_DIR "/libvirtual_product_all_profile.so", true, true, true}}) {
+                          Case{GIGE_MEL_TEST_PROFILE_DIR "/libvirtual_product_all_profile.so", true, true, true},
+                          Case{GIGE_MEL_TEST_PROFILE_DIR "/libvirtual_timing_profile.so", false, false, false, true},
+                          Case{GIGE_MEL_TEST_PROFILE_DIR "/libvirtual_timing_all_profile.so", true, true, true, true}}) {
         std::shared_ptr<const p::ICameraProfileState> state;
         {
             auto loaded = take(s::load_profile_module(c.path));
@@ -83,6 +86,22 @@ void module_and_bridge() {
         CHECK((nav != nullptr) == c.navigation);
         CHECK(static_cast<bool>(fov) == c.fov);
         CHECK(static_cast<bool>(product) == c.product);
+        const auto* timing = p::image_timing_handler(*state);
+        CHECK((timing != nullptr) == c.timing);
+        if (timing) {
+            // Forwarded through the host wrapper while the module is pinned.
+            const auto& support = timing->image_timing_support();
+            CHECK(support.size() == 2 && support[0].frame_rate == b::TimingControl::device &&
+                  support[1].exposure == b::TimingControl::device);
+            auto native = fx::features();
+            p::ImageTimingAccess access{native, {}, [] { return b::Status{}; }, [](auto) { return b::Status{}; }};
+            const auto actual = take(timing->read_image_timing(access));
+            CHECK(actual.size() == 2 && actual[0].frame_rate_hz == fx::initial.frame_rate_hz && actual[1].exposure == fx::initial.exposure);
+            const b::ImageTimingSnapshot desired{{{100}, 50, 1000us}, {{200}, 50, 1000us}};
+            CHECK(timing->apply_image_timing(access, desired));
+            const auto after = take(timing->read_image_timing(access));
+            CHECK(after == desired && native.writes().size() == 2);
+        }
         if (nav) {
             b::NavigationReport report{};
             report.state = b::NavigationSolutionState::gps;

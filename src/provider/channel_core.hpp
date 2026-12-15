@@ -180,6 +180,8 @@ protected:
      */
     ConfigurationOutcome configure_locked(const backend::CameraConfiguration& requested, bool profile_valid = true);
 
+    ConfigurationOutcome configure_timing_locked(const backend::ImageTimingSnapshot& requested);
+
     /// Parse a complete schema-v1 snapshot, serialize configuration, then prepare
     /// a ready Return or error future and attempt inline C2 status dispatch.
     /// Reentry, closing and detached rejection send no status. Detach may suppress

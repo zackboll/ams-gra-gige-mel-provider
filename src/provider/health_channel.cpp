@@ -167,6 +167,20 @@ private:
         add("callback_failures", std::to_string(s.statistics.callback_failures));
         add("stream_failures", std::to_string(s.statistics.stream_failures));
         add("last_error_history", s.statistics.last_error);
+        if (s.timing_supported) {
+            // Bounded by the admitted product count (at most 32). Values are
+            // current only when valid and no transaction is in progress.
+            const bool current = s.configuration_valid && !s.timing_applying && s.timing;
+            add("image_timing_state", s.timing_applying ? "applying" : current ? "current" : "invalid");
+            add("image_timing_products", s.timing && !s.timing_applying ? std::to_string(s.timing->size()) : "0");
+            // No values while a native transaction may be partially applied.
+            if (s.timing && !s.timing_applying) for (const auto& entry : *s.timing) {
+                const auto prefix = std::string(current ? "image_timing." : "image_timing_historical.") +
+                    std::to_string(entry.product.value);
+                add((prefix + ".frame_rate_hz").c_str(), std::to_string(entry.frame_rate_hz));
+                add((prefix + ".exposure_ns").c_str(), std::to_string(entry.exposure.count()));
+            }
+        }
         if (s.prepared) {
             add("image_coordination", s.prepared_whole_group ? "prepared_whole_group" : "prepared_all_receivers");
             add("prepared_receivers_owned", std::to_string(s.prepared_receivers));

@@ -184,6 +184,23 @@ outcome. Cleanup failure diagnostics remain appended to `last_error_history`
 even if another diagnostic is reported. Repeated disable and Control replacement
 do not clear the fence; retire the manager to close the open device.
 
+### Multi-image timing fields
+
+Only devices with the `IMultiImageTimingConfiguration` companion append these
+fields (GIGE-MEL-MSTREAM-007), after the prepared fields if any:
+
+| Name | Value / meaning |
+| --- | --- |
+| `gige_mel.image_timing_state` | `current` (valid actual timing), `applying` (a transaction may be partially applied), or `invalid` |
+| `gige_mel.image_timing_products` | Number of per-product entries in this report: admitted count, or `0` while applying |
+| `gige_mel.image_timing.<id>.frame_rate_hz` | Actual integer Hz for logical product `<id>`; present only when `current` |
+| `gige_mel.image_timing.<id>.exposure_ns` | Actual integration nanoseconds; present only when `current` |
+| `gige_mel.image_timing_historical.<id>.*` | The same two values from the last valid snapshot, only when `invalid`; diagnostic history, not current |
+
+At most 32 products are reported. One immutable snapshot is captured with
+validity and generation, so a report never mixes snapshots. These are the
+provider's last authoritative readback, not a live camera probe.
+
 Core configuration/ownership facts and diagnostic text are captured under the
 runtime state mutex. The current acquisition's failure flag is sampled atomically
 through a state-mutex-protected weak acquisition link. Counters are independent

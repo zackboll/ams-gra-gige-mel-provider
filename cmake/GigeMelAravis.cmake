@@ -203,7 +203,9 @@ if(BUILD_TESTING)
   set_tests_properties(aravis_selected_timing PROPERTIES TIMEOUT 45 RESOURCE_LOCK gige_gvcp_loopback_3956)
   add_test(NAME aravis_auxiliary_payload COMMAND aravis_multistream_contract_tests auxiliary)
   add_test(NAME aravis_product_image_fov COMMAND aravis_multistream_contract_tests optics)
-  set_tests_properties(aravis_auxiliary_payload aravis_product_image_fov PROPERTIES TIMEOUT 45 RESOURCE_LOCK gige_gvcp_loopback_3956)
+  set_tests_properties(aravis_product_image_fov PROPERTIES TIMEOUT 45 RESOURCE_LOCK gige_gvcp_loopback_3956)
+  # Includes the GIGE-MEL-MSTREAM-007 native timing path and its marker.
+  set_tests_properties(aravis_auxiliary_payload PROPERTIES TIMEOUT 60 RESOURCE_LOCK gige_gvcp_loopback_3956)
   set_tests_properties(aravis_multistream_contract PROPERTIES TIMEOUT 90 RESOURCE_LOCK gige_gvcp_loopback_3956)
 
   # GIGE-MEL-018: OPT-IN physical-camera MEL test. Default OFF; hosted CI

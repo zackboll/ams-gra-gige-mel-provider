@@ -5,6 +5,7 @@
 // stay in aravis_backend.cpp. Never installed.
 #include "aravis_native.hpp"
 #include "profiles/camera_profile.hpp"
+#include "profiles/image_timing.hpp"
 
 #include <atomic>
 #include <mutex>
@@ -62,6 +63,11 @@ struct DeviceCore {
     std::shared_ptr<std::atomic<std::size_t>> image_bytes;
     std::optional<profiles::NativeImagePlan> image_plan;
     StreamTopology topology;
+    // MSTREAM-007: optional profile timing policy on the selected state (null
+    // when absent). Last observed timing is frozen into each subsequent run and
+    // verified unchanged at start. D guards both.
+    const profiles::IProfileImageTiming* timing_policy{};
+    std::optional<ImageTimingSnapshot> admitted_timing;
     bool setup_fenced{false}; // independent of command uncertainty/control loss
     std::optional<Error> setup_fault;
     Acquisition acquisition{Acquisition::none};
@@ -85,6 +91,8 @@ Error uncertain_refusal(const DeviceCore& core, const std::string& what);
 Status stop_command_locked(DeviceCore& core, const char* recovered_by);
 void retire_locked(DeviceCore& core, bool closing, std::optional<Error>* close_failure = nullptr) noexcept;
 Status discover_native_images_locked(DeviceCore& core);
+Result<ImageTimingSnapshot> read_image_timing_locked(DeviceCore& core);
+Status apply_image_timing_locked(DeviceCore& core, const ImageTimingSnapshot& desired);
 Error setup_refusal(const DeviceCore& core);
 Result<std::vector<std::unique_ptr<IFrameStream>>> start_native_images_locked(
     const std::shared_ptr<DeviceCore>& core, std::span<const StreamId> selected, std::uint64_t generation);

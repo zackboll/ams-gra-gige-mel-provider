@@ -343,6 +343,26 @@ MEL provider cannot enable a complete batch at once. See the
 
 ## Matched-C++ dynamic modules, v1 (GIGE-MEL-035)
 
+## Optional image timing policy (GIGE-MEL-MSTREAM-007)
+
+A fixed-plan state may also implement
+[`IProfileImageTiming`](../src/profiles/image_timing.hpp). It declares the
+exact timing scopes, reads complete actual timing with checked unit conversion
+and applies a validated complete snapshot through the borrowed
+`ImageTimingAccess` (typed features, optional checked transport selection,
+connection check and before-write guard, valid only for the call). Name the
+native features, units, required modes and order in the profile. Do not
+assume a stream selector also selects timing, infer scope from receivers,
+derive exposure from rate, normalize modes, or round silently. Validate every
+relationship before writing and recheck fresh bounds before each setter. The
+loader forwards it with navigation and both FOV companions; `image_timing.hpp`
+is in the build-identity closure, so rebuild modules. The descriptor and
+interface revision are unchanged. The device-wide
+[fixture policy](../examples/profile_module/fixture_timing_policy.hpp) is an
+example, not a camera fact.
+
+## Matched-C++ dynamic modules, v1 (GIGE-MEL-035)
+
 The [native deployment](native-deployment.md) factory can select one explicitly
 configured trusted module per named instance in deployment schema v2. This
 does not change the module's v1 discovery descriptor or interface revision.

@@ -5,6 +5,11 @@ operation-by-operation status and evidence. This roadmap keeps milestone history
 and sequencing; see [current status](status.md) for audited backend boundaries
 and [Qualification Evidence](qualification-evidence.md) for original runs.
 
+GIGE-MEL-MSTREAM-007 adds [multi-image timing configuration](tasks/GIGE-MEL-MSTREAM-007-design.md)
+through the existing C2 ConfigSet with a provider-defined schema, explicit
+profile timing scopes and authoritative readback. No MEL declaration, channel
+family, geometry/representation change or live configuration is added.
+
 GIGE-MEL-DEPLOY-002 adds [opt-in native installation](native-deployment.md) and
 explicit matched-profile paths in schema v2. This is a packaging and offline
 selection increment, not a new MEL surface or hardware/time qualification.

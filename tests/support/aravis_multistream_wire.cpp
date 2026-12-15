@@ -57,8 +57,12 @@ std::string xml() {
  <IntSwissKnife Name="ImageBank"><pVariable Name="S">ArvGevStreamChannelSelector</pVariable><Formula>S * 64</Formula></IntSwissKnife>
  <Integer Name="TLParamsLocked"><Value>0</Value></Integer>
  <String Name="AcquisitionMode"><Value>Continuous</Value></String>
- <Float Name="AcquisitionFrameRate"><Value>50.0</Value></Float>
- <Float Name="ExposureTime"><Value>1000.0</Value></Float>
+ <Integer Name="RateValue"><pValue>RateReg</pValue><Min>1</Min><Max>200</Max></Integer>
+ <Integer Name="ExposureValue"><pValue>ExposureReg</pValue><Min>1000</Min><Max>1000000000</Max></Integer>
+ <Converter Name="AcquisitionFrameRate"><FormulaTo>FROM</FormulaTo><FormulaFrom>TO</FormulaFrom>
+  <pValue>RateValue</pValue><Unit>Hz</Unit></Converter>
+ <Converter Name="ExposureTime"><FormulaTo>ROUND(FROM * 1000)</FormulaTo><FormulaFrom>TO / 1000.0</FormulaFrom>
+  <pValue>ExposureValue</pValue><Unit>us</Unit></Converter>
  <Command Name="AcquisitionStart"><pValue>AcquisitionReg</pValue><CommandValue>1</CommandValue></Command>
  <Command Name="AcquisitionStop"><pValue>AcquisitionReg</pValue><CommandValue>0</CommandValue></Command>
  <Enumeration Name="PixelFormat"><EnumEntry Name="Mono16"><Value>17825799</Value></EnumEntry>
@@ -75,6 +79,8 @@ std::string xml() {
     };
     add("SelectorReg", selector, false, true);
     add("AcquisitionReg", acquisition, false, true);
+    add("RateReg", rate_register, false, true);
+    add("ExposureReg", exposure_register, false, true);
     constexpr std::array names{"Width", "Height", "FormatReg", "PayloadSize", "EndianReg", "OffsetX", "OffsetY"};
     for (std::size_t i = 0; i < names.size(); ++i) add(names[i], bank + static_cast<std::uint32_t>(i * 4), true, false);
     return s + "</RegisterDescription>";
@@ -122,6 +128,8 @@ Camera::Camera(std::array<Image, 2> images, bool multipart, Timing timing, Seque
     set(0x904, 2);
     set(0x938, 3000);
     set(0x940, 1000000000);
+    set(rate_register, 50);
+    set(exposure_register, 1000000);
     control_.bind(loopback, gvcp_port);
     // Global broadcast is needed by pinned discovery. Respond only to a
     // loopback peer and only from the loopback control endpoint.
@@ -163,10 +171,14 @@ Camera::Ack Camera::write(std::uint32_t address, std::uint32_t value) {
         (f == Fault::ignore_port_one && address == port(1) && value != 0) ||
         (f == Fault::ignore_clear_one && address == port(1) && value == 0);
     const bool allowed = (address == ccp || get<std::uint32_t>(memory_, ccp) != 0) &&
-        !(sequencing_ == Sequencing::stopped_only && acquiring && channel_change) && !(stop && f == Fault::reject_stop);
+        !(sequencing_ == Sequencing::stopped_only && acquiring && channel_change) && !(stop && f == Fault::reject_stop) &&
+        !(address == exposure_register && f == Fault::reject_exposure) &&
+        !((address == rate_register || address == exposure_register) && acquiring); // fixture: stopped-only timing
     const bool drop = allowed && stop && f == Fault::drop_stop_ack;
     writes_.push_back({address, value, allowed && !ignore, acquiring, !drop});
-    if (allowed && !ignore) put(std::span(memory_), address, value);
+    // Quantization model: a device that stores exposure in 10 us steps.
+    const auto stored = address == exposure_register && f == Fault::quantize_exposure ? value / 10000 * 10000 : value;
+    if (allowed && !ignore) put(std::span(memory_), address, stored);
     return drop ? Ack::dropped : allowed ? Ack::accepted : Ack::rejected;
 }
 

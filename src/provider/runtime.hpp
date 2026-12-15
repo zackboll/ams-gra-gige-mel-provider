@@ -66,6 +66,12 @@ struct Runtime {
     bool initialized{false};
     bool configuration_valid{false};
     backend::StreamTopology topology; // immutable after admission
+    backend::IMultiImageTimingConfiguration* timing_device{}; // borrowed from immutable device
+    backend::ImageTimingSupport timing_support; // immutable admitted declaration
+    // operations for readers that start runs, state_mutex for Health. Invalid
+    // configurations retain the last valid snapshot only as historical state.
+    std::shared_ptr<const backend::ImageTimingSnapshot> actual_timing;
+    bool timing_in_progress{false}; // state_mutex; no current actual during native writes
     bool legacy_image{false}; // one transport/product, both compatibility IDs
     // Admitted once, before discovery, fixed for this initialized manager.
     backend::ImageReceiverCoordination image_coordination{backend::ImageReceiverCoordination::IndependentReceivers};

@@ -14,6 +14,65 @@ that binds a MEL instance before opening its device. That file cannot send comma
 
 See also: <!-- subpage --> [ModeCmd and commanded Standby](mode-command.md).
 
+## Multi-image timing, schema version 1
+
+GIGE-MEL-MSTREAM-007 adds a second, distinct **provider-defined** schema on the
+same C2 `ConfigSetCommand`. It is accepted only when the opened device
+implements `IMultiImageTimingConfiguration`; otherwise ConfigSet keeps the
+behavior below (fixed products: `ErrorCode::Unsupported`). It never changes
+geometry, offsets, representation, payload layout, product identity or
+transport mapping. See the [design](tasks/GIGE-MEL-MSTREAM-007-design.md).
+
+```json
+{
+  "schema": "gige-mel.multi-image-timing",
+  "version": 1,
+  "products": [
+    { "product_id": 100, "frame_rate_hz": 20, "exposure_ns": 1000000 },
+    { "product_id": 200, "frame_rate_hz": 20, "exposure_ns": 2000000 },
+    { "product_id": 300, "frame_rate_hz": 20, "exposure_ns": 1000000 }
+  ]
+}
+```
+
+This [example](../examples/multi-image-timing.json) is valid only for the
+SDK-free recording fixture, which declares one device-wide rate, one exposure
+shared by transport 0 (products 100 and 300) and an independent exposure for
+product 200. It describes no detector.
+
+Parsing uses the same private SAX conventions and limits: 4096 bytes, one
+complete object, decoded duplicate/unknown names rejected, integer tokens only,
+checked `uint32_t`/nanosecond ranges before narrowing, at most 32 products, and
+no defaults or patches. `schema`, `version` and a nonempty `products` array
+are required; each product needs exactly `product_id`, `frame_rate_hz` (≥ 1)
+and `exposure_ns` (≥ 1). Array order means nothing; products are matched only
+by ID. Missing, duplicate and unknown IDs are rejected. No feature names,
+registers, SDK commands, schedule or history exist.
+
+The snapshot must satisfy every declared relationship. A `device` or
+`transport` scope requires equal values for all its products; a `fixed` field
+cannot change; conflicting shared values are rejected, never reconciled.
+
+| Timing ConfigSet outcome | Future | Terminal status / reason |
+| --- | --- | --- |
+| Applied, complete valid readback equals request | `Return::Success` | Accepted |
+| Schema/structure, identity, scope or read-only violation | `InvalidParameters` | Rejected / InvalidInputParameter |
+| Unknown schema/version, or no timing companion | `Unsupported` | Rejected / CapabilityUnavailable |
+| Acquisition, Stack, task, preparing group, unresolved native fence | `InvalidState` | Rejected / StateOrSettings |
+| Apply `invalid_argument`/`unsupported` with valid readback | `Return::Fail` | Rejected with that reason |
+| Valid readback differs (quantized or partial) | `Return::Fail` | Rejected / Other |
+| Apply transport/state failure or exception, or failed/invalid readback | Mapped error | Rejected; apply error first, readback appended |
+| Callback reentry, detached channel, closing Control | `InvalidState` | No status |
+
+After any attempted apply, the provider reads back, advances the generation
+and publishes the complete actual snapshot if valid; otherwise configuration
+is invalid and Image enable fails until a new complete transaction succeeds.
+Configuration never starts or stops acquisition. Disable every product (the
+last disable retires prepared groups), submit, check the result, then enable.
+Each new receiver run freezes the actual snapshot; FrameHeader integration time
+reports it. Inspect actual timing through the Health detailed status
+([fields](health-status.md#multi-image-timing-fields)).
+
 ## Schema version 1
 
 A complete working payload is:

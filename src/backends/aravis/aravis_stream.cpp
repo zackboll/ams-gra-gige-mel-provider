@@ -438,7 +438,11 @@ Error setup_refusal(const DeviceCore& core) {
 
 Status discover_native_images_locked(DeviceCore& core) {
     auto plan = core.policy->native_image_plan();
-    if (!plan) return {};
+    if (!plan) {
+        if (profiles::image_timing_handler(*core.policy))
+            return fail(ErrorCode::unsupported, "Profile timing configuration requires a fixed native image plan");
+        return {};
+    }
     if (!ARV_IS_GV_DEVICE(core.device.get()) || plan->transports.empty() ||
         plan->transports.size() > maximum_image_transports)
         return fail(ErrorCode::unsupported, "The profile needs a bounded GigE native image transport plan");
@@ -466,16 +470,105 @@ Status discover_native_images_locked(DeviceCore& core) {
         for (const auto& c : entry.components) topology.products.push_back(c.image);
     }
     if (auto valid = validate_stream_topology(topology); !valid) return valid;
+    // Optional timing companion: requires an explicitly declared multi-
+    // transport scope over this exact topology. Its absence preserves fixed
+    // timing and every existing rejection.
+    const auto* timing = profiles::image_timing_handler(*core.policy);
+    if (timing) {
+        if (auto valid = validate_image_timing_support(topology, timing->image_timing_support()); !valid)
+            return fail(ErrorCode::unsupported, "Invalid profile timing declaration: " + valid.error().message);
+        core.timing_policy = timing;
+    }
     for (const auto& entry : plan->transports) {
         if (auto verified = with_channel(core, entry.channel, [&](AravisDeviceFeatures& selected) {
                 return core.policy->verify_native_image(selected, entry);
             }); !verified) return verified;
     }
     if (core.lost()) return control_loss_error();
+    if (timing) {
+        // read_image_timing_locked validates against the admitted topology and
+        // plan; publish neither unless the admission readback is valid.
+        core.topology = topology;
+        core.image_plan = plan;
+        auto actual = read_image_timing_locked(core);
+        if (!actual) {
+            core.topology = {};
+            core.image_plan.reset();
+            core.timing_policy = nullptr;
+            return actual.error();
+        }
+        core.admitted_timing = std::move(actual).value();
+    }
     core.image_bytes = std::make_shared<std::atomic<std::size_t>>(0);
     core.topology = std::move(topology);
     core.image_plan = std::move(plan);
     return {};
+}
+
+namespace {
+// Borrowed access for one profile timing call. Selection is offered only with
+// the existing checked save/select/restore and only for transports in the
+// admitted plan. No receiver, destination or acquisition command is involved.
+template <class Operation>
+auto with_timing_access(DeviceCore& core, Operation operation) {
+    AravisDeviceFeatures features(core.device.get());
+    profiles::ImageTimingAccess access{features,
+        [&core](StreamId source, const std::function<Status(device_features::IDeviceFeatures&)>& op) -> Status {
+            const auto entry = std::ranges::find(core.image_plan->transports, source, &profiles::NativeImageTransport::source);
+            if (entry == core.image_plan->transports.end()) return fail(ErrorCode::invalid_argument, "Unknown timing transport");
+            return with_channel(core, entry->channel, [&](AravisDeviceFeatures& selected) { return op(selected); });
+        },
+        [&core]() -> Status { return core.lost() ? Status(control_loss_error()) : Status{}; },
+        [&core](std::string_view feature) -> Status {
+            if (core.lost()) return control_loss_error();
+            if (core.hooks && core.hooks->before_write) core.hooks->before_write(feature, core.device.get());
+            return core.lost() ? Status(control_loss_error()) : Status{};
+        }};
+    return operation(access);
+}
+
+Status timing_admission(const DeviceCore& core) {
+    if (core.lost()) return control_loss_error();
+    if (!core.device) return fail(ErrorCode::disconnected, "Aravis device is logically closed");
+    if (!core.timing_policy || !core.image_plan) return fail(ErrorCode::unsupported, "The profile declares no timing configuration");
+    if (core.setup_fenced) return setup_refusal(core);
+    return {};
+}
+} // namespace
+
+// Device lock held. Fresh, validated, complete readback; read-only.
+Result<ImageTimingSnapshot> read_image_timing_locked(DeviceCore& core) {
+    if (auto ok = timing_admission(core); !ok) return ok.error();
+    auto actual = with_timing_access(core, [&](profiles::ImageTimingAccess& access) {
+        return core.timing_policy->read_image_timing(access);
+    });
+    if (!actual) return actual.error();
+    if (core.setup_fenced) return setup_refusal(core); // selector restoration failure during the read
+    if (auto valid = validate_image_timing(core.topology, core.timing_policy->image_timing_support(), actual.value()); !valid)
+        return fail(ErrorCode::io_error, "Profile timing readback is invalid: " + valid.error().message);
+    return actual;
+}
+
+// Device lock held. Requires no receiver and no unresolved command. Never
+// starts, stops or creates a receiver; the caller reads back afterwards.
+Status apply_image_timing_locked(DeviceCore& core, const ImageTimingSnapshot& desired) {
+    if (auto ok = timing_admission(core); !ok) return ok;
+    if (!core.active.empty())
+        return fail(ErrorCode::invalid_state, "Native acquisition owns this device; nothing was written");
+    if (core.acquisition != Acquisition::none) return uncertain_refusal(core, "nothing was written");
+    const auto& support = core.timing_policy->image_timing_support();
+    auto current = read_image_timing_locked(core); // fresh baseline for read-only fields
+    if (!current) return current.error();
+    if (auto valid = validate_image_timing(core.topology, support, desired, &current.value()); !valid) return valid;
+    struct Invalidate {
+        DeviceCore& core;
+        ~Invalidate() { core.admitted_timing.reset(); } // a write may have changed native timing
+    } invalidate{core};
+    auto status = with_timing_access(core, [&](profiles::ImageTimingAccess& access) {
+        return core.timing_policy->apply_image_timing(access, desired);
+    });
+    if (status && core.setup_fenced) return setup_refusal(core);
+    return status;
 }
 
 // Retires every active receiver (device lock held, native device still open).
@@ -1348,6 +1441,23 @@ Result<std::vector<std::unique_ptr<IFrameStream>>> start_native_images_locked(
     if (fresh) for (const char* command : {"AcquisitionStart", "AcquisitionStop"})
         if (auto node = command_node(core.device.get(), command); !node) return node.error();
 
+    // MSTREAM-007: freeze the last observed timing into every new run and
+    // refuse if native timing drifted. Do not adopt or repair changed values.
+    if (core.timing_policy) {
+        if (!core.admitted_timing)
+            return fail(ErrorCode::invalid_state, "Native timing is not known valid; read back or reconfigure before acquisition");
+        auto fresh_timing = read_image_timing_locked(core);
+        if (!fresh_timing) return context(fresh_timing.error(), "Native timing preflight");
+        if (!same_image_timing(fresh_timing.value(), *core.admitted_timing))
+            return fail(ErrorCode::invalid_state, "Native timing changed since the last authoritative readback; "
+                                                  "acquisition refused and the changed values were not adopted");
+    }
+    const auto frozen_entry = [&](const profiles::NativeImageTransport& entry) {
+        auto copy = entry;
+        if (core.admitted_timing) for (auto& component : copy.components) set_image_timing(component.image, *core.admitted_timing);
+        return copy;
+    };
+
     AravisDeviceFeatures features(core.device.get());
     auto count = features.read_integer(count_feature);
     if (!count) return count.error();
@@ -1357,7 +1467,9 @@ Result<std::vector<std::unique_ptr<IFrameStream>>> start_native_images_locked(
     staged.reserve(entries.size());
     receivers.reserve(entries.size());
     core.active.reserve(core.active.size() + entries.size());
-    for (const auto* entry : entries) {
+    for (const auto* declared : entries) {
+        const auto frozen = frozen_entry(*declared);
+        const auto* entry = &frozen;
         if (entry->channel >= count.value()) return fail(ErrorCode::unsupported, "Native stream channel count changed since open");
         const auto& image = entry->components.front().image;
         auto pool = profiles::plan_pool(entry->payload_bytes, image.configuration, pool_buffers,
