@@ -54,15 +54,56 @@ blocker are unchanged; the prior auxiliary markers still pass in order.
 
 ## Lane results
 
-See the pull request for the tested commit. Recorded lane results:
+Tested commit `9fa9989cb0f8d2d3de172ec1ac87526cf13934d6`, tree
+`ff187a60ffb57ec447c3342058631541637e35f3`, clean tracked checkout (this record
+adds documentation only). Debian 13 x86-64, GCC 14.2.0, Clang 19.1.7, CMake
+3.31.6. A `ninja -n` check confirmed every lane build was current with that
+tree before results were recorded.
 
 | Lane | Full CTest result |
 | --- | --- |
-| SDK-free GCC Debug | pending |
-| SDK-free GCC Release | pending |
-| SDK-free Clang Debug | pending |
-| SDK-free GCC ASan/UBSan | pending |
-| SDK-free GCC TSan | pending |
-| Stock Aravis Debug | pending |
+| SDK-free GCC Debug | 75/75 |
+| SDK-free GCC Release | 75/75 |
+| SDK-free Clang Debug | 75/75 |
+| SDK-free GCC ASan/UBSan | 75/75, zero sanitizer reports |
+| SDK-free GCC TSan | 75/75, zero reports |
+| Stock Aravis 0.8.36 Debug | 88/88 |
+
+The new `provider_multi_image_timing` CTest passed in every SDK-free lane. The
+focused `aravis_auxiliary_payload` target emitted, in order, the MSTREAM-005
+prepared marker, the MSTREAM-006 strict-finalizer marker and the new timing
+marker. Loopback suites were serialized with `RESOURCE_LOCK` and not run
+concurrently with the instrumented matrix.
+
+Recorded failures and reruns during development (before the tested commit):
+the first Aravis build failed on a GCC `-Wdangling-reference` diagnostic in
+the new test, fixed in source; the first native run failed because the timing
+admission readback ran before the fixed plan was published, fixed in
+`discover_native_images_locked`; one SDK-free prepared scenario initially
+attempted to re-enable with a still-held buffer, corrected in the test to the
+documented release/detach sequence. No full-suite failure was replaced by an
+isolated rerun.
+
+Matched profile modules: host and independent module identity
+`v1;d53993e9c6c426aa2b94a0d36857837aa959743cb7877b6662e038e9082c7e0c` match in
+both the SDK-free and Aravis builds; `profile_identity_closure` and the module
+tests passed. The Release relocated native installation runner (tests and
+examples disabled, Aravis enabled, Cognex module installed) passed, including
+its intentional missing-runtime rejection. Doxygen 1.14.0 built with the known
+GenTL `with_registers` warning only. Pinned upstream/JSON, proprietary-content,
+traceability (and self-test), evidence-index and instrumented-runner guard
+tests (130) passed.
+
+## Unsuppressed Aravis matrix
+
+One complete run with TSan-instrumented GLib 2.84.4 and Aravis 0.8.36 using the
+existing verified instrumented prefix. Identity: commit `9fa9989`, tree
+`ff187a6`, `tracked_changes: 0`. **13/13 passed, zero sanitizer reports**; E3
+retained 11 native children; the selected-timing analyzer passed; cleanup
+completed. The `aravis-auxiliary-payload` target required and observed all
+three path markers including `PASS native multi-image timing: ...`. No target,
+registration or suppression was added. Seal verification confirmed 137 files
+(133,404,800 bytes); `MANIFEST.sha256` SHA-256
+`cb89fca0466e870b6c7733c95c5655cb058c14be35994d8b0f1d7b628104d4c8`.
 
 Hosted checks and independent review are tracked on the pull request.
