@@ -162,6 +162,31 @@ python3 scripts/qualify_native_install.py --build "$work/provider" \
   --aravis-library "$work/aravis-runtime/libaravis-0.8.so.0"
 ```
 
+### Float32 agreements in version 3 (DEPLOY-003)
+
+A native row in [schema version 3](deployment-configuration.md#schema-version-3)
+can add `image_agreements` to authorize Float32 publication of listed products,
+as in the illustrative [v3 example](../examples/deployment-v3.json). The
+native DSO uses the same composition as the common DSO, so the selected row's
+list reaches the provider unchanged; `Control::init` still decides admission
+from the actual topology the selected profile declares and verifies. A
+structurally valid file whose list does not match yields a manager whose
+`init` fails with no capabilities and no receiver or acquisition activity.
+
+To additionally qualify agreement admission through the relocated native DSO
+with a standalone consumer built against the relocated prefix, add
+`--agreement-admission`. It builds two **test-only** matched modules outside the
+install and opens only the in-process controlled loopback wire camera (stream 0
+Float32 100 + Mono16 300, stream 1 Float32 200); it never enables acquisition:
+
+```sh
+python3 scripts/qualify_native_install.py --build "$work/provider" \
+  --aravis-library "$work/aravis-runtime/libaravis-0.8.so.0" --agreement-admission
+```
+
+That admission check is not native frame delivery, timestamp qualification or
+evidence about any physical detector; the test modules are never installed.
+
 Physical open, camera/firmware compatibility, licensing, time provenance,
 physical optics and production MEL Image delivery require independent
 qualification. Native selection and installing the Cognex profile are **not**

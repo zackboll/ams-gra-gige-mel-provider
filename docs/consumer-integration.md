@@ -245,6 +245,15 @@ MEL channel IDs and layouts against the manifest before attachment. Without
 this external agreement, a 32-bit `Mono` capability must not be interpreted as
 Float32. The convention does not negotiate a consumer's encoding at runtime.
 
+A consumer that uses only the standard factories gets the same composition from
+a [version 3 deployment row](deployment-configuration.md#schema-version-3):
+`"image_agreements": [{"product_id": 100, "representation": "ieee754_binary32_le"}]`
+is equivalent to the list above. No consumer code changes: call
+`getAPI_Manager(instance)`, `getControl` and `getBuffer` as usual. The file only
+authorizes publication; the consumer must still be provisioned independently
+with the same product mapping and encoding, and verify the advertised channel
+IDs and layouts before attaching. Integer-only deployments need no change.
+
 After composition, use standard MEL discovery, attachment, per-channel buffer
 registration, callbacks and release. Load each binary32 word by assembling
 four bytes in little-endian order into a `std::uint32_t`, then use

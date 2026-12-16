@@ -3,6 +3,8 @@
 #include "support/recording_multistream_backend.hpp"
 #include "support/profile_fov_backend.hpp"
 #include "selection/profile_loader.hpp"
+#include "selection/session_manager.hpp"
+#include "support/deployment_fixture.hpp"
 #include <irmel/library/c2/C2Channel.h>
 #include <irmel/library/health-status/HealthStatusChannel.h>
 #include <irmel/library/image/ImageChannel.h>
@@ -94,10 +96,17 @@ ir::ModeCmd mode(bool tasking) {
 }
 
 struct Session {
+    std::string instance{"routing"};
     std::shared_ptr<rm::Recording> recording;
     std::vector<std::vector<std::byte>> storage; // outlives Control on unwind
     std::shared_ptr<API_Manager> manager;
     std::shared_ptr<ir::Control> control;
+    // GIGE-MEL-DEPLOY-003: adopt a manager composed by the deployment factory path.
+    Session(std::string name, std::shared_ptr<rm::Recording> r, std::shared_ptr<API_Manager> m)
+        : instance(std::move(name)), recording(std::move(r)), manager(std::move(m)),
+          control(ir::getControl(instance, manager)) {
+        CHECK(control);
+    }
     explicit Session(std::shared_ptr<rm::Recording> r = std::make_shared<rm::Recording>(),
                      std::vector<gige_mel::ImageRepresentationAgreement> agreements = {},
                      double pitch = 0.001)
@@ -112,7 +121,7 @@ struct Session {
     const ir::ChannelCapability& cap(ir::ChannelType type, unsigned id = 0) {
         for (const auto& entry : control->getCapabilities())
             if (entry.getChannelTypes() == std::vector{type} && (!id ||
-                entry.getChanID().getDescriptiveLabel() == "routing/image/" + std::to_string(id))) return entry;
+                entry.getChanID().getDescriptiveLabel() == instance + "/image/" + std::to_string(id))) return entry;
         throw std::runtime_error("missing capability");
     }
     ir::Config config(ir::ChannelType type, unsigned id = 0, std::shared_ptr<ir::ImageListener> listener = {}) {
@@ -121,7 +130,7 @@ struct Session {
         return cfg;
     }
     std::shared_ptr<ir::Buffer> buffer(void* ptr, std::size_t size) {
-        auto buffer = ir::getBuffer("routing", manager);
+        auto buffer = ir::getBuffer(instance, manager);
         CHECK(buffer && buffer->init(ptr, size, 0) == ir::Return::Success);
         return buffer;
     }
@@ -1159,6 +1168,7 @@ void product_optics(bool geometry_only = false) {
 }
 } // namespace
 #include "provider_timing_tests.inc"
+#include "provider_deployment_agreement_tests.inc"
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "timing") {
@@ -1200,6 +1210,7 @@ int main(int argc, char** argv) {
             return 0;
         } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
     }
+    if (argc == 2 && std::string_view(argv[1]) == "deployment") return deployment_agreements::run();
     if (argc == 2 && std::string_view(argv[1]) == "optics") {
         try { product_optics(); return 0; }
         catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

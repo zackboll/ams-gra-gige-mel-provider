@@ -103,6 +103,13 @@ evidence is limited to Aravis simulated GVSP, Pleora controlled SDK memory, and
 GenTL read-only profile admission. No production timestamps or physical detector
 auxiliary format are established.
 
+[DEPLOY-003](tasks/GIGE-MEL-DEPLOY-003-design.md) lets an ordinary MEL consumer
+supply those per-product agreements through a [version 3 deployment
+file](deployment-configuration.md#schema-version-3) and the standard factories.
+Both the common and native factories forward the list; `Control::init`
+admission is unchanged and authoritative. This changes no MEL capability,
+representation, adapter behavior or timing; it adds no detector profile.
+
 ## Virtual stare tasking foundation (GIGE-MEL-045)
 
 The common provider conditionally advertises Scheduling for qualified

@@ -92,6 +92,12 @@ wrong-order, and missing entries fail the whole `Control::init()` before
 discovery; no integer product is silently published on its own. The agreement
 does not override source admission, and ordinary integer products need no entry.
 
+Through the standard factories, supply the same list as a
+[version 3 deployment row](deployment-configuration.md#schema-version-3)
+`image_agreements` member; each `ieee754_binary32_le` entry is exactly
+`ImageRepresentationAgreement{product_id, b::float32}`. The file authorizes
+publication of an existing representation; it never commands the camera.
+
 Provision the consumer with the same deployment mapping of session and MEL
 channel identity to expected representation. `Mono` and 32 bits alone cannot
 establish the encoding. Verify identities and layout before attachment, then
