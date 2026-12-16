@@ -14,6 +14,10 @@
 namespace aravis_multistream_wire {
 
 inline constexpr std::uint32_t ccp = 0xa00, selector = 0x1000, acquisition = 0x1004;
+// MSTREAM-007: device-wide timing registers (not indexed by the stream
+// selector). Rate is integer Hz; exposure is integer nanoseconds. GenICam
+// exposes them as Float AcquisitionFrameRate [Hz] and ExposureTime [us].
+inline constexpr std::uint32_t rate_register = 0x1008, exposure_register = 0x100c;
 inline constexpr std::uint32_t bank = 0x1100, bank_stride = 0x40;
 inline constexpr std::uint32_t port(unsigned ch) { return 0xd00 + ch * 0x40; }
 inline constexpr std::uint32_t destination(unsigned ch) { return port(ch) + 0x18; }
@@ -31,7 +35,8 @@ class Camera {
 public:
     struct Write { std::uint32_t address, value; bool applied; bool acquiring; bool ack_sent; };
     enum class Sequencing { live, stopped_only };
-    enum class Fault { none, ignore_select_one, ignore_restore_zero, ignore_port_one, ignore_clear_one, reject_stop, drop_stop_ack };
+    enum class Fault { none, ignore_select_one, ignore_restore_zero, ignore_port_one, ignore_clear_one, reject_stop, drop_stop_ack,
+                       reject_exposure, quantize_exposure };
     enum class Traffic { normal, paused, wrong_format, short_payload, incomplete, duplicate_purpose, wrong_purpose };
     struct Timing {
         std::array<std::uint16_t, 2> initial_block{101, 1001};

@@ -133,7 +133,7 @@ private:
 
 // Preserve product optics for the native MEL fixture without inventing support
 // on devices lacking the companion. The wrapped native device owns the source.
-class ProductOpticsDevice final : public Device, public backend::IProductImageFieldOfViewSource {
+class ProductOpticsDevice : public Device, public backend::IProductImageFieldOfViewSource {
 public:
     ProductOpticsDevice(std::shared_ptr<backend::ICameraDevice> inner, std::shared_ptr<const Clock> clock,
                         std::shared_ptr<Ledger> ledger, const backend::IProductImageFieldOfViewSource& optics)
@@ -144,6 +144,21 @@ public:
     }
 private:
     const backend::IProductImageFieldOfViewSource& optics_;
+};
+
+// MSTREAM-007: forward timing configuration unchanged; the clock still
+// decorates only timestamps, and only the wrapped device performs native I/O.
+template<class Base>
+class TimingForwardingDevice final : public Base, public backend::IMultiImageTimingConfiguration {
+public:
+    template<class... Args>
+    TimingForwardingDevice(backend::IMultiImageTimingConfiguration& timing, Args&&... args)
+        : Base(std::forward<Args>(args)...), timing_(timing) {}
+    const backend::ImageTimingSupport& image_timing_support() const noexcept override { return timing_.image_timing_support(); }
+    backend::Result<backend::ImageTimingSnapshot> read_image_timing() const override { return timing_.read_image_timing(); }
+    backend::Status apply_image_timing(const backend::ImageTimingSnapshot& d) override { return timing_.apply_image_timing(d); }
+private:
+    backend::IMultiImageTimingConfiguration& timing_; // owned by the retained inner device
 };
 
 } // namespace
@@ -252,7 +267,15 @@ backend::Result<std::shared_ptr<backend::ICameraDevice>> Backend::open(std::stri
     if (!opened) return opened.error();
     auto inner = std::move(opened).value();
     { std::lock_guard lock(mutex_); last_ = inner; }
-    if (const auto* optics = dynamic_cast<const backend::IProductImageFieldOfViewSource*>(inner.get()))
+    auto* timing = dynamic_cast<backend::IMultiImageTimingConfiguration*>(inner.get());
+    const auto* optics = dynamic_cast<const backend::IProductImageFieldOfViewSource*>(inner.get());
+    if (timing && optics)
+        return std::shared_ptr<backend::ICameraDevice>(std::make_shared<TimingForwardingDevice<ProductOpticsDevice>>(
+            *timing, std::move(inner), clock_, ledger_, *optics));
+    if (timing)
+        return std::shared_ptr<backend::ICameraDevice>(std::make_shared<TimingForwardingDevice<Device>>(
+            *timing, std::move(inner), clock_, ledger_));
+    if (optics)
         return std::shared_ptr<backend::ICameraDevice>(
             std::make_shared<ProductOpticsDevice>(std::move(inner), clock_, ledger_, *optics));
     return std::shared_ptr<backend::ICameraDevice>(std::make_shared<Device>(std::move(inner), clock_, ledger_));

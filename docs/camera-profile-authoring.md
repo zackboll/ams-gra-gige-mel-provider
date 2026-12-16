@@ -343,6 +343,34 @@ MEL provider cannot enable a complete batch at once. See the
 
 ## Matched-C++ dynamic modules, v1 (GIGE-MEL-035)
 
+## Optional image timing policy (GIGE-MEL-MSTREAM-007)
+
+A fixed-plan state may also implement
+[`IProfileImageTiming`](../src/profiles/image_timing.hpp). It declares the
+exact timing scopes, reads complete actual timing with checked unit conversion
+and applies a validated complete snapshot through the borrowed
+`ImageTimingAccess` (typed features, optional checked transport selection,
+connection check and before-write guard, valid only for the call). Name the
+native features, units, required modes and order in the profile. Do not
+assume a stream selector also selects timing, infer scope from receivers,
+derive exposure from rate, normalize modes, or round silently. Validate every
+relationship before writing and recheck fresh bounds before each setter. The
+same semantic checks (units, numeric representation, native bounds, increment
+grid and profile-specific relationships) apply to authoritative readback at
+admission, post-apply and start preflight. R1 lets an all-writable policy repair
+invalid current values only if it can verify writable access, trustworthy
+constraints and safe intermediate settings. It must refuse on missing native
+authority or when neither write order is safe. The device-wide test policy
+requires its untouched value to be valid and compatible at each setter; that
+ordering and exposure-period relationship are not imposed on other profiles. The
+loader forwards it with navigation and both FOV companions; `image_timing.hpp`
+is in the build-identity closure, so rebuild modules. The descriptor and
+interface revision are unchanged. The device-wide
+[fixture policy](../examples/profile_module/fixture_timing_policy.hpp) is an
+example, not a camera fact.
+
+## Matched-C++ dynamic modules, v1 (GIGE-MEL-035)
+
 The [native deployment](native-deployment.md) factory can select one explicitly
 configured trusted module per named instance in deployment schema v2. This
 does not change the module's v1 discovery descriptor or interface revision.

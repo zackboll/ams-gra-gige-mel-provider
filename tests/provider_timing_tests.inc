@@ -1,0 +1,586 @@
+// GIGE-MEL-MSTREAM-007: SDK-free multi-image timing configuration contracts.
+// Included by provider_multistream_tests.cpp (shares its Session/Listener
+// helpers and the recording fixture). Fixture scopes are not detector facts.
+namespace timing_tests {
+using Fault = rm::Timing::Fault;
+using Op = rm::Timing::Op;
+using StatusCallback = std::function<void(ir::Channel&, const ir::CommandStatus*)>;
+
+std::string payload(std::uint32_t rate, std::int64_t e0, std::int64_t e200, std::int64_t e300 = -1) {
+    if (e300 < 0) e300 = e0;
+    return R"({"schema":"gige-mel.multi-image-timing","version":1,"products":[)"
+           R"({"product_id":100,"frame_rate_hz":)" + std::to_string(rate) + R"(,"exposure_ns":)" + std::to_string(e0) + "},"
+           R"({"product_id":200,"frame_rate_hz":)" + std::to_string(rate) + R"(,"exposure_ns":)" + std::to_string(e200) + "},"
+           R"({"product_id":300,"frame_rate_hz":)" + std::to_string(rate) + R"(,"exposure_ns":)" + std::to_string(e300) + "}]}";
+}
+ir::ConfigSetCommand command(std::uint32_t id, std::string text) {
+    ir::ConfigSetCommand c;
+    c.setCommandID(id);
+    c.setConfig(std::move(text));
+    return c;
+}
+
+struct Fixture {
+    std::shared_ptr<rm::Recording> recording = std::make_shared<rm::Recording>();
+    std::shared_ptr<rm::Timing> timing = std::make_shared<rm::Timing>();
+    std::vector<std::vector<std::byte>> storage;
+    std::shared_ptr<API_Manager> manager;
+    std::shared_ptr<ir::Control> control;
+    std::shared_ptr<ir::C2Channel> c2;
+    std::mutex mutex;
+    std::vector<ir::CommandStatus> statuses;
+    explicit Fixture(std::shared_ptr<rm::Batch> batch = {}, bool companion = true) {
+        recording->batch = std::move(batch);
+        manager = gige_mel::make_api_manager({.instance = "timing", .device_id = "recording"},
+            companion ? std::make_shared<rm::Backend>(recording, timing) : std::make_shared<rm::Backend>(recording));
+        control = ir::getControl("timing", manager);
+        CHECK(control);
+    }
+    void init() {
+        CHECK(control->init("") == ir::Return::Success);
+        ir::Config cfg;
+        cfg.setChannelType(ir::ChannelType::CommandAndControl);
+        for (const auto& c : control->getCapabilities())
+            if (c.getChannelTypes() == std::vector{ir::ChannelType::CommandAndControl}) cfg.setChanID(c.getChanID());
+        c2 = std::dynamic_pointer_cast<ir::C2Channel>(control->attachChannel(cfg));
+        CHECK(c2 && c2->registerMetadataCallback(StatusCallback{[this](auto&, const ir::CommandStatus* s) {
+            std::lock_guard lock(mutex); statuses.push_back(*s);
+        }}) == ir::Return::Success);
+    }
+    const ir::ChannelCapability& cap(unsigned id) {
+        for (const auto& entry : control->getCapabilities())
+            if (entry.getChanID().getDescriptiveLabel() == "timing/image/" + std::to_string(id)) return entry;
+        throw std::runtime_error("missing capability");
+    }
+    std::shared_ptr<ir::ImageChannel> image(unsigned id, std::shared_ptr<Listener> listener) {
+        ir::Config cfg;
+        cfg.setChannelType(ir::ChannelType::IRSTImage); cfg.setChanID(cap(id).getChanID()); cfg.setImgLstnr(std::move(listener));
+        auto ch = std::dynamic_pointer_cast<ir::ImageChannel>(control->attachChannel(cfg));
+        CHECK(ch);
+        const auto size = ch->getCapabilities().getBufferSize();
+        auto buffer = ir::getBuffer("timing", manager);
+        CHECK(buffer && buffer->init(storage.emplace_back(size).data(), size, 0) == ir::Return::Success);
+        CHECK(ch->registerBuffer(buffer) == ir::Return::Success);
+        return ch;
+    }
+    ir::CommandStatus last_status() { std::lock_guard lock(mutex); CHECK(!statuses.empty()); return statuses.back(); }
+    std::size_t status_count() { std::lock_guard lock(mutex); return statuses.size(); }
+    // Ready future result: Success, Fail, or an error code.
+    std::variant<ir::Return, mel::ErrorCode> send(std::uint32_t id, std::string text) {
+        auto result = c2->send(command(id, std::move(text))).get();
+        if (!result) return result.getError().getCode();
+        return *result.get();
+    }
+    gige_mel::ProviderStatistics stats() { return gige_mel::provider_statistics(manager); }
+    b::ImageTimingSnapshot native() { std::lock_guard lock(timing->mutex); return timing->snapshot_locked(); }
+    unsigned writes() {
+        unsigned n = 0;
+        for (const auto& e : timing->events()) n += e.op != Op::read && e.op != Op::select_transport;
+        return n;
+    }
+};
+
+using Outcome = std::variant<ir::Return, mel::ErrorCode>;
+bool is(const Outcome& o, ir::Return r) { return std::holds_alternative<ir::Return>(o) && std::get<ir::Return>(o) == r; }
+bool is(const Outcome& o, mel::ErrorCode c) { return std::holds_alternative<mel::ErrorCode>(o) && std::get<mel::ErrorCode>(o) == c; }
+
+std::map<std::string, std::string> health_detail(Fixture& f) {
+    ir::Config cfg;
+    cfg.setChannelType(ir::ChannelType::HealthAndStatus);
+    for (const auto& c : f.control->getCapabilities())
+        if (c.getChannelTypes() == std::vector{ir::ChannelType::HealthAndStatus}) cfg.setChanID(c.getChanID());
+    auto health = std::dynamic_pointer_cast<ir::HealthStatusChannel>(f.control->attachChannel(cfg));
+    CHECK(health);
+    std::mutex m; std::condition_variable cv; std::map<std::string, std::string> out;
+    CHECK(health->registerMetadataCallback(std::function<void(ir::Channel&, const mel::MFA_StatusDetailed*)>{
+        [&](auto&, auto* msg) {
+            std::lock_guard lock(m);
+            if (!out.empty()) return;
+            for (const auto& p : msg->getStatus()) out[p.getName()] = p.getValue();
+            cv.notify_all();
+        }}) == ir::Return::Success);
+    CHECK(health->enable() == ir::Return::Success);
+    { std::unique_lock lock(m); CHECK(cv.wait_for(lock, 3s, [&] { return !out.empty(); })); }
+    CHECK(health->disable() == ir::Return::Success && f.control->detachChannel(health) == ir::Return::Success);
+    return out;
+}
+
+// Persistent observer: attached before a barrier, records every sample.
+struct HealthObserver {
+    std::shared_ptr<ir::HealthStatusChannel> channel;
+    std::mutex m; std::condition_variable cv;
+    std::vector<std::map<std::string, std::string>> samples;
+    explicit HealthObserver(Fixture& f) {
+        ir::Config cfg;
+        cfg.setChannelType(ir::ChannelType::HealthAndStatus);
+        for (const auto& c : f.control->getCapabilities())
+            if (c.getChannelTypes() == std::vector{ir::ChannelType::HealthAndStatus}) cfg.setChanID(c.getChanID());
+        channel = std::dynamic_pointer_cast<ir::HealthStatusChannel>(f.control->attachChannel(cfg));
+        CHECK(channel && channel->registerMetadataCallback(std::function<void(ir::Channel&, const mel::MFA_StatusDetailed*)>{
+            [this](auto&, auto* msg) {
+                std::map<std::string, std::string> s;
+                for (const auto& p : msg->getStatus()) s[p.getName()] = p.getValue();
+                std::lock_guard lock(m); samples.push_back(std::move(s)); cv.notify_all();
+            }}) == ir::Return::Success);
+        CHECK(channel->enable() == ir::Return::Success);
+    }
+    std::map<std::string, std::string> next() {
+        std::unique_lock lock(m);
+        const auto start = samples.size();
+        CHECK(cv.wait_for(lock, 3s, [&] { return samples.size() > start; }));
+        return samples.back();
+    }
+    void stop() { CHECK(channel->disable() == ir::Return::Success); }
+};
+
+// A. Admission, parsing and validation; no native effect on rejection.
+void admission_and_validation() {
+    {
+        Fixture absent({}, false);
+        absent.init();
+        CHECK(is(absent.send(1, payload(20, 1'000'000, 2'000'000)), mel::ErrorCode::Unsupported));
+        CHECK(absent.last_status().getReasonID() == ir::CannotComply::CapabilityUnavailable);
+        CHECK(absent.recording->applies == 0 && absent.recording->reads == 0);
+    }
+    Fixture f;
+    f.init();
+    const auto reads = f.timing->reads;
+    CHECK(f.writes() == 0 && reads == 1); // admission readback only
+    const auto invalid = [&](std::uint32_t id, const std::string& text, mel::ErrorCode code = mel::ErrorCode::InvalidParameters) {
+        CHECK(is(f.send(id, text), code));
+        const auto s = f.last_status();
+        CHECK(s.getCommandID() == id && s.getState() == ir::CommandState::Rejected);
+    };
+    const std::string head = R"({"schema":"gige-mel.multi-image-timing","version":1,"products":[)";
+    const std::string p100 = R"({"product_id":100,"frame_rate_hz":20,"exposure_ns":1000000})";
+    const std::string p200 = R"({"product_id":200,"frame_rate_hz":20,"exposure_ns":2000000})";
+    const std::string p300 = R"({"product_id":300,"frame_rate_hz":20,"exposure_ns":1000000})";
+    invalid(10, head + p100 + "," + p200 + "]}");                              // missing product
+    invalid(11, head + p100 + "," + p200 + "," + p300 + "," + p100 + "]}");      // duplicate product
+    invalid(12, head + p100 + "," + p200 + "," + R"({"product_id":999,"frame_rate_hz":20,"exposure_ns":1})" + "]}");
+    invalid(13, payload(20, 1'000'000, 2'000'000, 3'000'000));                 // conflicting transport exposure
+    invalid(14, head + p100 + "," + R"({"product_id":200,"frame_rate_hz":25,"exposure_ns":2000000})" + "," + p300 + "]}"); // device rate
+    invalid(15, head + p100 + "," + p200 + "," + p300 + "], \"x\":1}");          // unknown member
+    invalid(16, head + p100 + "," + p200 + "," + p300 + "],\"version\":1}");     // duplicate decoded member
+    invalid(17, R"({"schema":"gige-mel.multi-image-timing","\u0076ersion":1,"version":1,"products":[]})");
+    invalid(18, head + R"({"product_id":100,"frame_rate_hz":20.0,"exposure_ns":1000000})" + "]}");
+    invalid(19, head + R"({"product_id":100,"frame_rate_hz":4294967296,"exposure_ns":1})" + "]}");
+    invalid(20, head + R"({"product_id":100,"frame_rate_hz":20,"exposure_ns":9223372036854775808})" + "]}");
+    invalid(21, head + R"({"product_id":100,"frame_rate_hz":0,"exposure_ns":1})" + "]}");
+    invalid(22, head + R"({"product_id":100,"frame_rate_hz":20})" + "]}");     // incomplete product (no defaults)
+    invalid(23, payload(20, 1'000'000, 2'000'000) + " x");                     // trailing content
+    invalid(24, std::string(4097, ' '));                                       // oversized
+    std::string many = head;
+    for (unsigned i = 0; i < 33; ++i) many += (i ? "," : "") + std::string(R"({"product_id":)") + std::to_string(i + 1) +
+                                             R"(,"frame_rate_hz":1,"exposure_ns":1})";
+    invalid(25, many + "]}");                                                  // product-count bound
+    invalid(26, R"({"schema":"gige-mel.camera-config","version":1,"products":[]})", mel::ErrorCode::InvalidParameters);
+    invalid(27, R"({"schema":"gige-mel.multi-image-timing","version":2,"products":[)" + p100 + "]}", mel::ErrorCode::Unsupported);
+    invalid(28, R"({"schema":"gige-mel.multi-image-timing","version":1,"products":[)" + p100 + "]"); // malformed
+    CHECK(f.writes() == 0 && f.timing->applies == 0 && f.timing->reads == reads); // no native effect
+    // Legacy camera-config remains a different schema; not reinterpreted.
+    invalid(29, R"({"schema":"gige-mel.camera-config","version":1,"width":8,"height":5,"offset_x":0,"offset_y":0,"frame_rate_hz":10,"exposure_ns":1})");
+    // Image-origin CameraCommand remains unsupported for nonlegacy products.
+    auto ch = f.image(100, std::make_shared<Listener>());
+    error(ch->send(ir::CameraCommand{}), mel::ErrorCode::Unsupported);
+    error(f.c2->send(ir::CameraCommand{}), mel::ErrorCode::Unsupported);
+    CHECK(f.recording->applies == 0 && f.writes() == 0);
+
+    // Invalid scope declarations reject init before discovery publication.
+    for (const auto& bad : std::vector<b::ImageTimingSupport>{
+             {{{100}, b::TimingControl::device, b::TimingControl::transport}, {{300}, b::TimingControl::product, b::TimingControl::transport},
+              {{200}, b::TimingControl::device, b::TimingControl::product}},   // inconsistent device scope
+             {{{100}, b::TimingControl::device, b::TimingControl::transport}, {{300}, b::TimingControl::device, b::TimingControl::product},
+              {{200}, b::TimingControl::device, b::TimingControl::product}},   // inconsistent transport scope
+             {{{100}, b::TimingControl::device, b::TimingControl::transport}, {{200}, b::TimingControl::device, b::TimingControl::product}},
+             {{{100}, b::TimingControl::device, b::TimingControl::transport}, {{100}, b::TimingControl::device, b::TimingControl::transport},
+              {{200}, b::TimingControl::device, b::TimingControl::product}},
+             {{{100}, b::TimingControl::device, b::TimingControl::transport}, {{300}, b::TimingControl::device, b::TimingControl::transport},
+              {{200}, b::TimingControl::device, static_cast<b::TimingControl>(9)}}}) {
+        Fixture g;
+        g.timing->support = bad;
+        CHECK(g.control->init("") == ir::Return::Fail && g.control->getCapabilities().empty());
+        CHECK(g.writes() == 0);
+    }
+    // Valid independent declarations and fixed fields: read-only change rejected before writes.
+    Fixture fixed;
+    fixed.timing->support = {{{100}, b::TimingControl::fixed, b::TimingControl::product},
+                             {{300}, b::TimingControl::fixed, b::TimingControl::product},
+                             {{200}, b::TimingControl::fixed, b::TimingControl::product}};
+    fixed.init();
+    CHECK(is(fixed.send(30, payload(20, 1'000'000, 2'000'000, 1'000'000)), mel::ErrorCode::InvalidParameters));
+    CHECK(fixed.last_status().getReasonDescription().find("read-only") != std::string::npos && fixed.writes() == 0);
+}
+
+// B. Stopped-state transaction, authoritative readback and Health.
+void stopped_transaction() {
+    Fixture f;
+    f.init();
+    const auto before = std::make_tuple(f.cap(100).getWidth(), f.cap(100).getBufferSize(), f.cap(300).getRowPitch(),
+                                        f.cap(200).getBitDepth(), f.cap(200).getChanID().getUUID());
+    auto h = health_detail(f);
+    CHECK(h["gige_mel.image_timing_state"] == "current" && h["gige_mel.image_timing.200.exposure_ns"] == "3000000");
+    const auto generation = std::stoull(h["gige_mel.configuration_generation"]);
+    CHECK(is(f.send(UINT32_MAX, payload(20, 1'000'000, 2'000'000)), ir::Return::Success));
+    const auto s = f.last_status();
+    CHECK(s.getCommandID() == UINT32_MAX && s.getState() == ir::CommandState::Accepted && s.getReasonDescription().empty());
+    const auto native = f.native();
+    CHECK(native == (b::ImageTimingSnapshot{{{100}, 20, 1ms}, {{300}, 20, 1ms}, {{200}, 20, 2ms}}));
+    std::vector<Op> ops;
+    for (const auto& e : f.timing->events()) ops.push_back(e.op);
+    CHECK((ops == std::vector{Op::read, Op::write_rate, Op::write_exposure_t0, Op::write_exposure_200, Op::read}));
+    h = health_detail(f);
+    CHECK(std::stoull(h["gige_mel.configuration_generation"]) == generation + 1 && h["gige_mel.configuration_valid"] == "true");
+    CHECK(h["gige_mel.image_timing.100.frame_rate_hz"] == "20" && h["gige_mel.image_timing.300.exposure_ns"] == "1000000");
+    CHECK(h["gige_mel.image_timing.200.exposure_ns"] == "2000000" && h["gige_mel.image_timing_products"] == "3");
+    CHECK(std::ranges::none_of(h, [](const auto& p) { return p.first.find("historical") != std::string::npos; }));
+    // The checked-in example document applies exactly to this fixture's scopes.
+    std::ifstream file(GIGE_MEL_TIMING_EXAMPLE);
+    const std::string example{std::istreambuf_iterator<char>(file), {}};
+    CHECK(!example.empty() && is(f.send(5, example), ir::Return::Success));
+    CHECK(f.native() == (b::ImageTimingSnapshot{{{100}, 20, 1ms}, {{300}, 20, 1ms}, {{200}, 20, 2ms}}));
+    // No implicit acquisition, no topology/representation/identity change.
+    CHECK(f.recording->sources[0].starts == 0 && f.recording->sources[1].starts == 0);
+    CHECK(before == std::make_tuple(f.cap(100).getWidth(), f.cap(100).getBufferSize(), f.cap(300).getRowPitch(),
+                                    f.cap(200).getBitDepth(), f.cap(200).getChanID().getUUID()));
+}
+
+// C. Failures, invalidation and explicit recovery.
+void failures_and_recovery() {
+    const auto attempt = [](Fault fault, const Outcome& expected, bool valid, b::ImageTimingSnapshot actual, const char* text) {
+        Fixture f;
+        f.init();
+        f.timing->fault = fault;
+        const auto outcome = f.send(7, payload(20, 1'005'000, 2'000'000));
+        CHECK(outcome == expected);
+        const auto s = f.last_status();
+        CHECK(s.getCommandID() == 7 && s.getState() == ir::CommandState::Rejected);
+        CHECK(s.getReasonDescription().find(text) != std::string::npos);
+        auto h = health_detail(f);
+        CHECK(h["gige_mel.configuration_valid"] == (valid ? "true" : "false"));
+        CHECK(h["gige_mel.image_timing_state"] == (valid ? "current" : "invalid"));
+        if (valid) {
+            for (const auto& e : actual) {
+                CHECK(h["gige_mel.image_timing." + std::to_string(e.product.value) + ".exposure_ns"] == std::to_string(e.exposure.count()));
+                CHECK(h["gige_mel.image_timing." + std::to_string(e.product.value) + ".frame_rate_hz"] == std::to_string(e.frame_rate_hz));
+            }
+        } else {
+            // Prior values are explicitly historical, never current.
+            CHECK(h.count("gige_mel.image_timing.100.exposure_ns") == 0);
+            CHECK(h["gige_mel.image_timing_historical.100.exposure_ns"] == "1000000");
+        }
+        auto ch = f.image(100, std::make_shared<Listener>());
+        CHECK((ch->enable() == ir::Return::Success) == valid);
+        if (valid) CHECK(ch->disable() == ir::Return::Success);
+        else {
+            CHECK(f.recording->sources[0].starts == 0);
+            // Explicit stopped-state recovery with a fresh complete transaction.
+            f.timing->fault = Fault::none;
+            CHECK(is(f.send(8, payload(15, 1'000'000, 2'000'000)), ir::Return::Success));
+            CHECK(health_detail(f)["gige_mel.configuration_valid"] == "true");
+            CHECK(ch->enable() == ir::Return::Success && ch->disable() == ir::Return::Success);
+        }
+    };
+    using b::ImageTimingSnapshot;
+    // First setter fails: actual unchanged and valid; ordinary transport error.
+    attempt(Fault::first_setter, mel::ErrorCode::InsufficientRemoteResources, true,
+            ImageTimingSnapshot{{{100}, 10, 1ms}, {{300}, 10, 1ms}, {{200}, 10, 3ms}}, "fixture setter rejected");
+    // Later setter after two successful writes: partial, valid actual retained.
+    attempt(Fault::later_setter, mel::ErrorCode::InsufficientRemoteResources, true,
+            ImageTimingSnapshot{{{100}, 20, 1005us}, {{300}, 20, 1005us}, {{200}, 20, 3ms}}, "fixture setter rejected");
+    // Quantized readback: Return::Fail, actual representable value retained.
+    attempt(Fault::quantize, ir::Return::Fail, true,
+            ImageTimingSnapshot{{{100}, 20, 1ms}, {{300}, 20, 1ms}, {{200}, 20, 2ms}}, "differs from the requested");
+    attempt(Fault::missing_readback, mel::ErrorCode::InsufficientRemoteResources, false, {}, "fixture readback unavailable");
+    attempt(Fault::malformed_readback, mel::ErrorCode::InsufficientRemoteResources, false, {}, "invalid actual timing");
+    attempt(Fault::apply_throw_after_write, mel::ErrorCode::InsufficientRemoteResources, true,
+            ImageTimingSnapshot{{{100}, 20, 1005us}, {{300}, 20, 1005us}, {{200}, 20, 3ms}}, "fixture apply exception after a write");
+    attempt(Fault::readback_throw, mel::ErrorCode::InsufficientRemoteResources, false, {}, "fixture readback exception");
+}
+
+void rejected_recovery(Fault fault, bool replace_control = false) {
+    auto batch = std::make_shared<rm::Batch>();
+    Fixture f(batch);
+    f.recording->stacks = std::make_shared<recording_stack::Recording>();
+    f.recording->tasks = std::make_shared<recording_task::Recording>();
+    f.init();
+    const auto initial = std::stoull(health_detail(f).at("gige_mel.configuration_generation"));
+    f.timing->fault = Fault::missing_readback;
+    const auto invalid = f.send(70, payload(11, 4'000'000, 3'000'000));
+    CHECK(is(invalid, mel::ErrorCode::InsufficientRemoteResources));
+    CHECK(f.last_status().getState() == ir::CommandState::Rejected);
+    auto h = health_detail(f);
+    CHECK(h.at("gige_mel.configuration_valid") == "false" && h.at("gige_mel.image_timing_state") == "invalid");
+    CHECK(h.at("gige_mel.image_timing_historical.100.frame_rate_hz") == "10");
+    auto listener = std::make_shared<Listener>();
+    auto image = f.image(100, listener);
+    CHECK(image->enable() == ir::Return::Fail && batch->attempts == 0);
+    f.timing->fault = fault;
+    const auto result = f.send(71, payload(20, 1'005'000, 2'000'000));
+    CHECK(fault == Fault::quantize ? is(result, ir::Return::Fail) : is(result, mel::ErrorCode::InsufficientRemoteResources));
+    CHECK(f.last_status().getCommandID() == 71 && f.last_status().getState() == ir::CommandState::Rejected);
+    h = health_detail(f);
+    const auto enabled = image->enable();
+    std::cout << "rejected recovery fault=" << static_cast<int>(fault) << " valid=" << h.at("gige_mel.configuration_valid")
+              << " state=" << h.at("gige_mel.image_timing_state") << " enabled=" << (enabled == ir::Return::Success) << '\n';
+    CHECK(enabled == ir::Return::Fail && batch->attempts == 0);
+    CHECK(h.at("gige_mel.configuration_valid") == "false" && h.at("gige_mel.image_timing_state") == "invalid");
+    CHECK(h.at("gige_mel.image_timing_recovery_required") == "true");
+    CHECK(!h.contains("gige_mel.image_timing.100.frame_rate_hz"));
+    CHECK(std::stoull(h.at("gige_mel.configuration_generation")) == initial + 2);
+    CHECK(h.at("gige_mel.image_timing_historical.100.frame_rate_hz") ==
+          (fault == Fault::missing_readback ? "10" : fault == Fault::first_setter ? "11" : "20"));
+    if (replace_control) {
+        image.reset(); f.c2.reset(); f.control.reset();
+        f.control = ir::getControl("timing", f.manager);
+        f.init();
+        image = f.image(100, listener);
+        CHECK(health_detail(f).at("gige_mel.image_timing_recovery_required") == "true");
+        CHECK(image->enable() == ir::Return::Fail && batch->attempts == 0);
+    }
+    ir::Config cfg;
+    cfg.setChannelType(ir::ChannelType::StackedImage); cfg.setImgLstnr(std::make_shared<StackListener>());
+    for (const auto& c : f.control->getCapabilities())
+        if (c.getChannelTypes() == std::vector{ir::ChannelType::StackedImage}) cfg.setChanID(c.getChanID());
+    auto stack = f.control->attachChannel(cfg);
+    auto buffer = ir::getBuffer("timing", f.manager);
+    CHECK(stack && buffer->init(f.storage.emplace_back(24).data(), 24, 0) == ir::Return::Success);
+    CHECK(stack->registerBuffer(buffer) == ir::Return::Success && stack->enable() == ir::Return::Fail);
+    error(f.c2->send(mode(true)), mel::ErrorCode::InvalidState);
+    CHECK(f.recording->task_opens == 0 && f.recording->stack_opens == 0);
+    f.timing->fault = Fault::none;
+    CHECK(is(f.send(72, payload(25, 3'000'000, 2'000'000)), ir::Return::Success));
+    h = health_detail(f);
+    CHECK(h.at("gige_mel.image_timing_recovery_required") == "false" && h.at("gige_mel.image_timing_state") == "current");
+    CHECK(std::stoull(h.at("gige_mel.configuration_generation")) == initial + 3);
+    CHECK(image->enable() == ir::Return::Success);
+    rm::deliver(f.recording, {100}, 1); listener->wait(1);
+    CHECK(listener->at(0).header.getIntegrationTime() == 3ms && image->disable() == ir::Return::Success);
+    if (fault == Fault::apply_throw_after_write) {
+        // A secondary readback exception must not replace the primary apply
+        // failure, nor leave the newly recovered authorization intact.
+        f.timing->fault = fault;
+        f.timing->in_read = [] { throw std::runtime_error("secondary readback failure"); };
+        CHECK(is(f.send(73, payload(30, 2'000'000, 2'000'000)), mel::ErrorCode::InsufficientRemoteResources));
+        const auto description = f.last_status().getReasonDescription();
+        CHECK(description.starts_with("timing apply: fixture apply exception") &&
+              description.find("actual timing readback: secondary readback failure") != std::string::npos);
+        CHECK(health_detail(f).at("gige_mel.image_timing_recovery_required") == "true");
+        CHECK(image->enable() == ir::Return::Fail);
+    }
+}
+
+void recovery_authority_order() {
+    auto batch = std::make_shared<rm::Batch>();
+    Fixture f(batch);
+    for (auto& item : f.timing->support) item.frame_rate = b::TimingControl::fixed;
+    f.timing->selected_read = true;
+    f.init();
+    f.timing->fault = Fault::missing_readback;
+    CHECK(is(f.send(80, payload(10, 2'000'000, 3'000'000)), mel::ErrorCode::InsufficientRemoteResources));
+    CHECK(health_detail(f).at("gige_mel.configuration_valid") == "false");
+    const auto generation = health_detail(f).at("gige_mel.configuration_generation");
+    const auto applies = f.timing->applies;
+    const auto writes = f.writes();
+    // With authority intact an unavailable fixed baseline is a read-only refusal.
+    CHECK(is(f.send(81, payload(10, 3'000'000, 3'000'000)), mel::ErrorCode::InsufficientRemoteResources));
+    CHECK(f.timing->applies == applies && f.writes() == writes);
+    f.timing->fault = Fault::none;
+    for (const bool throws : {false, true}) {
+        batch->unresolved = !throws;
+        batch->retirement_status_throws = throws;
+        const auto n = f.timing->events().size();
+        const auto reads = f.timing->reads;
+        CHECK(is(f.send(82, payload(10, 3'000'000, 3'000'000)), mel::ErrorCode::InvalidState));
+        const auto events = f.timing->events();
+        const auto selections = std::count_if(events.begin() + static_cast<std::ptrdiff_t>(n), events.end(),
+                                              [](const auto& e) { return e.op == Op::select_transport; });
+        std::cout << "unresolved status throws=" << throws << " reads=" << f.timing->reads - reads
+                  << " selections=" << selections << " applies=" << f.timing->applies - applies
+                  << " writes=" << f.writes() - writes << " starts=" << batch->attempts << '\n';
+        CHECK(f.timing->reads == reads && selections == 0 && f.timing->applies == applies && f.writes() == writes);
+        CHECK(batch->attempts == 0 && batch->stops == 0);
+        CHECK(health_detail(f).at("gige_mel.configuration_generation") == generation);
+    }
+    batch->retirement_status_throws = false;
+    CHECK(is(f.send(83, payload(10, 3'000'000, 3'000'000)), ir::Return::Success));
+}
+
+// D. Acquisition integration, prepared ownership, Stack/task exclusion.
+void acquisition_integration(bool whole_group) {
+    auto batch = std::make_shared<rm::Batch>();
+    batch->policy = whole_group ? b::ImageReceiverCoordination::PreparedWholeGroup : b::ImageReceiverCoordination::PreparedAllReceivers;
+    Fixture f(batch);
+    f.recording->stacks = std::make_shared<recording_stack::Recording>();
+    f.recording->tasks = std::make_shared<recording_task::Recording>();
+    f.init();
+    auto l100 = std::make_shared<Listener>(), l200 = std::make_shared<Listener>(), l300 = std::make_shared<Listener>();
+    l100->retain = true;
+    auto c100 = f.image(100, l100), c200 = f.image(200, l200), c300 = f.image(300, l300);
+    CHECK(c100->enable() == ir::Return::Success);
+    const auto old_token = f.recording->sources[0].token;
+    rm::deliver(f.recording, {100}, 1); l100->wait(1);
+    CHECK(l100->at(0).header.getIntegrationTime() == 1ms);
+    // Any owned receiver, including dormant ones, blocks configuration.
+    CHECK(is(f.send(40, payload(20, 4'000'000, 2'000'000)), mel::ErrorCode::InvalidState) && f.writes() == 0);
+    CHECK(c100->disable() == ir::Return::Success);
+    // Retained destination from the old run survives detach and reconfiguration.
+    const auto held = l100->at(0);
+    CHECK(f.control->detachChannel(c100) == ir::Return::Success);
+    l100 = std::make_shared<Listener>();
+    c100 = f.image(100, l100);
+    // Stack and task sessions are acquisition owners.
+    ir::Config stack_cfg;
+    stack_cfg.setChannelType(ir::ChannelType::StackedImage); stack_cfg.setImgLstnr(std::make_shared<StackListener>());
+    for (const auto& c : f.control->getCapabilities())
+        if (c.getChannelTypes() == std::vector{ir::ChannelType::StackedImage}) stack_cfg.setChanID(c.getChanID());
+    auto stack = f.control->attachChannel(stack_cfg);
+    auto stack_buffer = ir::getBuffer("timing", f.manager);
+    CHECK(stack && stack_buffer->init(f.storage.emplace_back(24).data(), 24, 0) == ir::Return::Success);
+    CHECK(stack->registerBuffer(stack_buffer) == ir::Return::Success && stack->enable() == ir::Return::Success);
+    CHECK(is(f.send(41, payload(20, 4'000'000, 2'000'000)), mel::ErrorCode::InvalidState));
+    CHECK(stack->disable() == ir::Return::Success);
+    CHECK(f.c2->send(mode(true)).get());
+    CHECK(is(f.send(42, payload(20, 4'000'000, 2'000'000)), mel::ErrorCode::InvalidState) && f.writes() == 0);
+    CHECK(f.c2->send(mode(false)).get());
+    // Stopped: apply; next acquisition freezes the new effective timing.
+    CHECK(is(f.send(43, payload(20, 4'000'000, 2'000'000)), ir::Return::Success));
+    if (c100->enable() != ir::Return::Success) throw std::runtime_error("c100 enable: " + f.stats().last_error);
+    if (c200->enable() != ir::Return::Success) throw std::runtime_error("c200 enable: " + f.stats().last_error);
+    if (c300->enable() != ir::Return::Success) throw std::runtime_error("c300 enable: " + f.stats().last_error);
+    CHECK(f.recording->sources[0].token != old_token);
+    rm::deliver(f.recording, {100}, 2); rm::deliver(f.recording, {300}, 2); rm::deliver(f.recording, {200}, 2);
+    l100->wait(1); l300->wait(1); l200->wait(1);
+    // Per-product effective timing, not copied from a sibling.
+    CHECK(l100->at(0).header.getIntegrationTime() == 4ms && l300->at(0).header.getIntegrationTime() == 4ms);
+    CHECK(l200->at(0).header.getIntegrationTime() == 2ms);
+    // Old-timing frames and stale tokens are rejected.
+    const auto rejected = f.stats().rejected_frames;
+    rm::deliver(f.recording, {200}, 3, [](auto& d, auto&) { d.configuration.exposure = 3ms; });
+    rm::deliver(f.recording, {200}, 4, [&](auto& d, auto&) { d.configuration_generation = old_token; });
+    rm::deliver(f.recording, {200}, 5); l200->wait(2);
+    CHECK(f.stats().rejected_frames == rejected + 2 && l200->at(1).header.getFrameID() == 5);
+    // Held destination from the old run remains intact and releasable.
+    CHECK(std::equal(held.bytes.begin(), held.bytes.end(), static_cast<const std::byte*>(held.held->getImageAddress())));
+    CHECK(held.header.getIntegrationTime() == 1ms);
+    CHECK(c100->disable() == ir::Return::Success && c200->disable() == ir::Return::Success && c300->disable() == ir::Return::Success);
+    // Control replacement preserves the manager's actual snapshot.
+    f.c2.reset(); c100.reset(); c200.reset(); c300.reset(); stack.reset();
+    f.control.reset();
+    f.control = ir::getControl("timing", f.manager);
+    f.init();
+    auto h = health_detail(f);
+    CHECK(h["gige_mel.image_timing.100.exposure_ns"] == "4000000" && h["gige_mel.image_timing_state"] == "current");
+    CHECK(held.held->release() == ir::Return::Success);
+    // Unresolved native retirement fence cannot be cleared by configuration.
+    auto c = f.image(200, std::make_shared<Listener>());
+    CHECK(c->enable() == ir::Return::Success);
+    if (whole_group) batch->next_outcome = b::PreparedRetirementState::acquisition_unresolved;
+    else batch->unresolved = true;
+    CHECK(c->disable() == ir::Return::Success);
+    const auto writes = f.writes();
+    CHECK(is(f.send(44, payload(25, 1'000'000, 2'000'000)), mel::ErrorCode::InvalidState));
+    CHECK(is(f.send(45, payload(25, 1'000'000, 2'000'000)), mel::ErrorCode::InvalidState));
+    CHECK(f.writes() == writes && c->enable() == ir::Return::Fail);
+    h = health_detail(f);
+    CHECK(h["gige_mel.acquisition_state"] == "retirement_unresolved");
+    batch->unresolved = false;
+}
+
+// Independent receivers: restart freezes the new timing; native drift refused.
+void independent_restart_and_drift() {
+    Fixture f;
+    f.init();
+    auto l = std::make_shared<Listener>();
+    auto c = f.image(300, l);
+    CHECK(c->enable() == ir::Return::Success);
+    rm::deliver(f.recording, {300}, 1); l->wait(1);
+    CHECK(l->at(0).header.getIntegrationTime() == 1ms);
+    CHECK(is(f.send(50, payload(20, 6'000'000, 2'000'000)), mel::ErrorCode::InvalidState));
+    CHECK(c->disable() == ir::Return::Success);
+    CHECK(is(f.send(51, payload(20, 6'000'000, 2'000'000)), ir::Return::Success));
+    CHECK(c->enable() == ir::Return::Success);
+    rm::deliver(f.recording, {300}, 2); l->wait(2);
+    CHECK(l->at(1).header.getIntegrationTime() == 6ms);
+    CHECK(c->disable() == ir::Return::Success);
+    f.timing->fault = Fault::drift;
+    CHECK(c->enable() == ir::Return::Fail && f.stats().last_error.find("drifted") != std::string::npos);
+}
+
+// E. Concurrency: configuration vs enable, last disable, detach and Control
+// retirement; Health reads during apply/readback; callback reentry.
+void concurrency() {
+    Fixture f;
+    f.init();
+    auto l = std::make_shared<Listener>();
+    auto c = f.image(100, l);
+    HealthObserver health(f);
+    // Health during apply/readback sees "applying", never a partial snapshot.
+    Gate apply_gate;
+    f.timing->in_apply = [&] { apply_gate.block(); };
+    auto submit = std::async(std::launch::async, [&] { return f.send(60, payload(20, 2'000'000, 2'000'000)); });
+    apply_gate.wait();
+    auto h = health.next();
+    CHECK(h["gige_mel.image_timing_state"] == "applying");
+    CHECK(h.count("gige_mel.image_timing.100.exposure_ns") == 0);
+    // Enable racing with configuration serializes behind it.
+    auto enable = std::async(std::launch::async, [&] { return c->enable(); });
+    CHECK(enable.wait_for(50ms) == std::future_status::timeout);
+    apply_gate.open();
+    CHECK(is(submit.get(), ir::Return::Success) && enable.get() == ir::Return::Success);
+    f.timing->in_apply = {};
+    rm::deliver(f.recording, {100}, 1); l->wait(1);
+    CHECK(l->at(0).header.getIntegrationTime() == 2ms);
+    // Last disable racing with configuration: either order is consistent.
+    auto disable = std::async(std::launch::async, [&] { return c->disable(); });
+    auto config = f.send(61, payload(20, 3'000'000, 2'000'000));
+    CHECK(disable.get() == ir::Return::Success);
+    CHECK(is(config, ir::Return::Success) || is(config, mel::ErrorCode::InvalidState));
+    // Callback reentry is rejected before parsing and emits no status.
+    std::optional<Outcome> nested;
+    l->hook = [&] { if (!nested) nested = f.send(62, payload(20, 1'000'000, 2'000'000)); };
+    const auto statuses = f.status_count();
+    CHECK(c->enable() == ir::Return::Success);
+    rm::deliver(f.recording, {100}, 2); l->wait(2);
+    CHECK(c->disable() == ir::Return::Success);
+    CHECK(nested && is(*nested, mel::ErrorCode::InvalidState) && f.status_count() == statuses);
+    l->hook = {};
+    // Readback barrier: detach and Control retirement wait for the transaction.
+    Gate read_gate;
+    f.timing->in_read = [&] { read_gate.block(); };
+    auto submit2 = std::async(std::launch::async, [&] { return f.send(63, payload(30, 1'000'000, 2'000'000)); });
+    read_gate.wait();
+    h = health.next();
+    CHECK(h["gige_mel.image_timing_state"] == "applying");
+    CHECK(h.count("gige_mel.image_timing.100.exposure_ns") == 0);
+    auto detach = std::async(std::launch::async, [&] { return f.control->detachChannel(c); });
+    CHECK(detach.wait_for(50ms) == std::future_status::timeout);
+    read_gate.open();
+    CHECK(is(submit2.get(), ir::Return::Success) && detach.get() == ir::Return::Success);
+    f.timing->in_read = {};
+    h = health.next();
+    CHECK(h["gige_mel.image_timing_state"] == "current" && h["gige_mel.image_timing.200.frame_rate_hz"] == "30");
+    // Every published sample was either applying (no values) or one complete
+    // snapshot; no mixed-rate partial publication was ever observed.
+    {
+        std::lock_guard lock(health.m);
+        for (auto& s : health.samples) {
+            if (s["gige_mel.image_timing_state"] != "current") { CHECK(s.count("gige_mel.image_timing.100.frame_rate_hz") == 0); continue; }
+            const auto r = s["gige_mel.image_timing.100.frame_rate_hz"];
+            CHECK(s["gige_mel.image_timing.200.frame_rate_hz"] == r && s["gige_mel.image_timing.300.frame_rate_hz"] == r);
+        }
+    }
+    health.stop();
+    health.channel.reset();
+    // Detached C2 rejects with InvalidState and no status.
+    CHECK(f.control->detachChannel(f.c2) == ir::Return::Success);
+    const auto count = f.status_count();
+    CHECK(is(f.send(64, payload(30, 1'000'000, 2'000'000)), mel::ErrorCode::InvalidState) && f.status_count() == count);
+    c.reset(); f.c2.reset();
+    f.control.reset(); // Control retirement after the transaction
+    f.control = ir::getControl("timing", f.manager);
+    CHECK(f.control && f.control->init("") == ir::Return::Success);
+    CHECK(health_detail(f)["gige_mel.image_timing.100.frame_rate_hz"] == "30");
+}
+
+} // namespace timing_tests

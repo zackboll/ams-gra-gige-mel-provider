@@ -29,6 +29,7 @@ constexpr const char* fault_descriptions[] = {"Initialized provider configuratio
 constexpr const char* unresolved_description = "Prepared native acquisition or cleanup is unresolved; retire the manager session";
 
 const char* fault_description(const HealthSnapshot& s, std::size_t item) {
+    if (item == 0 && s.timing_supported) return "Exact timing configuration recovery is required";
     return item == 1 && s.prepared_cleanup_fault ? unresolved_description : fault_descriptions[item];
 }
 
@@ -122,7 +123,8 @@ HealthSnapshot health_snapshot(Runtime& r, bool execute, bool prepare_bit,
         r.prepared_starting, group && group->phase == PreparedImageGroup::Phase::retiring, r.prepared_cleanup_fault,
         group ? group->receivers.size() : 0, group ? group->subscriptions : 0,
         group && group->terminal_fault ? group->subscriptions : faulted_subscriptions, clock_faults,
-        r.prepared_retirement != nullptr, r.prepared_retirement_state};
+        r.prepared_retirement != nullptr, r.prepared_retirement_state, r.timing_device != nullptr, r.timing_in_progress,
+        r.actual_timing};
     if (!prepare_bit) return s;
     try {
         auto observations = r.fault_observations;

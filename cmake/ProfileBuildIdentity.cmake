@@ -12,7 +12,7 @@ function(gige_mel_profile_identity root output)
       include/gige_mel/image_field_of_view.hpp src/profiles/image_field_of_view.hpp
       src/device_features.hpp src/profiles/frame_policy.hpp src/profiles/camera_profile.hpp
       src/profiles/mono_free_running_profile.hpp src/profiles/mono_free_running.hpp src/profiles/mono_free_running_device.hpp
-      src/profiles/profile_module.hpp src/profiles/navigation_handler.hpp)
+      src/profiles/profile_module.hpp src/profiles/navigation_handler.hpp src/profiles/image_timing.hpp)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${root}/${header}")
     file(SHA256 "${root}/${header}" digest)
     string(APPEND closure "${digest}")

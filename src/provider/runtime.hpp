@@ -64,8 +64,16 @@ struct Runtime {
     std::uint64_t los_subscription{0}; // operations; never reused across attachments
     std::vector<ImageRepresentationAgreement> image_agreements; // fixed at manager composition
     bool initialized{false};
+    // Acquisition authorization, not merely the existence of a readable
+    // observation. Once invalidated, timing requires successful exact recovery.
     bool configuration_valid{false};
     backend::StreamTopology topology; // immutable after admission
+    backend::IMultiImageTimingConfiguration* timing_device{}; // borrowed from immutable device
+    backend::ImageTimingSupport timing_support; // immutable admitted declaration
+    // operations for readers that start runs, state_mutex for Health. Invalid
+    // configurations retain the latest complete valid observation as history.
+    std::shared_ptr<const backend::ImageTimingSnapshot> actual_timing;
+    bool timing_in_progress{false}; // state_mutex; no current actual during native writes
     bool legacy_image{false}; // one transport/product, both compatibility IDs
     // Admitted once, before discovery, fixed for this initialized manager.
     backend::ImageReceiverCoordination image_coordination{backend::ImageReceiverCoordination::IndependentReceivers};

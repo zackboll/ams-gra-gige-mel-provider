@@ -144,7 +144,7 @@ observation limit, not a reconnect probe or new fault-latching policy.
 ## Detailed-status schema 1
 
 Every report starts with these 12 unique provider-defined names, in this
-order. Only prepared Image devices append extra fields. Strings contain no
+order. Prepared Image and timing-capable devices append extra fields. Strings contain no
 invented units or timestamps. Integer values are
 locale-independent unsigned decimal, without grouping or a sign.
 
@@ -153,7 +153,7 @@ locale-independent unsigned decimal, without grouping or a sign.
 | `gige_mel.health_schema` | Literal `1` |
 | `gige_mel.backend_id` | Selected backend identifier, copied before publication starts |
 | `gige_mel.device_id` | Configured logical device selector |
-| `gige_mel.configuration_valid` | `true` or `false`: actual configuration is known valid |
+| `gige_mel.configuration_valid` | `true` or `false`: configuration authorizes acquisition, independently of ownership and native fences |
 | `gige_mel.configuration_generation` | Current provider configuration generation; advances after attempted apply/readback, not schema rejection |
 | `gige_mel.acquisition_state` | `idle`, `running`, or `faulted`: acquisition ownership and observed failure, independent of configuration validity |
 | `gige_mel.delivered_frames` | Cumulative frames admitted to Image listener delivery (including a listener that subsequently throws) |
@@ -183,6 +183,24 @@ unpublication, not merely worker join. A new start resets the last successful
 outcome. Cleanup failure diagnostics remain appended to `last_error_history`
 even if another diagnostic is reported. Repeated disable and Control replacement
 do not clear the fence; retire the manager to close the open device.
+
+### Multi-image timing fields
+
+Only devices with the `IMultiImageTimingConfiguration` companion append these
+fields (GIGE-MEL-MSTREAM-007), before the prepared fields if any:
+
+| Name | Value / meaning |
+| --- | --- |
+| `gige_mel.image_timing_state` | `current` (valid actual timing), `applying` (a transaction may be partially applied), or `invalid` |
+| `gige_mel.image_timing_recovery_required` | `true` if an earlier invalid readback revoked acquisition permission and no subsequent successful, exact transaction restored it; remains visible while applying |
+| `gige_mel.image_timing_products` | Number of per-product entries in this report: admitted count, or `0` while applying |
+| `gige_mel.image_timing.<id>.frame_rate_hz` | Actual integer Hz for logical product `<id>`; present only when `current` |
+| `gige_mel.image_timing.<id>.exposure_ns` | Actual integration nanoseconds; present only when `current` |
+| `gige_mel.image_timing_historical.<id>.*` | Latest complete valid observation when `invalid`, possibly from a rejected recovery; diagnostic history, not authorized configuration |
+
+At most 32 products are reported. One immutable snapshot is captured with
+validity and generation, so a report never mixes snapshots. These are the
+provider's last authoritative readback, not a live camera probe.
 
 Core configuration/ownership facts and diagnostic text are captured under the
 runtime state mutex. The current acquisition's failure flag is sampled atomically

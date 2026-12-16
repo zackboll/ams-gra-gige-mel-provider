@@ -3,6 +3,7 @@
 #include <irmel/library/image/ImageChannel.h>
 #include <irmel/library/irmel-types/ImageListener.h>
 #include "profiles/navigation_handler.hpp"
+#include "profiles/image_timing.hpp"
 #include "selection/profile_loader.hpp"
 #include "support/module_unload_probe.hpp"
 #include "support/profile_fov_backend.hpp"
@@ -59,7 +60,7 @@ void module_and_bridge() {
         CHECK(!p::retain_image_field_of_view(take(loaded.profile->open(cognex_features))));
     }
 
-    struct Case { const char* path; bool navigation, fov, product{}; };
+    struct Case { const char* path; bool navigation, fov, product{}, timing{}; };
     for (const auto& c : {Case{GIGE_MEL_TEST_PROFILE_DIR "/librate_limited_profile.so", false, false},
                           Case{GIGE_MEL_TEST_PROFILE_DIR "/libnavigation_record_profile.so", true, false},
                           Case{optics_module, false, true},
@@ -67,7 +68,9 @@ void module_and_bridge() {
                           Case{product_module, false, false, true},
                           Case{GIGE_MEL_TEST_PROFILE_DIR "/libvirtual_product_navigation_profile.so", true, false, true},
                           Case{GIGE_MEL_TEST_PROFILE_DIR "/libvirtual_product_legacy_profile.so", false, true, true},
-                          Case{GIGE_MEL_TEST_PROFILE_DIR "/libvirtual_product_all_profile.so", true, true, true}}) {
+                          Case{GIGE_MEL_TEST_PROFILE_DIR "/libvirtual_product_all_profile.so", true, true, true},
+                          Case{GIGE_MEL_TEST_PROFILE_DIR "/libvirtual_timing_profile.so", false, false, false, true},
+                          Case{GIGE_MEL_TEST_PROFILE_DIR "/libvirtual_timing_all_profile.so", true, true, true, true}}) {
         std::shared_ptr<const p::ICameraProfileState> state;
         {
             auto loaded = take(s::load_profile_module(c.path));
@@ -83,6 +86,22 @@ void module_and_bridge() {
         CHECK((nav != nullptr) == c.navigation);
         CHECK(static_cast<bool>(fov) == c.fov);
         CHECK(static_cast<bool>(product) == c.product);
+        const auto* timing = p::image_timing_handler(*state);
+        CHECK((timing != nullptr) == c.timing);
+        if (timing) {
+            // Forwarded through the host wrapper while the module is pinned.
+            const auto& support = timing->image_timing_support();
+            CHECK(support.size() == 2 && support[0].frame_rate == b::TimingControl::device &&
+                  support[1].exposure == b::TimingControl::device);
+            auto native = fx::features();
+            p::ImageTimingAccess access{native, {}, [] { return b::Status{}; }, [](auto) { return b::Status{}; }};
+            const auto actual = take(timing->read_image_timing(access));
+            CHECK(actual.size() == 2 && actual[0].frame_rate_hz == fx::initial.frame_rate_hz && actual[1].exposure == fx::initial.exposure);
+            const b::ImageTimingSnapshot desired{{{100}, 50, 1000us}, {{200}, 50, 1000us}};
+            CHECK(timing->apply_image_timing(access, desired));
+            const auto after = take(timing->read_image_timing(access));
+            CHECK(after == desired && native.writes().size() == 2);
+        }
         if (nav) {
             b::NavigationReport report{};
             report.state = b::NavigationSolutionState::gps;
@@ -117,6 +136,94 @@ void module_and_bridge() {
         }
         probe.expect(++unloads);
     }
+}
+
+void timing_authority() {
+    auto loaded = take(s::load_profile_module(GIGE_MEL_TEST_PROFILE_DIR "/libvirtual_timing_profile.so"));
+    auto initial = fx::features();
+    auto state = take(loaded.profile->open(initial));
+    const auto* timing = p::image_timing_handler(*state);
+    CHECK(timing);
+    const auto features = [] {
+        auto f = fx::features();
+        f.nodes["AcquisitionFrameRate"] = fx::rf::float_node(50, 1, 200, "Hz");
+        f.nodes["ExposureTimeAbs"] = fx::rf::float_node(1000, 1, 1'000'000, "us");
+        return f;
+    };
+    const b::ImageTimingSnapshot desired{{{100}, 50, 1ms}, {{200}, 50, 1ms}};
+    using Feature = b::device_features::FloatFeature;
+    struct Case { const char* label; void (*arrange)(Feature&, Feature&); };
+    const std::array cases{
+        Case{"period", [](auto&, auto& e) { e.value = 30000; }},
+        Case{"rate above maximum", [](auto& r, auto&) { r.value = 201; }},
+        Case{"exposure below minimum", [](auto&, auto& e) { e.minimum = 10; e.value = 5; }},
+        Case{"exposure units", [](auto&, auto& e) { e.unit = "ms"; }},
+        Case{"rate units", [](auto& r, auto&) { r.unit = "kHz"; }},
+        Case{"inverted limits", [](auto& r, auto&) { r.minimum = r.maximum + 1; }},
+        Case{"nonfinite limits", [](auto&, auto& e) { e.maximum = std::numeric_limits<double>::infinity(); }},
+        Case{"invalid increment", [](auto& r, auto&) { r.increment = 0; }},
+        Case{"off-grid value", [](auto& r, auto&) { r.increment = 2; }},
+        Case{"nonfinite value", [](auto& r, auto&) { r.value = std::numeric_limits<double>::quiet_NaN(); }},
+        Case{"fractional rate", [](auto& r, auto&) { r.value = 50.5; }},
+        Case{"fractional nanoseconds", [](auto&, auto& e) { e.value = 1000.0005; }},
+        Case{"unrepresentable value", [](auto&, auto& e) { e.maximum = e.value = 1e17; }},
+    };
+    unsigned invalid_accepted = 0;
+    for (const auto& test : cases) {
+        auto f = features();
+        test.arrange(f.nodes.at("AcquisitionFrameRate").real, f.nodes.at("ExposureTimeAbs").real);
+        p::ImageTimingAccess a{f, {}, [] { return b::Status{}; }, [](auto) { return b::Status{}; }};
+        const auto read = timing->read_image_timing(a);
+        std::cout << "typed observation " << test.label << ": " << (read ? "accepted" : read.error().message) << '\n';
+        invalid_accepted += static_cast<unsigned>(static_cast<bool>(read));
+        CHECK(f.writes().empty());
+    }
+    for (const double effective_us : {30000., 995., 0.}) {
+        auto f = features();
+        f.after_write = [effective_us](auto& service, const auto& call) {
+            if (call.feature == "ExposureTimeAbs") service.nodes.at(call.feature).real.value = effective_us;
+        };
+        p::ImageTimingAccess a{f, {}, [] { return b::Status{}; }, [](auto) { return b::Status{}; }};
+        // Lower the requested rate so exposure is the last setter. A bad
+        // final native effect cannot be caught by an intermediate recheck.
+        auto request = desired;
+        for (auto& entry : request) entry.frame_rate_hz = 40;
+        CHECK(timing->apply_image_timing(a, request));
+        const auto read = timing->read_image_timing(a);
+        std::cout << "typed post-write exposure_us=" << effective_us << " accepted=" << static_cast<bool>(read) << '\n';
+        if (effective_us == 995.) CHECK(read && read.value()[1].exposure == 995us && read.value() != request);
+        else invalid_accepted += static_cast<unsigned>(static_cast<bool>(read));
+        if (effective_us == 0.) {
+            f.after_write = {};
+            CHECK(timing->apply_image_timing(a, desired) && take(timing->read_image_timing(a)) == desired);
+            CHECK((f.writes() == std::vector<std::string>{"AcquisitionFrameRate", "ExposureTimeAbs",
+                                                          "ExposureTimeAbs", "AcquisitionFrameRate"}));
+        }
+    }
+    CHECK(invalid_accepted == 0);
+
+    // Invalid writable observations are not interchangeable with loss of
+    // access or ambiguous write order. Both must refuse with no setters.
+    for (const auto scenario : {0, 1, 2, 3, 4}) {
+        auto f = features();
+        auto& rate = f.nodes.at("AcquisitionFrameRate");
+        auto& exposure = f.nodes.at("ExposureTimeAbs");
+        auto request = desired;
+        if (scenario == 0) { rate.real.value = 0; exposure.real.value = 0; }
+        if (scenario == 1) exposure.available = false;
+        if (scenario == 2) rate.real.unit = "kHz";
+        if (scenario == 3) exposure.real.increment = -1;
+        if (scenario == 4) request.back().product = request.front().product;
+        p::ImageTimingAccess a{f, {}, [] { return b::Status{}; }, [](auto) { return b::Status{}; }};
+        CHECK(!timing->apply_image_timing(a, request) && f.writes().empty());
+    }
+    // A fresh change between plan and setter stops the plan before writing.
+    auto f = features();
+    p::ImageTimingAccess a{f, {}, [] { return b::Status{}; }, [&](auto name) {
+        f.nodes.at(std::string(name)).real.minimum = 2000;
+        return b::Status{};
+    }};
+    CHECK(!timing->apply_image_timing(a, desired) && f.writes().empty());
 }
 
 struct Delivered {
@@ -326,6 +433,7 @@ int main(int argc, char** argv) {
         CHECK(argc == 2);
         const std::string_view scenario = argv[1];
         if (scenario == "module_and_bridge") module_and_bridge();
+        else if (scenario == "timing_authority") timing_authority();
         else if (scenario == "image_delivery") image_delivery(optics_module);
         else if (scenario == "product_readback") image_delivery(product_module);
         else if (scenario == "enable_failures") enable_failures();

@@ -1153,6 +1153,245 @@ void auxiliary_paced_measurement() {
         check(dev->close());
     }
 }
+
+// GIGE-MEL-MSTREAM-007: controlled native timing configuration through the
+// standard MEL C2 ConfigSet. The fixture implements ONE device-wide rate and
+// ONE device-wide exposure register (no selector scope). Fixture facts only.
+struct TimingListener final : ir::ImageListener {
+    void onImage(const ir::Channel&, const ir::FrameHeader& h, std::shared_ptr<ir::Buffer> buffer) override {
+        { std::lock_guard lock(mutex); integration.push_back(h.getIntegrationTime()); frame_ids.push_back(h.getFrameID()); }
+        if (buffer->release() != ir::Return::Success) ok = false;
+        ++seen;
+    }
+    std::vector<std::chrono::nanoseconds> times() { std::lock_guard lock(mutex); return integration; }
+    std::mutex mutex;
+    std::vector<std::chrono::nanoseconds> integration;
+    std::vector<std::uint64_t> frame_ids;
+    std::atomic<unsigned> seen{};
+    std::atomic<bool> ok{true};
+};
+
+std::string timing_payload(std::uint32_t rate, std::int64_t exposure) {
+    std::string s = R"({"schema":"gige-mel.multi-image-timing","version":1,"products":[)";
+    for (const unsigned id : {100u, 200u, 300u})
+        s += (id == 100 ? "" : ",") + std::string(R"({"product_id":)") + std::to_string(id) + R"(,"frame_rate_hz":)" +
+             std::to_string(rate) + R"(,"exposure_ns":)" + std::to_string(exposure) + "}";
+    return s + "]}";
+}
+
+void native_timing_configuration() {
+    wire::Camera camera(wire::auxiliary_images, true);
+    auto ledger = std::make_shared<vc::Ledger>();
+    std::vector<std::string> attempted;
+    unsigned receivers_created = 0;
+    ar::TestHooks hooks;
+    hooks.before_write = [&](std::string_view feature, ArvDevice*) { attempted.emplace_back(feature); };
+    hooks.after_stream_created = [&](ArvStream*) { ++receivers_created; };
+    auto native = ar::make_backend_for_interface({"GigEVision", []() -> ArvInterface* { return arv_gv_interface_get_instance(); }},
+        std::move(hooks), std::make_shared<native_image_test_profile::Profile>(
+            native_image_test_profile::auxiliary_plan(false), "AuxGvsp", "controlled_timing_v1", nullptr, true));
+    auto decorated = std::make_shared<vc::Backend>(native, std::make_shared<vc::Clock>(), ledger);
+    const gige_mel::ProviderSettings settings{.instance = "timing", .device_id = std::string(auxiliary_device_id),
+        .timestamp_domain = b::ClockDomain::device};
+    auto manager = gige_mel::make_api_manager(settings, decorated, {{{100}, b::float32}, {{200}, b::float32}});
+    auto control = ir::getControl(settings.instance, manager);
+    CHECK(control);
+    // The same native authority check applies at admission, not only after
+    // applying a request. No capabilities or receivers can escape failure.
+    camera.set(wire::rate_register, 201);
+    CHECK(control->init("") == ir::Return::Fail && control->getCapabilities().empty());
+    CHECK(gige_mel::provider_statistics(manager).last_error.find("native bounds") != std::string::npos);
+    CHECK(commands(camera).empty() && receivers_created == 0 && attempted.empty());
+    camera.set(wire::rate_register, 50);
+    if (!control || control->init("") != ir::Return::Success)
+        throw std::runtime_error("timing init: " + gige_mel::provider_statistics(manager).last_error);
+    const auto writes_after_open = camera.writes().size();
+    {
+        auto inner = decorated->last_opened_inner();
+        CHECK(dynamic_cast<b::IMultiImageTimingConfiguration*>(inner.get()));
+        // Admission read only: no timing write during open/discovery.
+        for (const auto& w : camera.writes()) CHECK(w.address != wire::rate_register && w.address != wire::exposure_register);
+    }
+    std::array<std::shared_ptr<ir::ImageChannel>, 3> channels;
+    std::array<std::shared_ptr<TimingListener>, 3> listeners;
+    std::array<std::array<std::byte, 156>, 3> memory{};
+    std::shared_ptr<ir::C2Channel> c2;
+    std::vector<ir::CommandStatus> statuses;
+    for (const auto& cap : control->getCapabilities()) {
+        ir::Config cfg;
+        cfg.setChanID(cap.getChanID());
+        if (cap.getChannelTypes() == std::vector{ir::ChannelType::CommandAndControl}) {
+            cfg.setChannelType(ir::ChannelType::CommandAndControl);
+            c2 = std::dynamic_pointer_cast<ir::C2Channel>(control->attachChannel(cfg));
+            continue;
+        }
+        if (cap.getChannelTypes() != std::vector{ir::ChannelType::IRSTImage}) continue;
+        const auto label = cap.getChanID().getDescriptiveLabel();
+        const auto i = label.ends_with("100") ? 0u : label.ends_with("200") ? 1u : 2u;
+        listeners[i] = std::make_shared<TimingListener>();
+        cfg.setChannelType(ir::ChannelType::IRSTImage); cfg.setImgLstnr(listeners[i]);
+        channels[i] = std::dynamic_pointer_cast<ir::ImageChannel>(control->attachChannel(cfg));
+        auto buffer = ir::getBuffer(settings.instance, manager);
+        CHECK(buffer && buffer->init(memory[i].data(), cap.getBufferSize(), 0) == ir::Return::Success);
+        CHECK(channels[i] && channels[i]->registerBuffer(buffer) == ir::Return::Success);
+    }
+    CHECK(c2 && c2->registerMetadataCallback(std::function<void(ir::Channel&, const ir::CommandStatus*)>{
+        [&](auto&, const ir::CommandStatus* s) { statuses.push_back(*s); }}) == ir::Return::Success);
+    const auto send = [&](std::uint32_t id, std::string text) {
+        ir::ConfigSetCommand c; c.setCommandID(id); c.setConfig(std::move(text));
+        return c2->send(c).get();
+    };
+    // Prepared acquisition at the original 50 Hz / 1 ms; configuration refused while owned.
+    for (const auto& c : channels) CHECK(c->enable() == ir::Return::Success);
+    eventually([&] { return listeners[0]->seen >= 2 && listeners[1]->seen >= 2 && listeners[2]->seen >= 2; });
+    for (const auto& l : listeners) for (const auto t : l->times()) CHECK(t == 1ms);
+    const auto before_owned = camera.writes().size();
+    auto refused = send(1, timing_payload(25, 4'000'000));
+    CHECK(!refused && refused.getError().getCode() == mel::ErrorCode::InvalidState);
+    CHECK(camera.writes().size() == before_owned);
+    CHECK(channels[2]->disable() == ir::Return::Success); // dormant products still own the group
+    refused = send(2, timing_payload(25, 4'000'000));
+    CHECK(!refused && refused.getError().getCode() == mel::ErrorCode::InvalidState && camera.writes().size() == before_owned);
+    for (const auto i : {0u, 1u}) CHECK(channels[i]->disable() == ir::Return::Success);
+    CHECK((commands(camera) == std::vector<unsigned>{1, 0})); idle(camera);
+    const auto runs_before = ledger->runs();
+
+    // Stopped: ordered, checked device-wide writes; no selector or destination,
+    // no receiver creation and no AcquisitionStart/Stop during configuration.
+    const auto config_begin = camera.writes().size();
+    attempted.clear();
+    auto applied = send(3, timing_payload(25, 4'000'000));
+    CHECK(applied && *applied.get() == ir::Return::Success);
+    CHECK(statuses.back().getCommandID() == 3 && statuses.back().getState() == ir::CommandState::Accepted);
+    const auto all = camera.writes();
+    std::vector<wire::Camera::Write> configuration(all.begin() + static_cast<std::ptrdiff_t>(config_begin), all.end());
+    CHECK(configuration.size() == 2);
+    // Rate lengthens the period, so it is written first; exposure second.
+    CHECK(configuration[0].address == wire::rate_register && configuration[0].value == 25 && configuration[0].applied);
+    CHECK(configuration[1].address == wire::exposure_register && configuration[1].value == 4'000'000 && configuration[1].applied);
+    CHECK(!configuration[0].acquiring && !configuration[1].acquiring);
+    CHECK((attempted == std::vector<std::string>{"AcquisitionFrameRate", "ExposureTime"}));
+    CHECK(ledger->runs() == runs_before && (commands(camera) == std::vector<unsigned>{1, 0}));
+    CHECK(camera.reg(wire::rate_register) == 25 && camera.reg(wire::exposure_register) == 4'000'000);
+    idle(camera);
+    std::cout << "Native timing writes:";
+    for (const auto& w : configuration)
+        std::cout << " [0x" << std::hex << w.address << std::dec << "=" << w.value << (w.applied ? " applied" : " rejected") << ']';
+    std::cout << " attempted:"; for (const auto& a : attempted) std::cout << ' ' << a;
+    std::cout << '\n';
+
+    // Restart freezes the new timing; FrameHeader integration time follows it.
+    for (auto& l : listeners) { std::lock_guard lock(l->mutex); l->integration.clear(); l->seen = 0; }
+    for (const auto& c : channels) CHECK(c->enable() == ir::Return::Success);
+    eventually([&] { return listeners[0]->seen >= 2 && listeners[1]->seen >= 2 && listeners[2]->seen >= 2; });
+    for (const auto& l : listeners) { CHECK(l->ok); for (const auto t : l->times()) CHECK(t == 4ms); }
+    for (const auto& c : channels) CHECK(c->disable() == ir::Return::Success);
+    idle(camera);
+
+    // Quantized native exposure: actual retained, exact-request failure.
+    camera.fault(wire::Camera::Fault::quantize_exposure);
+    auto quantized = send(4, timing_payload(25, 4'005'000));
+    CHECK(quantized && *quantized.get() == ir::Return::Fail && statuses.back().getState() == ir::CommandState::Rejected);
+    CHECK(camera.reg(wire::exposure_register) == 4'000'000);
+    // Partial native failure: rate write succeeds, exposure write rejected.
+    camera.fault(wire::Camera::Fault::reject_exposure);
+    const auto partial_begin = camera.writes().size();
+    attempted.clear();
+    auto partial = send(5, timing_payload(20, 2'000'000));
+    CHECK(!partial && statuses.back().getState() == ir::CommandState::Rejected && statuses.back().getCommandID() == 5);
+    const auto after = camera.writes();
+    CHECK(after.size() == partial_begin + 2 && after[partial_begin].applied && !after[partial_begin + 1].applied);
+    CHECK(camera.reg(wire::rate_register) == 20 && camera.reg(wire::exposure_register) == 4'000'000);
+    CHECK((attempted == std::vector<std::string>{"ExposureTime", "AcquisitionFrameRate"}) ||
+          (attempted == std::vector<std::string>{"AcquisitionFrameRate", "ExposureTime"}));
+    camera.fault(wire::Camera::Fault::none);
+    // Actual partial state is valid and complete: acquisition uses it.
+    for (auto& l : listeners) { std::lock_guard lock(l->mutex); l->integration.clear(); l->seen = 0; }
+    CHECK(channels[1]->enable() == ir::Return::Success);
+    eventually([&] { return listeners[1]->seen >= 2; });
+    for (const auto t : listeners[1]->times()) CHECK(t == 4ms);
+    CHECK(channels[1]->disable() == ir::Return::Success);
+    // Unexpected native change after configuration: preflight refuses, never adopts.
+    camera.set(wire::exposure_register, 3'000'000);
+    const auto starts = commands(camera).size();
+    CHECK(channels[0]->enable() == ir::Return::Fail && commands(camera).size() == starts);
+    CHECK(gige_mel::provider_statistics(manager).last_error.find("Native timing changed") != std::string::npos);
+    camera.set(wire::exposure_register, 4'000'000);
+    // Explicit stopped-state recovery with a complete valid transaction.
+    auto recovered = send(6, timing_payload(50, 1'000'000));
+    CHECK(recovered && *recovered.get() == ir::Return::Success);
+    CHECK(channels[0]->enable() == ir::Return::Success);
+    eventually([&] { return listeners[0]->seen >= 2; });
+    CHECK(listeners[0]->times().back() == 1ms);
+    CHECK(channels[0]->disable() == ir::Return::Success);
+    idle(camera);
+    // Recovery from an unrepresentable actual value, rather than from drift
+    // that is still representable. Capture native attempts independently.
+    camera.fault(wire::Camera::Fault::quantize_exposure);
+    const auto zero = send(7, timing_payload(25, 5'000));
+    CHECK(!zero && statuses.back().getState() == ir::CommandState::Rejected);
+    CHECK(camera.reg(wire::exposure_register) == 0 && camera.reg(wire::rate_register) == 25);
+    const auto config_writes = camera.writes().size();
+    const auto config_runs = ledger->runs();
+    const auto config_commands = commands(camera);
+    const auto config_receivers = receivers_created;
+    CHECK(channels[0]->enable() == ir::Return::Fail && camera.writes().size() == config_writes);
+    camera.fault(wire::Camera::Fault::none);
+    attempted.clear();
+    auto repaired = send(8, timing_payload(50, 1'000'000));
+    const auto repair_history = camera.writes();
+    std::cout << "Native zero-exposure repair: accepted=" << (repaired && *repaired.get() == ir::Return::Success)
+              << " setters=" << attempted.size() << " writes=" << repair_history.size() - config_writes
+              << " exposure_ns=" << camera.reg(wire::exposure_register) << '\n';
+    CHECK(repaired && *repaired.get() == ir::Return::Success);
+    CHECK((attempted == std::vector<std::string>{"ExposureTime", "AcquisitionFrameRate"}));
+    CHECK(repair_history.size() == config_writes + 2 && repair_history[config_writes].address == wire::exposure_register &&
+          repair_history[config_writes + 1].address == wire::rate_register && repair_history[config_writes].applied &&
+          repair_history[config_writes + 1].applied && !repair_history[config_writes].acquiring &&
+          !repair_history[config_writes + 1].acquiring);
+    CHECK(camera.reg(wire::exposure_register) == 1'000'000 && camera.reg(wire::rate_register) == 50);
+    CHECK(ledger->runs() == config_runs && receivers_created == config_receivers && commands(camera) == config_commands);
+    camera.set(wire::exposure_register, 30'000'000); // 50 Hz period is 20 ms
+    CHECK(channels[0]->enable() == ir::Return::Fail);
+    CHECK(gige_mel::provider_statistics(manager).last_error.find("Observed exposure exceeds") != std::string::npos);
+    CHECK(ledger->runs() == config_runs && receivers_created == config_receivers && commands(camera) == config_commands);
+    camera.set(wire::exposure_register, 1'000'000);
+    // Timing-only transactions make no layout/selector probes. The fixed
+    // native layout must still be verified before receiver setup/publication.
+    const auto width = camera.reg(wire::bank);
+    camera.set(wire::bank, width + 1);
+    const auto rejected_frames = listeners[0]->seen.load();
+    CHECK(channels[0]->enable() == ir::Return::Fail);
+    CHECK(ledger->runs() == config_runs && receivers_created == config_receivers && commands(camera) == config_commands &&
+          listeners[0]->seen == rejected_frames);
+    CHECK(gige_mel::provider_statistics(manager).last_error.find("Width") != std::string::npos);
+    camera.set(wire::bank, width);
+    CHECK(channels[0]->enable() == ir::Return::Success);
+    eventually([&] { return listeners[0]->seen > rejected_frames; });
+    CHECK(listeners[0]->times().back() == 1ms && channels[0]->disable() == ir::Return::Success);
+    idle(camera);
+    // Unrelated mode, selector and destination state unchanged by timing writes.
+    const auto final_writes = camera.writes();
+    for (std::size_t i = writes_after_open; i < final_writes.size(); ++i) {
+        const auto& w = final_writes[i];
+        if (w.address == wire::rate_register || w.address == wire::exposure_register) CHECK(!w.acquiring);
+    }
+    for (const auto& c : channels) CHECK(control->detachChannel(c) == ir::Return::Success);
+    c2.reset(); channels = {}; control.reset(); manager.reset();
+    CHECK(ledger->outstanding() == 0);
+    std::cout << "PASS native multi-image timing: ConfigSet, ordered device-wide writes, restart freeze, partial failure and drift refusal\n";
+    std::cout << "PASS native timing recovery: zero exposure repaired without acquisition activity; layout drift refused\n";
+}
+
+void native_timing_unsupported_profiles() {
+    // Profiles without the timing companion retain existing rejection.
+    wire::Camera camera(wire::auxiliary_images, true);
+    auto dev = take(auxiliary_backend()->open(auxiliary_device_id));
+    CHECK(!dynamic_cast<b::IMultiImageTimingConfiguration*>(dev.get()));
+    expect(dev->apply({}), b::ErrorCode::unsupported, "fixed");
+    for (const auto& w : camera.writes()) CHECK(w.address != wire::rate_register && w.address != wire::exposure_register);
+    check(dev->close());
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1173,6 +1412,12 @@ int main(int argc, char** argv) {
             auxiliary_ownership(); auxiliary_negatives(); auxiliary_mel();
             auxiliary_mel(false, true);
             stopped_only_sdk_boundary();
+            // GIGE-MEL-MSTREAM-007: in the same fixed target; explicit marker.
+            native_timing_unsupported_profiles();
+            native_timing_configuration();
+        } else if (argc == 2 && std::string_view(argv[1]) == "native-timing") {
+            native_timing_unsupported_profiles();
+            native_timing_configuration();
         } else if (argc == 2 && std::string_view(argv[1]) == "auxiliary-measure") auxiliary_paced_measurement();
         else {
             if (argc != 1) mode = "default (unrecognized arguments ignored)";

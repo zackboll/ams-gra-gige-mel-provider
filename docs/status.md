@@ -38,6 +38,15 @@ is exercised separately by the SDK-free provider fixture. Aravis 0.8.36 refuses
 the stopped-only plan: its native finalizer attempts a destination-port write
 even when Stop is unconfirmed. See [controlled negative evidence](tasks/GIGE-MEL-MSTREAM-006-validation.md).
 
+[Multi-image timing configuration](tasks/GIGE-MEL-MSTREAM-007-design.md) accepts
+a complete per-product rate/exposure snapshot through the standard C2 ConfigSet
+for devices whose selected profile explicitly declares timing scopes. Actual
+readback is authoritative and reported through Health; partial failures are
+retained, invalid readback blocks acquisition, and each new run freezes the
+actual timing. Evidence is an SDK-free recording (mixed device/transport/product
+scopes) and one controlled Aravis wire profile with device-wide timing. No
+physical camera, production profile or Pleora fixed-plan timing is qualified.
+
 The intended dual-spectrum detector is **not supported**. Its
 [profile evidence audit](tasks/GIGE-MEL-PROFILE-001-design.md) is
 `BLOCKED_SENSOR_INTERFACE_EVIDENCE`; the controlled auxiliary fixture does not

@@ -1,6 +1,7 @@
 #include "profile_loader.hpp"
 #include "profiles/profile_module.hpp"
 #include "profiles/navigation_handler.hpp"
+#include "profiles/image_timing.hpp"
 #include "profiles/image_field_of_view.hpp"
 
 #include <cstring>
@@ -86,6 +87,22 @@ private:
     const p::IProfileProductImageFieldOfView& handler_;
 };
 
+// MSTREAM-007: forwards the optional timing policy. The wrapper's own module
+// pin keeps the referenced module state mapped for every forwarded call.
+class ImageTimingForwarder : public p::IProfileImageTiming {
+public:
+    explicit ImageTimingForwarder(const p::IProfileImageTiming& handler) : handler_(handler) {}
+    const b::ImageTimingSupport& image_timing_support() const noexcept override { return handler_.image_timing_support(); }
+    b::Result<b::ImageTimingSnapshot> read_image_timing(p::ImageTimingAccess& access) const override {
+        return handler_.read_image_timing(access);
+    }
+    b::Status apply_image_timing(p::ImageTimingAccess& access, const b::ImageTimingSnapshot& desired) const override {
+        return handler_.apply_image_timing(access, desired);
+    }
+private:
+    const p::IProfileImageTiming& handler_;
+};
+
 template<class... Forwarders>
 class OptionalState final : public State, public Forwarders... {
 public:
@@ -111,11 +128,20 @@ std::shared_ptr<const p::ICameraProfileState> wrap_state_with(const std::shared_
     return std::make_shared<OptionalState<Extra...>>(module, std::move(state), handlers...);
 }
 
+// Product optics and timing are independent optional bases.
+template<class... Extra, class... Handlers>
+std::shared_ptr<const p::ICameraProfileState> wrap_state_product(const std::shared_ptr<Module>& module,
+    std::shared_ptr<const p::ICameraProfileState> state, const Handlers&... handlers) {
+    if (const auto* product = p::product_image_field_of_view_handler(*state))
+        return wrap_state_with<ProductFieldOfViewForwarder, Extra...>(module, std::move(state), *product, handlers...);
+    return wrap_state_with<Extra...>(module, std::move(state), handlers...);
+}
+
 std::shared_ptr<const p::ICameraProfileState> wrap_state(const std::shared_ptr<Module>& module,
                                                        std::shared_ptr<const p::ICameraProfileState> state) {
-    if (const auto* product = p::product_image_field_of_view_handler(*state))
-        return wrap_state_with<ProductFieldOfViewForwarder>(module, std::move(state), *product);
-    return wrap_state_with(module, std::move(state));
+    if (const auto* timing = p::image_timing_handler(*state))
+        return wrap_state_product<ImageTimingForwarder>(module, std::move(state), *timing);
+    return wrap_state_product(module, std::move(state));
 }
 
 class Profile final : public p::ICameraProfile {

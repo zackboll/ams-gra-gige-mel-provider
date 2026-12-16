@@ -8,7 +8,8 @@ include("${SOURCE_ROOT}/cmake/ProfileBuildIdentity.cmake")
 set(headers include/gige_mel/backend.hpp include/gige_mel/pixel_representation.hpp include/gige_mel/navigation.hpp src/device_features.hpp
   include/gige_mel/image_field_of_view.hpp src/profiles/image_field_of_view.hpp
   src/profiles/frame_policy.hpp src/profiles/camera_profile.hpp src/profiles/profile_module.hpp
-  src/profiles/navigation_handler.hpp src/profiles/mono_free_running_profile.hpp src/profiles/mono_free_running.hpp
+  src/profiles/navigation_handler.hpp src/profiles/image_timing.hpp
+  src/profiles/mono_free_running_profile.hpp src/profiles/mono_free_running.hpp
   src/profiles/mono_free_running_device.hpp)
 file(REMOVE_RECURSE "${WORK}")
 foreach(path ${headers} cmake/ProfileBuildIdentity.cmake cmake/profile_build_identity.hpp.in)
@@ -30,7 +31,8 @@ identity(repeat)
 if(NOT original STREQUAL repeat)
   message(FATAL_ERROR "profile identity is not deterministic")
 endif()
-foreach(path include/gige_mel/pixel_representation.hpp src/profiles/navigation_handler.hpp src/profiles/mono_free_running_profile.hpp
+foreach(path include/gige_mel/pixel_representation.hpp src/profiles/navigation_handler.hpp src/profiles/image_timing.hpp
+    include/gige_mel/backend.hpp src/profiles/mono_free_running_profile.hpp
     src/profiles/mono_free_running.hpp src/profiles/mono_free_running_device.hpp
     include/gige_mel/image_field_of_view.hpp src/profiles/image_field_of_view.hpp)
   file(APPEND "${WORK}/tree/${path}" "\n// comment-only change\n")

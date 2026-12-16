@@ -6,6 +6,9 @@
 #if VIRTUAL_OPTICS_WITH_NAVIGATION
 #include "navigation_record_policy.hpp"
 #endif
+#if VIRTUAL_OPTICS_WITH_TIMING
+#include "fixture_timing_policy.hpp"
+#endif
 
 #include <atomic>
 #include <cstdio>
@@ -43,6 +46,9 @@ class State final : public p::MonoFreeRunningProfileState
 #if VIRTUAL_OPTICS_WITH_NAVIGATION
     , public p::IProfileNavigationHandler
 #endif
+#if VIRTUAL_OPTICS_WITH_TIMING
+    , public p::IProfileImageTiming
+#endif
 {
 public:
     /// Own the virtual deployment model alongside immutable native admission facts.
@@ -76,7 +82,18 @@ public:
         return p::NavigationOperation{std::string(navigation_record::format), report, navigation_record::encode(report)};
     }
 #endif
+#if VIRTUAL_OPTICS_WITH_TIMING
+    /// Test-only device-wide timing over fictional products 100 and 200.
+    const b::ImageTimingSupport& image_timing_support() const noexcept override { return timing_.support(); }
+    b::Result<b::ImageTimingSnapshot> read_image_timing(p::ImageTimingAccess& a) const override { return timing_.read(a); }
+    b::Status apply_image_timing(p::ImageTimingAccess& a, const b::ImageTimingSnapshot& d) const override {
+        return timing_.apply(a, d);
+    }
+#endif
 private:
+#if VIRTUAL_OPTICS_WITH_TIMING
+    const fixture_timing_policy::DeviceWideTiming timing_{{{100}, {200}}, "AcquisitionFrameRate", "ExposureTimeAbs"};
+#endif
 #if VIRTUAL_OPTICS_WITH_LEGACY
     const VirtualOptics optics_;
 #endif

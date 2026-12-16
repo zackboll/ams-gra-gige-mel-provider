@@ -48,6 +48,7 @@ struct Source {
     unsigned waiting{}; // source mutex; group retirement drains native wait stand-ins
     std::thread::id receive_owner;
     std::atomic<unsigned> held_leases{0};
+    std::optional<b::ImageTimingSnapshot> frozen_timing; // mutex; MSTREAM-007 device timing at run start
 };
 
 struct Batch {
@@ -62,6 +63,7 @@ struct Batch {
     std::atomic<unsigned> receivers{}, stops{};
     std::atomic<unsigned> group_calls{};
     bool unresolved{}; // test writes before the retirement call
+    bool retirement_status_throws{};
     bool group_companion{true}; // test sets before open
     b::PreparedRetirementState next_outcome{b::PreparedRetirementState::retired};
     std::vector<Event> history; // serialized group device operations; read at quiescence
@@ -75,6 +77,36 @@ struct Recording {
     std::shared_ptr<Batch> batch;
     std::function<b::Result<std::optional<b::ImageFieldOfView>>(b::ImageProductId, const b::CameraConfiguration&)> product_optics;
     mutable unsigned legacy_optics_calls{}; // operations thread only
+    // MSTREAM-007: opt-in owned Stack and task sessions (set before init).
+    std::shared_ptr<recording_stack::Recording> stacks;
+    std::shared_ptr<recording_task::Recording> tasks;
+};
+
+// MSTREAM-007 recording timing companion (SDK-free). One native "register"
+// per declared scope: a device-wide rate, an exposure shared by transport 0
+// (products 100 and 300), and an independent exposure for product 200. These
+// are fixture scopes, not facts about a detector.
+struct Timing {
+    enum class Op { read, select_transport, write_rate, write_exposure_t0, write_exposure_200 };
+    struct Event { Op op; std::uint64_t value; bool applied; };
+    enum class Fault { none, first_setter, later_setter, quantize, missing_readback, malformed_readback,
+                       apply_throw_after_write, readback_throw, drift };
+    std::mutex mutex;
+    b::ImageTimingSupport support{{{100}, b::TimingControl::device, b::TimingControl::transport},
+                                  {{300}, b::TimingControl::device, b::TimingControl::transport},
+                                  {{200}, b::TimingControl::device, b::TimingControl::product}};
+    std::uint32_t rate{10};
+    std::chrono::nanoseconds exposure_t0{1ms}, exposure_200{3ms};
+    Fault fault{Fault::none};
+    std::vector<Event> history;
+    unsigned applies{}, reads{};
+    bool selected_read{}; // model a baseline requiring select and restore
+    // Deterministic barriers (null when unused) inside apply and readback.
+    std::function<void()> in_apply, in_read;
+    b::ImageTimingSnapshot snapshot_locked() const {
+        return {{{100}, rate, exposure_t0}, {{300}, rate, exposure_t0}, {{200}, rate, exposure_200}};
+    }
+    std::vector<Event> events() { std::lock_guard lock(mutex); return history; }
 };
 
 class Stream final : public b::IFrameStream {
@@ -163,11 +195,21 @@ public:
     }
     b::StackSupport stacked_image_support() const override { return recording_stack::support(); }
     b::Result<std::unique_ptr<b::IStackedImageStream>> open_stacked_images(std::uint64_t) override {
-        ++r_->stack_opens; return unsupported();
+        ++r_->stack_opens;
+        if (!r_->stacks) return unsupported();
+        auto s = std::make_shared<recording_stack::Subscription>();
+        r_->stacks->latest = s;
+        return std::unique_ptr<b::IStackedImageStream>{std::make_unique<recording_stack::Stream>(s)};
     }
     b::TaskExecutionSupport task_execution_support() const override { return recording_task::support(); }
     b::Result<std::unique_ptr<b::ITaskExecutionSession>> open_task_session(std::chrono::steady_clock::time_point) override {
-        ++r_->task_opens; return unsupported();
+        ++r_->task_opens;
+        if (!r_->tasks) return unsupported();
+        std::lock_guard lock(r_->tasks->mutex);
+        if (r_->tasks->owned) return b::Error{b::ErrorCode::busy, "fixture task session owned"};
+        auto session = std::make_unique<recording_task::Session>(r_->tasks);
+        r_->tasks->observation = {}; r_->tasks->owned = true; ++r_->tasks->opens;
+        return std::unique_ptr<b::ITaskExecutionSession>{std::move(session)};
     }
     b::Result<std::vector<std::unique_ptr<b::IFrameStream>>> start_acquisition(
         std::span<const b::StreamId> selected, std::uint64_t token) override {
@@ -213,6 +255,7 @@ public:
     explicit PreparedDevice(std::shared_ptr<Recording> r) : ProductDevice(r), r_(std::move(r)), policy_(r_->batch->policy) {}
     b::ImageReceiverCoordination image_receiver_coordination() const noexcept override { return policy_; }
     b::Status prepared_retirement_status() const override {
+        if (r_->batch->retirement_status_throws) throw std::runtime_error("fixture status unavailable");
         if (r_->batch->receivers || r_->batch->unresolved)
             return b::Error{b::ErrorCode::invalid_state, "fixture native outcome unresolved"};
         return {};
@@ -263,7 +306,7 @@ private:
     const b::ImageReceiverCoordination policy_;
 };
 
-class GroupDevice final : public PreparedDevice, public b::IPreparedAcquisitionRetirement {
+class GroupDevice : public PreparedDevice, public b::IPreparedAcquisitionRetirement {
 public:
     using PreparedDevice::PreparedDevice;
     ~GroupDevice() override { try { (void)close(); } catch (...) {} }
@@ -401,19 +444,99 @@ private:
 class Backend final : public b::ICameraBackend {
 public:
     explicit Backend(std::shared_ptr<Recording> r) : r_(std::move(r)) {}
+    Backend(std::shared_ptr<Recording> r, std::shared_ptr<Timing> timing) : r_(std::move(r)), timing_(std::move(timing)) {}
     std::string_view id() const noexcept override { return "recording-multistream"; }
     b::Result<std::vector<b::DeviceInfo>> enumerate() override { return std::vector<b::DeviceInfo>{}; }
-    b::Result<std::shared_ptr<b::ICameraDevice>> open(std::string_view) override {
+    b::Result<std::shared_ptr<b::ICameraDevice>> open(std::string_view) override;
+private:
+    std::shared_ptr<Recording> r_;
+    std::shared_ptr<Timing> timing_;
+};
+
+// Adds the companion to any existing recording device. Apply refuses while
+// any fixture receiver is live (independent ownership enforcement). Each
+// receiver start freezes the device's actual timing into its descriptors.
+template<class Base>
+class TimingDevice final : public Base, public b::IMultiImageTimingConfiguration {
+public:
+    TimingDevice(std::shared_ptr<Recording> r, std::shared_ptr<Timing> t) : Base(r), rec_(std::move(r)), t_(std::move(t)) {}
+    const b::ImageTimingSupport& image_timing_support() const noexcept override { return t_->support; }
+    b::Result<b::ImageTimingSnapshot> read_image_timing() const override {
+        if (t_->in_read) t_->in_read();
+        std::lock_guard lock(t_->mutex);
+        ++t_->reads;
+        t_->history.push_back({Timing::Op::read, 0, true});
+        if (t_->selected_read) {
+            t_->history.push_back({Timing::Op::select_transport, 1, true});
+            t_->history.push_back({Timing::Op::select_transport, 0, true});
+        }
+        using F = Timing::Fault;
+        if (t_->fault == F::readback_throw) throw std::runtime_error("fixture readback exception");
+        if (t_->fault == F::missing_readback) return b::Error{b::ErrorCode::io_error, "fixture readback unavailable"};
+        auto s = t_->snapshot_locked();
+        if (t_->fault == F::malformed_readback) s.pop_back();
+        return s;
+    }
+    b::Status apply_image_timing(const b::ImageTimingSnapshot& desired) override {
+        if (t_->in_apply) t_->in_apply();
+        for (auto& source : rec_->sources) {
+            std::lock_guard lock(source.mutex);
+            if (source.live) return b::Error{b::ErrorCode::busy, "fixture receiver owned; nothing was written"};
+        }
+        if (rec_->batch && rec_->batch->receivers) return b::Error{b::ErrorCode::busy, "fixture batch owned; nothing was written"};
+        std::lock_guard lock(t_->mutex);
+        ++t_->applies;
+        using F = Timing::Fault;
+        using Op = Timing::Op;
+        const auto& rate = *b::find_image_timing(desired, {100});
+        const auto& t0 = rate.exposure;
+        const auto t200 = b::find_image_timing(desired, {200})->exposure;
+        const auto write = [&](Op op, std::uint64_t value, bool fail) -> b::Status {
+            t_->history.push_back({op, value, !fail});
+            if (fail) return b::Error{b::ErrorCode::io_error, "fixture setter rejected"};
+            if (op == Op::write_rate) t_->rate = static_cast<std::uint32_t>(value);
+            else if (op == Op::write_exposure_t0)
+                t_->exposure_t0 = std::chrono::nanoseconds(t_->fault == F::quantize ? value / 10000 * 10000 : value);
+            else t_->exposure_200 = std::chrono::nanoseconds(value);
+            return {};
+        };
+        if (auto s = write(Op::write_rate, rate.frame_rate_hz, t_->fault == F::first_setter); !s) return s;
+        if (auto s = write(Op::write_exposure_t0, static_cast<std::uint64_t>(t0.count()), false); !s) return s;
+        if (t_->fault == F::apply_throw_after_write) throw std::runtime_error("fixture apply exception after a write");
+        if (auto s = write(Op::write_exposure_200, static_cast<std::uint64_t>(t200.count()), t_->fault == F::later_setter); !s) return s;
+        return {};
+    }
+    b::Result<std::vector<std::unique_ptr<b::IFrameStream>>> start_acquisition(
+        std::span<const b::StreamId> selected, std::uint64_t token) override {
+        {
+            std::lock_guard lock(t_->mutex);
+            if (t_->fault == Timing::Fault::drift) return b::Error{b::ErrorCode::invalid_state, "fixture native timing drifted"};
+            frozen = t_->snapshot_locked();
+        }
+        for (auto& source : rec_->sources) { std::lock_guard lock(source.mutex); source.frozen_timing = frozen; }
+        return Base::start_acquisition(selected, token);
+    }
+    // Last frozen run timing (operations thread writes before start; test reads at quiescence).
+    b::ImageTimingSnapshot frozen;
+private:
+    const std::shared_ptr<Recording> rec_;
+    const std::shared_ptr<Timing> t_;
+};
+
+inline b::Result<std::shared_ptr<b::ICameraDevice>> Backend::open(std::string_view) {
         ++r_->opens;
+        if (timing_) {
+            if (r_->batch && r_->batch->group_companion && r_->batch->policy == b::ImageReceiverCoordination::PreparedWholeGroup)
+                return std::shared_ptr<b::ICameraDevice>(std::make_shared<TimingDevice<GroupDevice>>(r_, timing_));
+            if (r_->batch) return std::shared_ptr<b::ICameraDevice>(std::make_shared<TimingDevice<PreparedDevice>>(r_, timing_));
+            return std::shared_ptr<b::ICameraDevice>(std::make_shared<TimingDevice<Device>>(r_, timing_));
+        }
         if (r_->batch && r_->batch->group_companion && r_->batch->policy == b::ImageReceiverCoordination::PreparedWholeGroup)
             return std::shared_ptr<b::ICameraDevice>(std::make_shared<GroupDevice>(r_));
         if (r_->batch) return std::shared_ptr<b::ICameraDevice>(std::make_shared<PreparedDevice>(r_));
         if (r_->product_optics) return std::shared_ptr<b::ICameraDevice>(std::make_shared<ProductDevice>(r_));
         return std::shared_ptr<b::ICameraDevice>(std::make_shared<Device>(r_));
-    }
-private:
-    std::shared_ptr<Recording> r_;
-};
+}
 
 inline void deliver(const std::shared_ptr<Recording>& recording, b::ImageProductId product, std::uint32_t native_id,
                     std::function<void(b::FrameDescriptor&, std::size_t&)> alter = {}) {
@@ -427,9 +550,11 @@ inline void deliver(const std::shared_ptr<Recording>& recording, b::ImageProduct
     };
     const auto& products = recording->declaration.products;
     const auto& p = *std::find_if(products.begin(), products.end(), [&](const auto& v) { return v.id == product; });
-    const auto& c = p.configuration;
     auto& source = recording->sources[p.source.value];
     std::lock_guard lock(source.mutex);
+    auto timed = p;
+    if (source.frozen_timing) b::set_image_timing(timed, *source.frozen_timing);
+    const auto& c = timed.configuration;
     if (!source.live || source.pending.size() >= 32) throw std::runtime_error("fixture receiver unavailable or queue full");
     b::FrameDescriptor d;
     const auto stride = *p.row_stride_bytes;

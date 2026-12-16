@@ -3,7 +3,9 @@
 // Shared camera semantics. No SDK selectors or native handles here.
 #include "profiles/mono_free_running.hpp"
 #include "profiles/image_field_of_view.hpp"
+#include "profiles/image_timing.hpp"
 #include "../../examples/profile_module/virtual_optics_model.hpp"
+#include "../../examples/profile_module/fixture_timing_policy.hpp"
 #include "aravis_multistream_wire.hpp"
 #include <atomic>
 
@@ -53,10 +55,16 @@ public:
         if (!exposure) return exposure.error();
         auto rate = f.read_float_feature("AcquisitionFrameRate", b::device_features::ReadAccess::readable);
         if (!rate) return rate.error();
-        if (exposure.value().value != std::chrono::duration<double, std::micro>(c.exposure).count()) return mismatch("ExposureTime");
-        if (rate.value().value != c.frame_rate_hz) return mismatch("AcquisitionFrameRate");
+        // Fixed profiles verify the declared timing. A timing profile's timing
+        // is verified by the adapter against its last authoritative readback.
+        if (!timing_scoped_) {
+            if (exposure.value().value != std::chrono::duration<double, std::micro>(c.exposure).count()) return mismatch("ExposureTime");
+            if (rate.value().value != c.frame_rate_hz) return mismatch("AcquisitionFrameRate");
+        }
         return {};
     }
+protected:
+    bool timing_scoped_{false};
 private:
     static b::Error unsupported() { return {b::ErrorCode::unsupported, "Use fixed native products"}; }
     static b::Error mismatch(std::string_view feature) {
@@ -79,11 +87,34 @@ private:
     const virtual_optics_model::Products models_;
 };
 
+// MSTREAM-007: controlled fixture with one device-wide rate and exposure.
+// TEST POLICY, not a detector statement: the wire fixture implements exactly
+// two unselected registers.
+class TimingState final : public State, public p::IProfileImageTiming {
+public:
+    explicit TimingState(p::NativeImagePlan plan) : State(plan), policy_(products(plan), "AcquisitionFrameRate", "ExposureTime") {
+        timing_scoped_ = true;
+    }
+    const b::ImageTimingSupport& image_timing_support() const noexcept override { return policy_.support(); }
+    b::Result<b::ImageTimingSnapshot> read_image_timing(p::ImageTimingAccess& a) const override { return policy_.read(a); }
+    b::Status apply_image_timing(p::ImageTimingAccess& a, const b::ImageTimingSnapshot& d) const override {
+        return policy_.apply(a, d);
+    }
+private:
+    static std::vector<b::ImageProductId> products(const p::NativeImagePlan& plan) {
+        std::vector<b::ImageProductId> ids;
+        for (const auto& t : plan.transports) for (const auto& c : t.components) ids.push_back(c.image.id);
+        return ids;
+    }
+    const fixture_timing_policy::DeviceWideTiming policy_;
+};
+
 class Profile final : public p::ICameraProfile {
 public:
     explicit Profile(p::NativeImagePlan plan, std::string_view model = "TwoGvsp",
-                     std::string_view id = "controlled_two_gvsp_v1", std::shared_ptr<std::atomic<unsigned>> optics = {})
-        : plan_(std::move(plan)), model_(model), id_(id), optics_(std::move(optics)) {}
+                     std::string_view id = "controlled_two_gvsp_v1", std::shared_ptr<std::atomic<unsigned>> optics = {},
+                     bool timing = false)
+        : plan_(std::move(plan)), model_(model), id_(id), optics_(std::move(optics)), timing_(timing) {}
     Profile(const std::array<wire::Image, 2>& images, bool live_join, bool invalid = false,
             std::shared_ptr<std::atomic<unsigned>> optics = {}) : optics_(std::move(optics)) {
         plan_.select_while_acquiring = plan_.retire_while_acquiring = true;
@@ -105,6 +136,7 @@ public:
             if (got.value() != expected) return b::Error{b::ErrorCode::unsupported, "Not the controlled camera model"};
         }
         if (optics_) return std::shared_ptr<const p::ICameraProfileState>(std::make_shared<OpticsState>(plan_, optics_));
+        if (timing_) return std::shared_ptr<const p::ICameraProfileState>(std::make_shared<TimingState>(plan_));
         return std::shared_ptr<const p::ICameraProfileState>(std::make_shared<State>(plan_));
     }
 private:
@@ -112,6 +144,7 @@ private:
     const std::string model_{"TwoGvsp"};
     const std::string id_{"controlled_two_gvsp_v1"};
     const std::shared_ptr<std::atomic<unsigned>> optics_;
+    const bool timing_{false};
 };
 
 inline p::NativeImagePlan auxiliary_plan(bool join = true) {

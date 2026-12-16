@@ -518,8 +518,30 @@ public:
         return context;
     }
 
-private:
+protected:
     const std::shared_ptr<DeviceCore> core_;
+};
+
+// MSTREAM-007: only states with a timing policy expose the configuration
+// companion. The same concrete native device keeps its register/diagnostic
+// casts; profile optics are composed on top of this class unchanged.
+class AravisTimingDevice : public AravisDevice, public IMultiImageTimingConfiguration {
+public:
+    using AravisDevice::AravisDevice;
+    const ImageTimingSupport& image_timing_support() const noexcept override {
+        return core_->timing_policy->image_timing_support(); // immutable once published
+    }
+    Result<ImageTimingSnapshot> read_image_timing() const override {
+        std::lock_guard lock(core_->mutex);
+        auto actual = detail::read_image_timing_locked(*core_);
+        // Only a valid read with no acquisition in flight may re-admit.
+        if (actual && core_->active.empty() && core_->acquisition == Acquisition::none) core_->admitted_timing = actual.value();
+        return actual;
+    }
+    Status apply_image_timing(const ImageTimingSnapshot& desired) override {
+        std::lock_guard lock(core_->mutex);
+        return detail::apply_image_timing_locked(*core_, desired);
+    }
 };
 
 class AravisBackend final : public ICameraBackend {
@@ -570,10 +592,14 @@ public:
         // A current configuration that is not representable (e.g. a fractional
         // rate) does not prevent open: configuration() reports it explicitly
         // and apply() can recover with an exactly representable request.
-        auto device = profiles::make_device_with_profile_optics<AravisDevice>(
-            policy.value(), std::move(native).value(), caps, std::move(policy).value(), profile_, hooks_);
-        if (auto status = device->discover_native_images(); !status) return status.error();
-        return std::shared_ptr<ICameraDevice>(std::move(device));
+        const auto compose = [&]<class Device>() -> Result<std::shared_ptr<ICameraDevice>> {
+            auto device = profiles::make_device_with_profile_optics<Device>(
+                policy.value(), std::move(native).value(), caps, std::move(policy).value(), profile_, hooks_);
+            if (auto status = device->discover_native_images(); !status) return status.error();
+            return std::shared_ptr<ICameraDevice>(std::move(device));
+        };
+        if (profiles::image_timing_handler(*policy.value())) return compose.template operator()<AravisTimingDevice>();
+        return compose.template operator()<AravisDevice>();
     }
 
     Result<std::shared_ptr<const profiles::ICameraProfileState>> open_profile(device_features::IDeviceFeatures& features) const {

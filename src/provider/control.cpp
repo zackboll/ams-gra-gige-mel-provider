@@ -129,6 +129,23 @@ ir::Return ControlImpl::init(const std::string& aperture_config_id) {
                 runtime_->report(agreement.error().message);
                 return ir::Return::Fail;
             }
+            auto* timing_device = dynamic_cast<backend::IMultiImageTimingConfiguration*>(device.get());
+            backend::ImageTimingSupport timing_support;
+            std::shared_ptr<const backend::ImageTimingSnapshot> actual_timing;
+            if (timing_device) {
+                timing_support = timing_device->image_timing_support();
+                if (const auto valid = backend::validate_image_timing_support(topology, timing_support); !valid) {
+                    runtime_->report(valid.error().message);
+                    return ir::Return::Fail;
+                }
+                auto actual = timing_device->read_image_timing();
+                if (!actual) { runtime_->report(actual.error().message); return ir::Return::Fail; }
+                if (const auto valid = backend::validate_image_timing(topology, timing_support, actual.value()); !valid) {
+                    runtime_->report(valid.error().message);
+                    return ir::Return::Fail;
+                }
+                actual_timing = std::make_shared<const backend::ImageTimingSnapshot>(std::move(actual).value());
+            }
             std::vector<std::shared_ptr<ImageTransport>> receivers;
             if (coordination == backend::ImageReceiverCoordination::IndependentReceivers)
                 receivers.resize(topology.streams.size());
@@ -159,6 +176,9 @@ ir::Return ControlImpl::init(const std::string& aperture_config_id) {
                 if (legacy) runtime_->configuration = topology.products.front().configuration;
                 runtime_->device = std::move(device);
                 runtime_->topology = std::move(topology);
+                runtime_->timing_device = timing_device;
+                runtime_->timing_support = std::move(timing_support);
+                runtime_->actual_timing = std::move(actual_timing);
                 runtime_->image_receivers = std::move(receivers);
                 runtime_->image_coordination = coordination;
                 if (coordination == backend::ImageReceiverCoordination::PreparedWholeGroup)

@@ -68,6 +68,37 @@ lost ACKs) against a strict loopback camera. See the
 [design](tasks/GIGE-MEL-MSTREAM-006-design.md) and
 [wire evidence](tasks/GIGE-MEL-MSTREAM-006-validation.md#controlled-aravis-wire-qualification).
 
+### Fixed-plan timing configuration (MSTREAM-007)
+
+An Aravis device exposes `IMultiImageTimingConfiguration` only when the
+selected profile state implements `IProfileImageTiming` over an admitted fixed
+plan; a timing policy without a fixed plan is refused at open. Other profiles
+keep every existing rejection, including `apply()` on a fixed plan. Under the
+device lock, configuration requires no receiver and no unresolved command, uses
+the profile's typed feature access, the existing before-write hook and (only if
+the profile requests it) the checked save/select/restore path, and never
+creates receivers, changes destinations or issues AcquisitionStart/Stop. Open
+reads the admitted timing; each start rereads it and refuses (without adopting
+it) if native timing changed, then freezes it into each new `Run` and multipart
+descriptor. The controlled `AuxGvsp` wire camera implements one device-wide
+rate register and one device-wide exposure register, so its fixture policy is
+device-wide with no selector writes. The `auxiliary` target prints
+`PASS native multi-image timing: ...` and the observed writes; the instrumented
+matrix requires that marker. See the [design](tasks/GIGE-MEL-MSTREAM-007-design.md)
+and [validation](tasks/GIGE-MEL-MSTREAM-007-validation.md). No physical camera
+timing control is qualified.
+
+[R1](tasks/GIGE-MEL-MSTREAM-007-R1-design.md) removes the requirement for a
+valid pre-write snapshot of entirely writable timing. The selected policy must
+still establish readable and writable features, compatible units and constraints,
+and a safe intermediate pair. A fixed field still needs a reliable actual
+baseline. Timing readback does not verify layout: discovery and native start
+preflight verify geometry, format, endianness and payload, and the frame path
+validates the frozen layout. The device-wide fixture does not select a transport
+during timing configuration. The wire simulator still emits at fixed 20 ms
+pacing, unrelated to the configured rate register. Native register readback and
+frozen integration time are not evidence of delivery cadence or sensor timing.
+
 ## Unpacked Mono12 (GIGE-MEL-022)
 
 The current device format may be Mono8 or PFNC **0x01100005 Mono12**, never

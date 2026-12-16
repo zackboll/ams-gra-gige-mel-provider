@@ -304,8 +304,14 @@ SOFTWARE_TARGETS = (
              output_directory=True, post_validation="selected-timing", **_MULTI, timeout=45),
     Contract("aravis-auxiliary-payload", arguments=("auxiliary",), completion="ARAVIS_MULTISTREAM_COMPLETE auxiliary",
              path_markers=(("PASS prepared MEL batch: 2 receivers, 3 products, 1 Start, 1 Stop, dormant leases retired", 1),
-                           ("PASS strict Aravis admission refused and pinned finalizer attempted writes verified", 1)),
-             **dict(_MULTI, allowed_prefixes=_MULTI["allowed_prefixes"] + ("Wire retirement ",)), timeout=45),
+                           ("PASS strict Aravis admission refused and pinned finalizer attempted writes verified", 1),
+                           # GIGE-MEL-MSTREAM-007 completion marker in the same fixed target.
+                           ("PASS native multi-image timing: ConfigSet, ordered device-wide writes, restart freeze, "
+                            "partial failure and drift refusal", 1),
+                           ("PASS native timing recovery: zero exposure repaired without acquisition activity; layout drift refused", 1)),
+             **dict(_MULTI, allowed_prefixes=_MULTI["allowed_prefixes"] + (
+                 "Wire retirement ", "Native timing writes:", "Native zero-exposure repair:")),
+             timeout=60),
     Contract("aravis-product-image-fov", arguments=("optics",), completion="ARAVIS_MULTISTREAM_COMPLETE optics",
              **_MULTI, timeout=45),
     Contract("aravis-diagnostic-help", "gige_mel_aravis_diagnostic", ("--help",), HELP_COMPLETION,

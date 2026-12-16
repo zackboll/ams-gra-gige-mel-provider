@@ -532,7 +532,7 @@
           "symbol": "C2ChannelImpl::send(ConfigSetCommand)"
         }
       ],
-      "behavior": "Validates complete gige-mel.camera-config v1, serializes transaction and reports actual state/status.",
+      "behavior": "Validates complete gige-mel.camera-config v1, or gige-mel.multi-image-timing v1 for devices with an explicit timing companion; serializes the transaction and reports actual state/status.",
       "evidence": [
         {
           "path": "tests/provider_tests.cpp",
@@ -540,6 +540,20 @@
           "result": "positive",
           "level": "SDK-free",
           "demonstrates": "Validates accepted status ordering, transactions and actual readback."
+        },
+        {
+          "path": "tests/provider_timing_tests.inc",
+          "scenario": "stopped_transaction",
+          "result": "positive",
+          "level": "SDK-free",
+          "demonstrates": "Applies a complete product-keyed timing snapshot with exact correlation, authoritative readback, partial-failure retention and invalidation."
+        },
+        {
+          "path": "tests/aravis_multistream_contract.cpp",
+          "scenario": "native_timing_configuration",
+          "result": "positive",
+          "level": "simulated transport",
+          "demonstrates": "Applies controlled device-wide native timing through ConfigSet while stopped and observes the new integration time after restart under the virtual test clock."
         },
         {
           "path": "tests/install_consumer/main.cpp",

@@ -1,0 +1,9 @@
+{
+  "schema": "gige-mel.multi-image-timing",
+  "version": 1,
+  "products": [
+    { "product_id": 100, "frame_rate_hz": 20, "exposure_ns": 1000000 },
+    { "product_id": 200, "frame_rate_hz": 20, "exposure_ns": 2000000 },
+    { "product_id": 300, "frame_rate_hz": 20, "exposure_ns": 1000000 }
+  ]
+}
