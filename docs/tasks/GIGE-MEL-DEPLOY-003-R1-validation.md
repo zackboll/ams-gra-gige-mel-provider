@@ -86,8 +86,9 @@ corrected working tree before commit.
 
 ## Native factory instrumented qualification
 
-Pre-commit run (working tree), then repeated from the committed source; see
-Committed-source qualification.
+Pre-commit run against the uncommitted working tree. The counted run is the
+committed-source matrix in
+[Committed-source qualification](#committed-source-qualification).
 
 | Item | Pre-commit result |
 | --- | --- |
@@ -98,3 +99,133 @@ Committed-source qualification.
 | Profile modules | `libcontrolled_two_gvsp_profile.so` and `libcontrolled_mono16_gvsp_profile.so`, 2 instrumented units each |
 | Loaded Aravis/GLib | `libaravis-0.8.so.0.8.36`, `libglib/gio/gobject/gmodule-2.0.so.0.8400.4`, all from the QA-001 instrumented prefix, fingerprints equal to `PROVENANCE.txt` |
 | Runtime | `/usr/lib/x86_64-linux-gnu/libtsan.so.2.0.0` (`d4d8d0b7…`), runtime-owned hooks, effective `suppressions=''` |
+
+## Committed-source qualification
+
+| Item | Value |
+| --- | --- |
+| Tested commit | `9ef2fac57bc12e69ae47ab69d7bcd2e0c9118b65` |
+| Tested tree | `9fbe84db3e254436b0b6aefc34e6f8f4803292d0` |
+| `origin/main` and merge-base | `7eaf28b8759a5b87e255d497e58756d8205f6d67` (tree `3328a8bfd91c80b19446944f40caf10c24029789`) |
+| Source | Clean detached worktree `build/deploy-003-r1/final-src`; every lane recorded `HEAD`, tree and an empty `git status --porcelain` |
+| Execution | One serialized chain (`build/deploy-003-r1/final/chain.sh`, `lane.sh`), one lane at a time; stock Aravis suites, the relocation qualifier and the matrix each held the host network lock |
+| Acceptance | `build/deploy-003-r1/final/verify_lanes.py` checks each lane: exit file `0`, identity, CTest count with zero failures, both timing completion markers, both timing tests passed, and no sanitizer diagnostic line |
+
+The R1 change set relative to the reviewed commit `956c9d3` touches no path
+under `src/`, `include/`, `third_party/`, `cmake/`, `camera_profiles/` or
+`examples/`, nor `CMakePresets.json`, `scripts/qualify_native_install.py`,
+`docs/traceability/` or the `ci.yml`/`documentation.yml` workflows. The only
+`CMakeLists.txt` changes are the new test registration and a comment.
+
+| Lane | Executed result |
+| --- | --- |
+| SDK-free GCC Debug | 78/78 |
+| SDK-free GCC Release | 78/78 |
+| SDK-free Clang Debug (`clang++`, compiler ID `Clang`) | 78/78 |
+| SDK-free GCC ASan/UBSan (`-fsanitize=address,undefined`) | 78/78, zero sanitizer lines |
+| SDK-free GCC TSan (`-fsanitize=thread`) | 78/78, zero sanitizer lines |
+| Stock Aravis 0.8.36 Debug | 91/91 |
+| Stock Aravis 0.8.36 ASan/UBSan | 91/91, zero sanitizer lines |
+| Stock Aravis 0.8.36 + native factory Debug | 94/94, including `native_deployment_image_agreements` (25.1 s) and its `DEPLOY003_NATIVE_FACTORY_ADMISSION_COMPLETE` marker |
+| Unsuppressed Aravis/GLib instrumented TSan matrix | 14/14 PASS, zero sanitizer reports, 11 E3 native child records, selected-timing analyzer validated, 143 evidence files (140,126,345 bytes); `tracked_changes` 0 |
+| Matrix evidence verification (`instrumented_tsan_matrix.py verify --require-pass`) | Passed: all 143 files match `MANIFEST.sha256` (`96c8dff6…`), recorded verdict PASS |
+| Documentation (Doxygen 1.14.0, `docs` target) | Passed: 1195 HTML pages verified at `9ef2fac`; the only warning is the existing GenTL `with_registers` one |
+| Release relocated native installation (`qualify_native_install.py --agreement-admission`) | Passed. Stock Aravis `libaravis-0.8.so.0.8.36` (`bf5667c7…`) copied to a separate runtime directory. The agreement consumer printed all 17 PASS lines and the completion marker, and loaded both test-only modules from the qualifier's temporary directory, never from the installed prefix. The common DSO isolation negative failed at `dlopen` of `libaravis-0.8.so.0`, as required |
+
+### Timing regression coverage
+
+In all eight CTest lanes, both tests were reported `Passed`. Each is
+registered with a `PASS_REGULAR_EXPRESSION`, so a pass requires its
+completion line:
+
+- `provider_multi_image_timing` requires `MSTREAM007_TIMING_COMPLETE 13
+  scenarios`.
+- `provider_timing_health_observation` requires
+  `DEPLOY003R1_TIMING_HEALTH_COMPLETE 2 scenarios`.
+
+The raw `LastTest.log` of the release, clang, asan, tsan, aravis-asan and
+aravis-native lanes contains both lines.
+
+For dev and aravis, the raw log no longer holds the test output. After both
+lanes had finished, an inventory listing (`ctest -N`) overwrote their
+`LastTest.log`. The counted lane logs and exit files were not affected, and no
+lane was rerun. See `build/deploy-003-r1/final/logs/note-lasttest-overwrite.txt`.
+
+### Test inventory
+
+Each CTest inventory equals the DEPLOY-003 qualification inventory plus
+`provider_timing_health_observation`; no registration was removed. Those
+DEPLOY-003 runs used `6715140`. The reviewed `956c9d3` changes only
+`docs/tasks/GIGE-MEL-DEPLOY-003-validation.md` relative to it.
+
+| Configuration | DEPLOY-003 (`6715140`/`956c9d3`) | R1 (`9ef2fac`) |
+| --- | --- | --- |
+| SDK-free | 77 | 78 |
+| Stock Aravis | 90 | 91 |
+| Aravis + native factory | 93 | 94 |
+
+### Native target in the committed-source matrix
+
+Record: `build/deploy-003-r1/final/instrumented-evidence/targets/native-deployment-image-agreements.json`.
+
+| Item | Result |
+| --- | --- |
+| Verdict | PASS, `stage=complete`, exit 0, 25.6 s; 0 sanitizer diagnostics; `negative_control` false |
+| Output contract | All 17 path markers exactly once, in order, including the three labelled lines. Exact completion line `DEPLOY003_NATIVE_FACTORY_ADMISSION_COMPLETE (admission only; no Image delivery or timestamp claim)` |
+| Runner-owned arguments | `final/instrumented/libgige_mel_provider_native.so.0.1.0` and `final/instrumented/controlled-profiles`, resolved inside the admitted build tree |
+| Consumer | `native_agreement_consumer`, 2 instrumented project units |
+| Provider DSO | `libgige_mel_provider_native.so.0.1.0`, SHA-256 `a6545977…`, 33 instrumented project units, 34 TSan constructors |
+| Profile modules | `libcontrolled_two_gvsp_profile.so` (`2e9e1463…`) and `libcontrolled_mono16_gvsp_profile.so` (`752edb87…`), 2 instrumented units and 2 TSan constructors each, loaded from the build tree |
+| Loaded dependencies | `libaravis-0.8.so.0.8.36` (`72e53f00…`), `libglib`, `libgio`, `libgobject` and `libgmodule-2.0.so.0.8400.4`, all from `build/qa001/ext/prefix-tsan-script`; every SHA-256 appears in the retained `provenance/PROVENANCE.txt` |
+| Runtime | `libtsan.so.2.0.0` (`d4d8d0b7…`); TSan hooks bound to the runtime; effective `suppressions=''` |
+| Cleanup | Root exited before cleanup; no signalled, adopted or surviving descendants; retention complete; UDP 3956 free afterwards |
+| Other 13 targets | All PASS, unchanged contracts |
+
+### Integrity and guards
+
+Run on the clean committed worktree. Logs:
+`build/deploy-003-r1/final/logs/integrity-*.log`.
+
+| Check | Result |
+| --- | --- |
+| MEL traceability | 125 upstream declarations verified; 13 negative controls rejected |
+| Qualification evidence index | 94 entries, outcomes, tracked paths and anchors verified; 5 negative controls |
+| Upstream (`vendor_upstream.py --verify`) | 120 pinned files |
+| JSON (`verify_json.py`) | nlohmann/json 3.12.0, 2 pinned files |
+| Proprietary content | Tree: 671 entries. History since `7eaf28b`: 687 entries. Full history from the root commit: 2277 entries. Nothing prohibited |
+| Whitespace (`git diff --check 7eaf28b HEAD`) | Clean |
+| Guard suites (`unittest`) | Lane 85, matrix 49, supervision 8, lane cleanup 15, published evidence 15, proprietary guard 2: all OK |
+| R1 source boundary (`956c9d3..9ef2fac`) | No production, upstream, dependency-pin, preset, traceability or other-workflow path changed |
+
+## Hosted CI
+
+Runs on tested commit `9ef2fac`:
+
+| Workflow | Event | Run | Result |
+| --- | --- | --- | --- |
+| Aravis instrumented TSan | `pull_request` | [49969692021](https://github.com/zackboll/ams-gra-gige-mel-provider/actions/runs/49969692021) | Success. The 14-target matrix passed 14/14 with 0 sanitizer reports, and `native-deployment-image-agreements` passed. The published evidence was verified against the original: `EVIDENCE.sha256` `545c7b58…`, 158 files, and `MANIFEST.sha256` `ae22b6c7…`, 143 files |
+| C++ documentation | `pull_request` | [49969692019](https://github.com/zackboll/ams-gra-gige-mel-provider/actions/runs/49969692019) | `build` success; `deploy` and `verify-live` skipped (main-only) |
+| C++ provider | `push` | [49969687177](https://github.com/zackboll/ams-gra-gige-mel-provider/actions/runs/49969687177) | In progress when this record was written. `sanitizers (asan)` (the job that failed on `956c9d3`): success. SDK-free was 80/80 and Aravis 91/91; both timing tests passed. `sanitizers (tsan)` and `build (g++, release)`: success. Job log retained in `build/deploy-003-r1/hosted-final/` |
+| C++ provider | `pull_request` | [49969692097](https://github.com/zackboll/ams-gra-gige-mel-provider/actions/runs/49969692097) | In progress when this record was written. `sanitizers (tsan)`, `build (g++, dev)`, `build (g++, release)` and `build (clang++, dev)`: success |
+
+The hosted SDK-free count (80) differs from the local count (78). The same
+difference existed before R1: the reviewed hosted run had 79 against 77
+locally. `ci.yml` configures SDK-free lanes with
+`-DGIGE_MEL_TEST_CONTROL_AUTHORITY=ON`, which adds `control_authority_contract`
+and `control_authority_stale_gvcp_ack`. Otherwise the hosted ASan inventory
+equals the local one; both include `provider_timing_health_observation`.
+
+This record is committed after `9ef2fac` as a documentation-only commit, which
+triggers new runs. The PR states the hosted outcome for the final HEAD.
+
+## Remaining limitations
+
+- Native evidence is admission only: no native Float32 Image delivery,
+  cadence, production timestamp, Pleora or physical detector qualification.
+  The two profile modules are test-only and never installed.
+- The instrumented matrix leaves libc and libstdc++ uninstrumented.
+- The R1 correction is test-only. It shows that the hosted assertion was
+  invalid under a legal ordering; it does not change or newly qualify
+  production Health or timing behavior.
+- The intermittent `gvcp_single_owner` failure recorded in DEPLOY-003 is
+  separate follow-up work and is not addressed here.
