@@ -130,6 +130,13 @@ class Contract:
     children: str = ""                                  # fixed native child plan ("e3"); else one process only
     single_process: bool = False                        # every loader trace must be the launched process
     udp_3956: bool = False                              # needs the loopback GVCP port free before and after
+    # GIGE-MEL-DEPLOY-003-R1. Fixed paths RELATIVE TO THE ADMITTED BUILD TREE,
+    # resolved by the runner (never the caller) to existing absolute paths and
+    # passed after `arguments`; and dynamically loaded project objects (name
+    # prefixes) that must each be loaded from that build tree with
+    # instrumentation evidence.
+    build_arguments: tuple[str, ...] = ()
+    required_project_objects: tuple[str, ...] = ()
 
 
 def _repro(name: str, executable: str, mode: str, count: str, libraries, control: bool = False) -> Contract:
@@ -276,6 +283,31 @@ HELP_LINES = ("Option (before COMMAND, at most once; default off):",
               "Exit status: 0 success, 1 failure/unsupported/readback differs/cleanup failure or an")
 HELP_COMPLETION = "unusable discovery interface, 2 usage."
 _ONE = dict(required_options=_SOFTWARE, single_process=True)
+# GIGE-MEL-DEPLOY-003-R1: tests/native_agreement_consumer/main.cpp, in order.
+_ADMITTED, _REJECTED = "exported factory admitted", "exported factory composed; init rejected with no capabilities"
+NATIVE_ADMISSION_MARKERS = (
+    "PASS malformed nonselected version 3 rows: no manager, no module load",
+    f"PASS two-color: {_ADMITTED} 3 Image products", f"PASS reordered: {_ADMITTED} 3 Image products",
+    *(f"PASS {name}: {_REJECTED}" for name in ("missing-100", "missing-200", "none", "empty", "mono16", "unknown",
+                                               "singleton", "wrong-device")),
+    f"PASS two-color (differential control): {_ADMITTED} 3 Image products", f"PASS two-color: {_REJECTED}",
+    "PASS version 2: Float32 topology rejected at init; image_agreements rejected at composition",
+    f"PASS integer (version 2): {_ADMITTED} 2 Image products", f"PASS integer (version 3): {_ADMITTED} 2 Image products",
+    f"PASS integer: {_REJECTED}",
+)
+NATIVE_ADMISSION_COMPLETION = ("DEPLOY003_NATIVE_FACTORY_ADMISSION_COMPLETE "
+                               "(admission only; no Image delivery or timestamp claim)")
+# Identity lines, per-product geometry, and exactly the three expected
+# composition rejections the factory reports on stderr.
+NATIVE_ADMISSION_PREFIXES = ("Resolved MEL factories in ", "Loaded Aravis: ", "Mapped profile module: ", "  ",
+                             "gige-mel getAPI_Manager: duplicate image agreement product_id",
+                             "gige-mel getAPI_Manager: image agreement product_id must be an integer in [0, 4294967295]",
+                             "gige-mel getAPI_Manager: unknown deployment instance member")
+# As registered in CMakeLists.txt: $<TARGET_FILE:gige_mel_provider_native> and
+# the controlled module directory, both inside the build tree.
+NATIVE_ADMISSION_ARGUMENTS = ("libgige_mel_provider_native.so", "controlled-profiles")
+NATIVE_ADMISSION_OBJECTS = ("libgige_mel_provider_native.so", "libcontrolled_two_gvsp_profile.so",
+                            "libcontrolled_mono16_gvsp_profile.so")
 SOFTWARE_TARGETS = (
     Contract("aravis-adapter", "aravis_adapter_tests", (), "20 Aravis adapter scenarios passed",
              tuple((f"PASS {n}", 1) for n in ADAPTER_SCENARIOS), (RUNTIME_LINE,), **_ONE),
@@ -316,6 +348,15 @@ SOFTWARE_TARGETS = (
              **_MULTI, timeout=45),
     Contract("aravis-diagnostic-help", "gige_mel_aravis_diagnostic", ("--help",), HELP_COMPLETION,
              (("Usage:", 1), ("Commands:", 1)), ("  ",) + HELP_LINES, **_ONE),
+    # GIGE-MEL-DEPLOY-003-R1: the actual exported native getAPI_Manager,
+    # reached only through dlopen by a standalone consumer, composing version 3
+    # deployments with the two test-only matched profile modules over the
+    # controlled loopback wire camera. Admission only.
+    Contract("native-deployment-image-agreements", "native_agreement_consumer", (), NATIVE_ADMISSION_COMPLETION,
+             tuple((line, 1) for line in NATIVE_ADMISSION_MARKERS), NATIVE_ADMISSION_PREFIXES,
+             required_options=_SOFTWARE + (("GIGE_MEL_BUILD_NATIVE_FACTORY", "ON"),), single_process=True,
+             udp_3956=True, timeout=300, build_arguments=NATIVE_ADMISSION_ARGUMENTS,
+             required_project_objects=NATIVE_ADMISSION_OBJECTS),
 )
 # CTest registration (cmake/GigeMelAravis.cmake) -> equivalent runner target.
 CTEST_EQUIVALENTS = {
@@ -327,7 +368,16 @@ CTEST_EQUIVALENTS = {
     "aravis_multistream_contract": "aravis-multistream-contract", "aravis_selected_timing": "aravis-selected-timing",
     "aravis_auxiliary_payload": "aravis-auxiliary-payload", "aravis_product_image_fov": "aravis-product-image-fov",
     "aravis_diagnostic_help": "aravis-diagnostic-help",
+    "native_deployment_image_agreements": "native-deployment-image-agreements",
 }
+# The file that makes each registration. Every other one is made in
+# cmake/GigeMelAravis.cmake (GIGE-MEL-DEPLOY-003-R1).
+CTEST_SOURCES = {"native_deployment_image_agreements": "CMakeLists.txt"}
+ARAVIS_CMAKE = "cmake/GigeMelAravis.cmake"
+
+
+def ctest_source(registration: str) -> str:
+    return CTEST_SOURCES.get(registration, ARAVIS_CMAKE)
 
 CONTRACTS = {c.name: c for c in (
     *SOFTWARE_TARGETS,
@@ -763,6 +813,37 @@ def audit_loaded_objects(paths: list[str], runtime: str, build: Path, repository
             project[path] = {"sha256": sha256_path(path),
                              **instrumentation_evidence(path, repository_home(build, repository))}
     return {"audited_objects": len(set(paths)) - 1, "project_objects": project}
+
+
+def resolve_build_arguments(contract: Contract, build: Path) -> tuple[str, ...]:
+    """GIGE-MEL-DEPLOY-003-R1: the contract's fixed build-relative arguments as
+    existing absolute paths inside the admitted build tree (never caller input)."""
+    root = os.path.realpath(build) + os.sep
+    resolved = []
+    for relative in contract.build_arguments:
+        path = os.path.realpath(build / relative)
+        if not path.startswith(root) or not os.path.exists(path):
+            raise LaneError(f"fixed build argument {relative} is not present in the admitted build tree {build}")
+        resolved.append(path)
+    return tuple(resolved)
+
+
+def verify_project_objects(contract: Contract, paths: list[str], audit: dict, build: Path) -> dict:
+    """GIGE-MEL-DEPLOY-003-R1: every required dynamically loaded project object
+    was initialized in the launched process exactly once, from the admitted
+    build tree, and carries the audit's instrumentation evidence."""
+    root = os.path.realpath(build) + os.sep
+    evidence = {}
+    for name in contract.required_project_objects:
+        found = sorted({p for p in paths if Path(p).name.startswith(name)})
+        if len(found) != 1:
+            raise LaneError(f"required project object {name}: expected exactly one loaded copy, found {found}")
+        path = found[0]
+        record = (audit.get("project_objects") or {}).get(path)
+        if not path.startswith(root) or not record or not record.get("project_units"):
+            raise LaneError(f"required project object {path} is not an instrumented object of the build tree {build}")
+        evidence[name] = {"path": path, **record}
+    return evidence
 
 
 def repository_home(build: Path, repository: Path) -> Path:
@@ -1546,7 +1627,9 @@ def run(contract: Contract, executable: Path, prefix: Path, environment: dict[st
                                          digests["tsan-runtime"], traces)
             evidence["diagnostic_executable"] = diagnostic.record
             env["GIGE_EVIDENCE_QUALIFICATION_RECORDS"] = str(records)
-        extra = (str(outdir),) if contract.output_directory else ()
+        extra = resolve_build_arguments(contract, build) + ((str(outdir),) if contract.output_directory else ())
+        if contract.build_arguments:
+            evidence["build_arguments"] = list(extra[:len(contract.build_arguments)])
         evidence["stage"] = "execution"
         deadline = timeout or contract.timeout
         with PortLock(contract.udp_3956):
@@ -1598,6 +1681,9 @@ def run(contract: Contract, executable: Path, prefix: Path, environment: dict[st
         evidence["stage"] = "loaded-dependencies"
         evidence["libraries"] = verify_loaded(prefix, trace, digests, required=contract.libraries)
         evidence["loaded_objects"] = audit_loaded_objects(paths, runtime, build, repository)
+        if contract.required_project_objects:
+            evidence["required_project_objects"] = verify_project_objects(contract, paths, evidence["loaded_objects"],
+                                                                          build)
         evidence["stage"] = "functional-output"
         verify_output(returncode, output, contract)
         if ctx:

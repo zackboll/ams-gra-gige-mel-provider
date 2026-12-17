@@ -104,6 +104,16 @@ class Fixture(unittest.TestCase):
                                  "children": f"{log}.children", "work_area": "removed"})
         if contract.udp_3956:
             record["udp_3956_after"] = []
+        if contract.required_project_objects:
+            # GIGE-MEL-DEPLOY-003-R1: runner-resolved arguments and the
+            # dynamically loaded, instrumented build-tree objects.
+            build = Path(os.path.realpath(executable)).parent
+            record["build_arguments"] = [os.path.realpath(build / a) for a in contract.build_arguments]
+            objects = {name: {"path": str(build / "objects" / f"{name}.0"), "sha256": "1" * 64, "project_units": 2}
+                       for name in contract.required_project_objects}
+            record["required_project_objects"] = objects
+            record["loaded_objects"] = {"audited_objects": len(objects), "project_objects": {
+                entry["path"]: {k: v for k, v in entry.items() if k != "path"} for entry in objects.values()}}
         if contract.children == "e3":
             record["children"] = {
                 "native_diagnostic_invocations": 11, "orchestration_invocations": 3,
@@ -167,9 +177,12 @@ class Fixture(unittest.TestCase):
         """A build tree with the qualified cache, executables and link lines."""
         entries = {"BUILD_TESTING:BOOL": "ON", "GIGE_MEL_BUILD_ARAVIS:BOOL": "ON", "GIGE_MEL_BUILD_PLEORA:BOOL": "OFF",
                    "GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE:BOOL": "ON", "GIGE_MEL_ARAVIS_HARDWARE_TESTS:BOOL": "OFF",
+                   "GIGE_MEL_BUILD_NATIVE_FACTORY:BOOL": "ON", "GIGE_MEL_INSTALL_NATIVE_FACTORY:BOOL": "OFF",
                    "GIGE_MEL_SANITIZERS:STRING": "thread", "GIGE_MEL_ARAVIS_PREFIX:INTERNAL": str(self.prefix)}
         entries.update(cache or {})
         (self.build / "CMakeCache.txt").write_text("".join(f"{k}={v}\n" for k, v in entries.items()))
+        (self.build / "libgige_mel_provider_native.so").write_bytes(b"\x7fELF")
+        (self.build / "controlled-profiles").mkdir(exist_ok=True)
         rules = []
         for executable in sorted({c.executable for c in lane.SOFTWARE_TARGETS}):
             (self.build / executable).write_bytes(b"\x7fELF")
@@ -185,28 +198,30 @@ class Fixture(unittest.TestCase):
         tests = []
         for name, target in lane.CTEST_EQUIVALENTS.items():
             contract = matrix.CONTRACTS[target]
-            command = [str(self.build / contract.executable), *contract.arguments]
+            command = [str(self.build / contract.executable), *contract.arguments,
+                       *(str(self.build / a) for a in contract.build_arguments)]
             if contract.post_validation:
                 command = ["/usr/bin/python3", "-B", "compat.py", str(self.build / contract.executable)]
-            tests.append({"name": name, "command": command, "backtrace": 0})
-        return {"backtraceGraph": {"files": ["/r/cmake/GigeMelAravis.cmake"], "nodes": [{"file": 0}]},
-                "tests": tests}
+            tests.append({"name": name, "command": command, "backtrace": 1 if name in lane.CTEST_SOURCES else 0})
+        return {"backtraceGraph": {"files": ["/r/cmake/GigeMelAravis.cmake", "/r/CMakeLists.txt"],
+                                   "nodes": [{"file": 0}, {"file": 1}]}, "tests": tests}
 
     def failed(self, target: str, pattern: str):
         results, summary = self.run_matrix()
         self.assertEqual(summary["verdict"], "FAIL")
         self.assertEqual(summary["failed_targets"], [target])
-        self.assertEqual(summary["passed_targets"], 12)
+        self.assertEqual(summary["passed_targets"], len(matrix.TARGETS) - 1)
         problems = "; ".join(next(r for r in results if r["target"] == target)["problems"])
         self.assertRegex(problems, pattern)
         return results, summary
 
 
 class SelectionTests(Fixture):
-    def test_all_thirteen_required_targets_are_selected_once_in_declared_order(self):
+    def test_all_fourteen_required_targets_are_selected_once_in_declared_order(self):
         planned = matrix.plan(self.build)
         self.assertEqual([t for t, _ in planned], [c.name for c in lane.SOFTWARE_TARGETS])
-        self.assertEqual(len(planned), 13)
+        self.assertEqual(len(planned), 14)
+        self.assertEqual(planned[-1][0], "native-deployment-image-agreements")
         self.assertEqual({t for t, _ in planned}, set(lane.CTEST_EQUIVALENTS.values()))
         for target, executable in planned:
             self.assertEqual(executable, self.build / lane.CONTRACTS[target].executable)
@@ -216,7 +231,9 @@ class SelectionTests(Fixture):
         results, summary = self.run_matrix()
         self.assertEqual(self.launched, list(matrix.TARGETS))
         self.assertEqual((summary["verdict"], summary["passed_targets"], summary["expected_targets"]),
-                         ("PASS", 13, 13))
+                         ("PASS", 14, 14))
+        native = next(r for r in results if r["target"] == "native-deployment-image-agreements")
+        self.assertEqual(set(native["project_objects"]), set(lane.NATIVE_ADMISSION_OBJECTS))
         self.assertEqual((summary["sanitizer_reports"], summary["e3_native_children"],
                           summary["e3_orchestration_children"], summary["analyzer_status"]),
                          (0, 11, 3, "validated"))
@@ -224,27 +241,47 @@ class SelectionTests(Fixture):
         self.assertEqual(loopback["loopback"], {"transport_scenarios": 20, "socket_audit": True})
 
     def test_registrations_must_equal_the_fixed_equivalents(self):
-        def listing(names, commands=None):
+        build = Path("/b")
+        def listing(names, commands=None, sources=None):
             graph = {"files": ["/r/cmake/GigeMelAravis.cmake", "/r/CMakeLists.txt"],
                      "nodes": [{"file": 0}, {"file": 1}]}
             tests = []
             for name in names:
                 contract = matrix.CONTRACTS[lane.CTEST_EQUIVALENTS[name]] if name in lane.CTEST_EQUIVALENTS else None
                 command = (commands or {}).get(name) or (
-                    ["/b/" + contract.executable, *contract.arguments] if contract else ["/b/new_tests"])
+                    ["/b/" + contract.executable, *contract.arguments, *(f"/b/{a}" for a in contract.build_arguments)]
+                    if contract else ["/b/new_tests"])
                 if contract and contract.post_validation and name not in (commands or {}):
                     command = ["/usr/bin/python3", "-B", "compat.py", "/b/" + contract.executable]
-                tests.append({"name": name, "command": command, "backtrace": 0})
+                node = (sources or {}).get(name, 1 if name in lane.CTEST_SOURCES else 0)
+                tests.append({"name": name, "command": command, "backtrace": node})
             tests.append({"name": "aravis_timing_analysis", "command": ["py"], "backtrace": 1})
+            tests.append({"name": "native_loader_named_sdk", "command": ["/b/loader_tests"], "backtrace": 1})
             return {"backtraceGraph": graph, "tests": tests}
         names = list(lane.CTEST_EQUIVALENTS)
-        self.assertEqual(set(matrix.check_registrations(listing(names))), set(names))
+        self.assertEqual(len(names), 14)
+        self.assertEqual(set(matrix.check_registrations(listing(names), build)), set(names))
         with self.assertRaisesRegex(matrix.MatrixError, r"without a fixed runner target \['aravis_new'\]"):
-            matrix.check_registrations(listing(names + ["aravis_new"]))
+            matrix.check_registrations(listing(names + ["aravis_new"]), build)
         with self.assertRaisesRegex(matrix.MatrixError, r"not registered \['aravis_adapter'\]"):
-            matrix.check_registrations(listing(names[1:]))
+            matrix.check_registrations(listing(names[1:]), build)
         with self.assertRaisesRegex(matrix.MatrixError, "CTest arguments"):
-            matrix.check_registrations(listing(names, {"aravis_mono16_simulated": ["/b/aravis_mono12_tests"]}))
+            matrix.check_registrations(listing(names, {"aravis_mono16_simulated": ["/b/aravis_mono12_tests"]}), build)
+        # GIGE-MEL-DEPLOY-003-R1: the native factory registration is required,
+        # only from CMakeLists.txt, with exactly the runner's build-tree arguments.
+        native = "native_deployment_image_agreements"
+        with self.assertRaisesRegex(matrix.MatrixError, rf"not registered \['{native}'\]"):
+            matrix.check_registrations(listing([n for n in names if n != native]), build)
+        with self.assertRaisesRegex(matrix.MatrixError, rf"not registered \['{native}'\]"):
+            matrix.check_registrations(listing(names, sources={native: 0}), build)
+        consumer = "/b/native_agreement_consumer"
+        for wrong in ([consumer, "/b/libgige_mel_provider_native.so"],
+                      [consumer, "/elsewhere/libgige_mel_provider_native.so", "/b/controlled-profiles"],
+                      [consumer, "/b/libgige_mel_provider_native.so", "/b/controlled-profiles", "extra"]):
+            with self.assertRaisesRegex(matrix.MatrixError, "CTest (build )?arguments"):
+                matrix.check_registrations(listing(names, {native: wrong}), build)
+        with self.assertRaisesRegex(matrix.MatrixError, "without the build tree"):
+            matrix.check_registrations(listing(names))
 
 
 class BuildConfigurationTests(Fixture):
@@ -252,8 +289,28 @@ class BuildConfigurationTests(Fixture):
         self.fake_build()
         checked = matrix.check_build(self.build, self.prefix, self.ctest())
         self.assertEqual((checked["suppression_units_linked"], checked["e3_child_suppression_file"]), (0, False))
-        self.assertEqual(len(checked["executables"]), 9)
-        self.assertEqual(len(checked["ctest_registrations"]), 13)
+        self.assertEqual(len(checked["executables"]), 10)
+        self.assertEqual(len(checked["ctest_registrations"]), 14)
+        self.assertEqual((checked["options"]["GIGE_MEL_BUILD_NATIVE_FACTORY"],
+                          checked["options"]["GIGE_MEL_INSTALL_NATIVE_FACTORY"]), ("ON", "OFF"))
+
+    def test_native_factory_build_or_artifacts_absent_or_installation_enabled_is_refused(self):
+        """GIGE-MEL-DEPLOY-003-R1: the qualified build is the test-only native factory build."""
+        for key, value, pattern in (("GIGE_MEL_BUILD_NATIVE_FACTORY:BOOL", "OFF", "BUILD_NATIVE_FACTORY"),
+                                    ("GIGE_MEL_INSTALL_NATIVE_FACTORY:BOOL", "ON", "INSTALL_NATIVE_FACTORY")):
+            self.fake_build(cache={key: value})
+            with self.assertRaisesRegex(matrix.MatrixError, pattern):
+                matrix.check_build(self.build, self.prefix, self.ctest())
+        for artifact in ("libgige_mel_provider_native.so", "controlled-profiles"):
+            self.fake_build()
+            path = self.build / artifact
+            path.rmdir() if path.is_dir() else path.unlink()
+            with self.assertRaisesRegex(matrix.MatrixError, f"required build artifact not built: .*{artifact}"):
+                matrix.check_build(self.build, self.prefix, self.ctest())
+        self.fake_build()
+        (self.build / "native_agreement_consumer").unlink()
+        with self.assertRaisesRegex(matrix.MatrixError, "required executable not built"):
+            matrix.check_build(self.build, self.prefix, self.ctest())
 
     def test_linked_or_compiled_suppression_unit_is_refused(self):
         for unit in matrix.SUPPRESSION_UNITS:
@@ -287,7 +344,7 @@ class AcceptanceTests(Fixture):
         planned = matrix.plan(self.build)
         _, summary = self.run_matrix(planned[:-1])
         self.assertEqual(summary["verdict"], "FAIL")
-        self.assertIn("missing target result(s): ['aravis-diagnostic-help']", summary["matrix_problems"])
+        self.assertIn(f"missing target result(s): ['{planned[-1][0]}']", summary["matrix_problems"])
         shutil.rmtree(self.output)
         results, _ = self.run_matrix()
         summary = matrix.aggregate(results + [dict(results[0])])
@@ -379,6 +436,28 @@ class AcceptanceTests(Fixture):
         shutil.rmtree(self.output)
         self.failed("aravis-adapter", "approved unsuppressed reporting set")
 
+    def test_native_factory_object_or_argument_evidence_is_required(self):
+        """GIGE-MEL-DEPLOY-003-R1: a PASS record is not enough for the native
+        factory target; the matrix independently requires its loaded objects."""
+        target = "native-deployment-image-agreements"
+        mutations = {
+            "missing objects": (lambda r, log: r.pop("required_project_objects"), "libgige_mel_provider_native"),
+            "uninstrumented module": (lambda r, log: r["required_project_objects"][
+                "libcontrolled_two_gvsp_profile.so"].update(project_units=0), "libcontrolled_two_gvsp_profile"),
+            "module outside build": (lambda r, log: r["required_project_objects"][
+                "libcontrolled_mono16_gvsp_profile.so"].update(path="/opt/libcontrolled_mono16_gvsp_profile.so"),
+                "libcontrolled_mono16_gvsp_profile"),
+            "not audited": (lambda r, log: r["loaded_objects"].update(project_objects={}), "not evidenced"),
+            "caller arguments": (lambda r, log: r.update(build_arguments=["/tmp/x.so", "/tmp/m"]),
+                                 "fixed build arguments"),
+        }
+        for label, (mutate, pattern) in mutations.items():
+            with self.subTest(label):
+                if self.output.exists():
+                    shutil.rmtree(self.output)
+                self.mutate = {target: mutate}
+                self.failed(target, pattern)
+
     def test_record_for_another_target_or_executable_fails(self):
         self.mutate["aravis-mono16-simulated"] = lambda r, log: r.update(target="aravis-mono12-simulated")
         self.failed("aravis-mono16-simulated", "not the required target")
@@ -391,7 +470,7 @@ class FreshEvidenceTests(Fixture):
     def test_existing_evidence_directory_cannot_supply_stale_passing_results(self):
         self.run_matrix()
         stale = sorted(p.name for p in (self.output / matrix.TARGET_DIR).glob("*.json"))
-        self.assertEqual(len(stale), 13)
+        self.assertEqual(len(stale), len(matrix.TARGETS))
         self.launched.clear()
         with self.assertRaisesRegex(matrix.MatrixError, "already exists; a fresh directory is required"):
             self.run_matrix()
@@ -441,7 +520,7 @@ class FreshEvidenceTests(Fixture):
             # this runner (never the inherited one), removed afterwards.
             scratch.add(env.pop("TMPDIR"))
             self.assertEqual(env, {"PATH": "/usr/bin", "HOME": "/home/x"})
-        self.assertEqual(len(scratch), 13)
+        self.assertEqual(len(scratch), len(matrix.TARGETS))
         self.assertNotIn("/inherited", scratch)
         self.assertFalse(any(Path(t).exists() for t in scratch))
         _, withheld = matrix.runner_environment(environment)
@@ -456,7 +535,7 @@ class FreshEvidenceTests(Fixture):
         (self.output / matrix.SUMMARY).write_text("{}\n")
         (self.output / matrix.REPORT).write_text("x\n")
         files, _ = matrix.write_manifest(self.output)
-        self.assertGreater(files, 13 * 3)
+        self.assertGreater(files, len(matrix.TARGETS) * 3)
         self.assertEqual(matrix.verify_manifest(self.output)["files"], files)
         record = self.output / matrix.TARGET_DIR / "aravis-adapter.json"
         saved = record.read_bytes()

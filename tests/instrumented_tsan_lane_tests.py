@@ -338,13 +338,21 @@ class ScenarioOrderAndCoverageTests(unittest.TestCase):
             lane.verify_output(0, early, FULL)
 
     def test_every_registered_software_test_has_one_fixed_equivalent(self):
-        cmake = (Path(lane.__file__).resolve().parents[1] / "cmake/GigeMelAravis.cmake").read_text(encoding="utf-8")
+        root = Path(lane.__file__).resolve().parents[1]
+        cmake = (root / "cmake/GigeMelAravis.cmake").read_text(encoding="utf-8")
         registered = set(re.findall(r"add_test\(NAME (aravis_\w+)", cmake)) - {"aravis_physical_camera"}
+        # GIGE-MEL-DEPLOY-003-R1: plus the native factory registration, made in
+        # the file CTEST_SOURCES names and nowhere else.
+        self.assertEqual(lane.CTEST_SOURCES, {"native_deployment_image_agreements": "CMakeLists.txt"})
+        top = (root / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertEqual(len(re.findall(r"add_test\(NAME native_deployment_image_agreements\b", top)), 1)
+        self.assertNotIn("native_deployment_image_agreements", cmake)
+        registered |= set(lane.CTEST_SOURCES)
         self.assertEqual(registered, set(lane.CTEST_EQUIVALENTS))
-        self.assertEqual(len(registered), 13)
+        self.assertEqual(len(registered), 14)
         targets = {c.name: c for c in lane.SOFTWARE_TARGETS}
         self.assertEqual(set(lane.CTEST_EQUIVALENTS.values()), set(targets))
-        self.assertEqual(len({c.executable for c in lane.SOFTWARE_TARGETS}), 9)
+        self.assertEqual(len({c.executable for c in lane.SOFTWARE_TARGETS}), 10)
         for name, contract in targets.items():
             self.assertIn(("GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE", "ON"), contract.required_options, name)
             self.assertFalse(contract.negative_control, name)
@@ -358,6 +366,82 @@ class ScenarioOrderAndCoverageTests(unittest.TestCase):
         # The accepted QA-002 focused target keeps its meaning.
         self.assertEqual(LOOPBACK.completion, lane.COMPLETION_LOOPBACK)
         self.assertNotIn("children", [k for k, v in vars(LOOPBACK).items() if v == "e3"])
+
+    def test_native_factory_contract_requires_every_admission_scenario_in_order(self):
+        """GIGE-MEL-DEPLOY-003-R1: the exported-factory target's fixed contract."""
+        contract = lane.CONTRACTS["native-deployment-image-agreements"]
+        root = Path(lane.__file__).resolve().parents[1]
+        top = (root / "CMakeLists.txt").read_text(encoding="utf-8")
+        registration = re.search(r"add_test\(NAME native_deployment_image_agreements COMMAND (\S+)\s+(.*?)\)\n",
+                                 top, re.S)
+        self.assertIsNotNone(registration)
+        self.assertEqual(registration[1], contract.executable)
+        self.assertEqual(registration[2].split(), ["$<TARGET_FILE:gige_mel_provider_native>",
+                                                   "${CMAKE_CURRENT_BINARY_DIR}/controlled-profiles"])
+        self.assertEqual((contract.arguments, contract.build_arguments),
+                         ((), ("libgige_mel_provider_native.so", "controlled-profiles")))
+        self.assertEqual(contract.required_project_objects, ("libgige_mel_provider_native.so",
+                         "libcontrolled_two_gvsp_profile.so", "libcontrolled_mono16_gvsp_profile.so"))
+        self.assertIn(("GIGE_MEL_BUILD_NATIVE_FACTORY", "ON"), contract.required_options)
+        self.assertTrue(contract.single_process and contract.udp_3956 and not contract.negative_control)
+        self.assertEqual(contract.libraries, lane.LIBRARIES)
+        # Every PASS line of the consumer, each exactly once, in source order.
+        source = (root / "tests/native_agreement_consumer/main.cpp").read_text(encoding="utf-8")
+        self.assertIn(f'std::cout << "{lane.NATIVE_ADMISSION_COMPLETION}\\n";', source)
+        for role in ("(differential control)", "(version 2)", "(version 3)"):
+            self.assertIn(f'" {role}")', source)
+        markers = [m for m, _ in contract.path_markers]
+        self.assertEqual(len(markers), 17)
+        self.assertEqual(len(set(markers)), len(markers))
+        self.assertEqual({c for _, c in contract.path_markers}, {1})
+        good = "\n".join(markers + [contract.completion]) + "\n"
+        lane.verify_output(0, good, contract)
+        for i, marker in enumerate(markers):
+            with self.assertRaisesRegex(lane.LaneError, "required path marker missing"):
+                lane.verify_output(0, "\n".join(markers[:i] + markers[i + 1:] + [contract.completion]) + "\n", contract)
+        swapped = markers[:]
+        swapped[3], swapped[4] = swapped[4], swapped[3]
+        with self.assertRaisesRegex(lane.LaneError, "out of declared order"):
+            lane.verify_output(0, "\n".join(swapped + [contract.completion]) + "\n", contract)
+        with self.assertRaisesRegex(lane.LaneError, "unexpected output line: FAIL"):
+            lane.verify_output(0, "\n".join(markers + ["FAIL: x", contract.completion]) + "\n", contract)
+        with self.assertRaisesRegex(lane.LaneError, "unexpected output line: gige-mel getAPI_Manager: other"):
+            lane.verify_output(0, "\n".join(["gige-mel getAPI_Manager: other"] + markers + [contract.completion])
+                               + "\n", contract)
+
+    def test_native_factory_build_arguments_and_project_objects_are_runner_owned(self):
+        contract = lane.CONTRACTS["native-deployment-image-agreements"]
+        with tempfile.TemporaryDirectory() as temp:
+            build = Path(temp).resolve()
+            with self.assertRaisesRegex(lane.LaneError, "not present in the admitted build tree"):
+                lane.resolve_build_arguments(contract, build)
+            (build / "libgige_mel_provider_native.so.0.1.0").write_bytes(b"x")
+            (build / "libgige_mel_provider_native.so").symlink_to("libgige_mel_provider_native.so.0.1.0")
+            (build / "controlled-profiles").mkdir()
+            self.assertEqual(lane.resolve_build_arguments(contract, build),
+                             (str(build / "libgige_mel_provider_native.so.0.1.0"), str(build / "controlled-profiles")))
+            # A symlink that escapes the build tree is refused.
+            (build / "controlled-profiles").rmdir()
+            (build / "controlled-profiles").symlink_to(temp + "/..")
+            with self.assertRaisesRegex(lane.LaneError, "not present in the admitted build tree"):
+                lane.resolve_build_arguments(contract, build)
+            paths = [str(build / "libgige_mel_provider_native.so.0.1.0"),
+                     str(build / "cp/libcontrolled_two_gvsp_profile.so"),
+                     str(build / "cp/libcontrolled_mono16_gvsp_profile.so")]
+            audit = {"project_objects": {p: {"sha256": "0" * 64, "project_units": 3} for p in paths}}
+            evidence = lane.verify_project_objects(contract, paths, audit, build)
+            self.assertEqual(set(evidence), set(contract.required_project_objects))
+            # Not loaded, loaded twice, uninstrumented, or loaded from elsewhere.
+            with self.assertRaisesRegex(lane.LaneError, "expected exactly one loaded copy"):
+                lane.verify_project_objects(contract, paths[1:], audit, build)
+            with self.assertRaisesRegex(lane.LaneError, "expected exactly one loaded copy"):
+                lane.verify_project_objects(contract, paths + ["/opt/libcontrolled_two_gvsp_profile.so"], audit, build)
+            with self.assertRaisesRegex(lane.LaneError, "not an instrumented object"):
+                lane.verify_project_objects(contract, paths, {"project_objects": {}}, build)
+            moved = ["/opt/libgige_mel_provider_native.so.0.1.0"] + paths[1:]
+            audit["project_objects"][moved[0]] = {"sha256": "0" * 64, "project_units": 3}
+            with self.assertRaisesRegex(lane.LaneError, "not an instrumented object of the build tree"):
+                lane.verify_project_objects(contract, moved, audit, build)
 
     def test_auxiliary_completion_requires_prepared_batch_finalizer_boundary_and_timing(self):
         contract = lane.CONTRACTS["aravis-auxiliary-payload"]

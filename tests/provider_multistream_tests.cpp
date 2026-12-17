@@ -1198,6 +1198,19 @@ int main(int argc, char** argv) {
         std::cout << "MSTREAM007_TIMING_COMPLETE 13 scenarios\n";
         return 0;
     }
+    // GIGE-MEL-DEPLOY-003-R1: focused Health observation and cleanup regression.
+    if (argc == 2 && std::string_view(argv[1]) == "timing-health-r1") {
+        const std::pair<const char*, void (*)()> tests[]{
+            {"timing Health observer and barrier cleanup after a failed assertion", timing_tests::failure_cleanup},
+            {"timing concurrency with a forced in-flight Health sample", timing_tests::concurrency},
+        };
+        for (const auto& [name, test] : tests) {
+            try { test(); std::cout << "PASS " << name << '\n'; }
+            catch (const std::exception& e) { std::cerr << "FAIL " << name << ": " << e.what() << '\n'; return 1; }
+        }
+        std::cout << "DEPLOY003R1_TIMING_HEALTH_COMPLETE 2 scenarios\n";
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "prepared") {
         try {
             for (bool whole_group : {false, true}) {

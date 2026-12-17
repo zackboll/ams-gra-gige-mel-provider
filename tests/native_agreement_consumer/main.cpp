@@ -127,7 +127,7 @@ struct NoDelivery final : ir::ImageListener {
 // The first product is attached, given a registered caller buffer and
 // detached without enable: an admission check, not a delivery check.
 void admitted(const Factories& f, const std::string& name, const std::vector<Expected>& products,
-              std::string_view module) {
+              std::string_view module, std::string_view role = "") {
     auto manager = f.manager(name);
     require(manager != nullptr, name + ": manager");
     for (const auto& path : mapped(module)) std::cout << "Mapped profile module: " << path << '\n';
@@ -171,7 +171,7 @@ void admitted(const Factories& f, const std::string& name, const std::vector<Exp
             channel->unregisterBuffer(buffer) == ir::Return::Success &&
             control->detachChannel(channel) == ir::Return::Success && listener->calls == 0,
             name + ": attach/register/detach without delivery");
-    std::cout << "PASS " << name << ": exported factory admitted " << products.size() << " Image products\n";
+    std::cout << "PASS " << name << role << ": exported factory admitted " << products.size() << " Image products\n";
 }
 
 void rejected(const Factories& f, const std::string& name) {
@@ -253,7 +253,9 @@ int main(int argc, char** argv) {
             // Differential control: the same camera, module and file still
             // admit the complete set, so each rejection above is attributable
             // to its agreements (or device binding), not to fixture state.
-            admitted(f, "two-color", topology, "libcontrolled_two_gvsp_profile.so");
+            // Distinct output line: the instrumented matrix requires every
+            // marker once, in declared order (GIGE-MEL-DEPLOY-003-R1).
+            admitted(f, "two-color", topology, "libcontrolled_two_gvsp_profile.so", " (differential control)");
             quiescent(camera, "AuxGvsp fixture");
             // Version 2 cannot admit the same Float32 topology.
             config.replace(df::document(aux("two-color", ""), "2"));
@@ -268,9 +270,9 @@ int main(int argc, char** argv) {
             wire::Camera camera(std::array{wire::Image{9, 5, wire::mono16, 90, 0}, wire::Image{9, 5, wire::mono16, 90, 0}});
             const std::vector<Expected> mono16{{100, 16, 18, 90}, {200, 16, 18, 90}};
             config.replace(df::document(integer, "2"));
-            admitted(f, "integer", mono16, "libcontrolled_mono16_gvsp_profile.so");
+            admitted(f, "integer", mono16, "libcontrolled_mono16_gvsp_profile.so", " (version 2)");
             config.replace(df::document(integer, "3"));
-            admitted(f, "integer", mono16, "libcontrolled_mono16_gvsp_profile.so");
+            admitted(f, "integer", mono16, "libcontrolled_mono16_gvsp_profile.so", " (version 3)");
             config.replace(df::document(native_row("integer", two_id, "controlled_mono16_gvsp_v1", mono,
                                                    df::agreements({"100"})), "3"));
             rejected(f, "integer");

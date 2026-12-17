@@ -332,7 +332,7 @@ class MatrixDeadlineTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 results = matrix.run_matrix(planned, prefix, root / "evidence", {}, launch=launch,
                                             deadline=matrix.MINIMUM_TARGET_SECONDS + 0.1)
-            self.assertEqual(len(results), 13)
+            self.assertEqual(len(results), 14)
             self.assertEqual(launched[0][0], matrix.TARGETS[0])
             self.assertLessEqual(launched[0][1], matrix.MINIMUM_TARGET_SECONDS + 1)
             not_run = [r["target"] for r in results if r.get("not_run")]

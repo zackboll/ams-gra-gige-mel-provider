@@ -125,10 +125,13 @@ jobs:
       - name: Configure the unsuppressed software qualification build
         run: |
           # No implicit downloads: dependencies come only from the verified prefix.
+          # GIGE-MEL-DEPLOY-003-R1: the test-only native factory build (never
+          # installed) supplies the 14th target, native_deployment_image_agreements.
           PKG_CONFIG_PATH="$QA_ROOT/prefix/lib/pkgconfig" cmake --preset tsan -B "$QA_ROOT/build" \
             -DCMAKE_CXX_COMPILER="$CXX" \
             -DGIGE_MEL_BUILD_ARAVIS=ON -DGIGE_MEL_BUILD_PLEORA=OFF \
             -DGIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE=ON -DGIGE_MEL_ARAVIS_HARDWARE_TESTS=OFF \
+            -DGIGE_MEL_BUILD_NATIVE_FACTORY=ON -DGIGE_MEL_INSTALL_NATIVE_FACTORY=OFF \
             2>&1 | tee "$QA_ROOT/artifact/build/configure.log"
       - name: Build
         timeout-minutes: 40
@@ -141,7 +144,7 @@ jobs:
           echo "build seconds: $((SECONDS - start))" | tee "$QA_ROOT/artifact/build/duration.txt"
           grep -E '^(CMAKE_BUILD_TYPE|CMAKE_CXX_COMPILER|BUILD_TESTING|GIGE_MEL_[A-Z_]+):[A-Z]+=' \
             "$QA_ROOT/build/CMakeCache.txt" > "$QA_ROOT/artifact/build/cache-options.txt"
-      - name: Run the complete 13-target unsuppressed matrix
+      - name: Run the complete 14-target unsuppressed matrix
         id: matrix
         timeout-minutes: 30
         run: |

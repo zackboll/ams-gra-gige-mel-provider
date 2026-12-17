@@ -311,6 +311,10 @@ if(BUILD_TESTING)
     GIGE_MEL_TIMING_EXAMPLE="${CMAKE_CURRENT_SOURCE_DIR}/examples/multi-image-timing.json")
   set_tests_properties(provider_multistream provider_prepared_acquisition provider_multi_image_timing PROPERTIES TIMEOUT 30)
   set_tests_properties(provider_multi_image_timing PROPERTIES PASS_REGULAR_EXPRESSION "MSTREAM007_TIMING_COMPLETE 13 scenarios")
+  # GIGE-MEL-DEPLOY-003-R1: causal Health observation and observer/barrier cleanup.
+  add_test(NAME provider_timing_health_observation COMMAND provider_multistream_tests timing-health-r1)
+  set_tests_properties(provider_timing_health_observation PROPERTIES TIMEOUT 30
+    PASS_REGULAR_EXPRESSION "DEPLOY003R1_TIMING_HEALTH_COMPLETE 2 scenarios")
   # GIGE-MEL-DEPLOY-003: version 3 agreements through the factories' composition.
   add_test(NAME provider_deployment_image_agreements COMMAND provider_multistream_tests deployment)
   set_tests_properties(provider_deployment_image_agreements PROPERTIES TIMEOUT 30
@@ -575,8 +579,10 @@ if(BUILD_TESTING)
     if(GIGE_MEL_BUILD_ARAVIS)
       # GIGE-MEL-DEPLOY-003: real exported native factory + version 3 file +
       # test-only matched modules over the controlled loopback wire fixture.
-      # Admission only. Registered here, not in cmake/GigeMelAravis.cmake, so
-      # it is outside the QA-004 software Aravis TSan matrix by construction.
+      # Admission only. Registered here, not in cmake/GigeMelAravis.cmake;
+      # GIGE-MEL-DEPLOY-003-R1 adds it to the unsuppressed instrumented matrix
+      # as target native-deployment-image-agreements (instrumented_tsan_lane.py
+      # CTEST_SOURCES), with the same executable and build-tree arguments.
       ExternalProject_Add(gige_mel_controlled_test_profiles
         SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/tests/controlled_profile_module
         BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/controlled-profiles

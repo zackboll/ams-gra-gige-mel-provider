@@ -185,6 +185,12 @@ registered in `CMakeLists.txt`, outside `cmake/GigeMelAravis.cmake`, so the
 13-target instrumented matrix is unchanged. It holds the existing
 `gige_gvcp_loopback_3956` resource lock.
 
+> **Superseded by [DEPLOY-003-R1](GIGE-MEL-DEPLOY-003-R1-validation.md).**
+> The branch-push ASan job of the tested source failed
+> `provider_multi_image_timing` (a test observation-ordering defect, corrected
+> in R1). R1 also adds this native target to the instrumented matrix, which
+> now has 14 targets, and adds `provider_timing_health_observation`.
+
 How the lanes ran:
 
 - The SDK-free lanes used the `dev`, `release`, `asan` and `tsan` presets.

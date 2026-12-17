@@ -105,7 +105,10 @@ When you add a software Aravis CTest registration to
 - an entry to `CTEST_EQUIVALENTS` in `scripts/instrumented_tsan_lane.py`.
 
 Otherwise the guard tests and the hosted matrix fail, because the
-registrations no longer match. See
+registrations no longer match. A qualified registration made elsewhere (since
+[DEPLOY-003-R1](docs/tasks/GIGE-MEL-DEPLOY-003-R1-design.md), the native
+factory's `native_deployment_image_agreements` in `CMakeLists.txt`) also needs
+a `CTEST_SOURCES` entry naming that file. See
 [registering a new software Aravis test](docs/tasks/GIGE-MEL-QA-004-design.md#registering-a-new-software-aravis-test).
 The stock-library TSan job and its suppressions remain the compatibility lane.
 It is not SDK race coverage.
