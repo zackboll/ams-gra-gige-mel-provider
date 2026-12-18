@@ -25,6 +25,13 @@ that mutex. Actual scheduling of a due exchange still competes with ordinary
 operations; a timed wait or startup bookkeeping does not. Leaving `Owned` is
 terminal for that worker. There is no timing-to-operation lock nesting.
 
+The stop-aware timed wait uses only a scheduler-local mutex. Shutdown can
+request stop under the operation mutex because the timing side drops its lock
+before trying to acquire the operation mutex. Both forms of heartbeat still
+call `refresh` with the operation mutex held. A failed readback fences as
+`OutcomeUnresolved`; neither timing synchronization nor a Busy refusal can
+change that state classification.
+
 Shutdown still closes admission and cancels first. Its subsequent stop request
 wakes an armed wait, or is visible before the worker first waits; it joins with
 the operation mutex released before deciding whether to release ownership and
@@ -43,8 +50,9 @@ the default policy nor the bounded Busy admission semantics change.
 - Cancellation tests use a 750 ms command cap so observing the request and
   joining 12 contenders can precede explicit cancellation. The 1 ms caller
   deadline, 2 ms admission cap, 12 Busy/no-send results, and 300 ms shutdown
-  bound are still checked. No admission retry was added. Exhaustion still
-  consumes the actual 65,535-ID wire sequence and may include scheduled IDs.
+  bound are still checked. No admission retry was added. The existing
+  exhaustion loop alone skips Busy results while consuming the actual
+  65,535-ID wire sequence; the scheduler can still allocate IDs in this case.
 - Real-time cases still require an actual pending-write deadline and device
   lease expiry, automatic refresh across multiple leases (short and default
   policy), and cancellation of a scheduled heartbeat. Use fixture receipt,
