@@ -31,6 +31,13 @@ its existing observation policy because the owner scheduler TID is private;
 its warm-up check now uses the strict joined-TID policy. R1's heartbeat
 observation gate and all owner fixture scenarios are unchanged.
 
+The 20 ms allowance starts at the join/closure boundary and covers only
+observation of the Linux task directory. It is not time for a worker to
+finish or a socket to close. A separate Clang probe measured lingering
+entries in 44 of 4,000 joins (maximum observed delay 11 µs), not a bound on
+what the host scheduler can do and not an attribution of the historical
+Clang failure. See the [validation record](GIGE-MEL-QA-005-R2-validation.md).
+
 ## Negative controls
 
 Keep a real fixture worker active, retain a client descriptor after fixture

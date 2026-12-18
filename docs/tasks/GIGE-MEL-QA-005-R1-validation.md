@@ -126,3 +126,7 @@ blocks full R1 qualification and delivery.
 The separate [QA-005-R2 investigation](GIGE-MEL-QA-005-R2-validation.md)
 addresses the transport test's count-only observation without replacing the
 original failed lane or reclassifying this campaign as a pass.
+The [integrated R1/R2 campaign](GIGE-MEL-QA-005-R2-validation.md#integrated-qualification)
+passed Clang Debug 78/78 on `3e3b479` and repeated the focused idle-heartbeat
+regressions and full ownership contracts. The original 230 stress attempts
+belong only to `4e8c518`.
