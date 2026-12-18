@@ -41,6 +41,29 @@ show Aravis 0.8.36 and GLib/GIO/GObject/GModule 2.84.4 from the instrumented
 prefix. Both probes exited 0, with no TSan report and no suppressions. These
 are blocker probes, not delivery runs or additions to the sealed matrix.
 
+## Focused regression and harness correction
+
+The first committed reproducer was `5987f4585aa8dd557f1f7bea4167629e305c31c2`,
+tree `52a158adfdb61fc2c6b6ae7ca175a5d300924d76`. Its clean-worktree diagnostics,
+documentation, dependency and traceability checks, 174 guard tests, and the
+recheck of the prior 14-target matrix's 143-file manifest passed. The unchanged
+stock Debug `aravis_auxiliary_payload` and `native_deployment_image_agreements`
+targets passed 2/2 using the retained QA-005-R2 build. The former tests native
+source payloads and virtual-clock publication; the latter tests admission and
+agreement negatives only.
+
+The first ASan/UBSan probe of `5987f45` reproduced the rejection but failed at
+process exit: LeakSanitizer reported 1,485 bytes in 33 allocations with GLib
+allocation frames. The failed log and exit are retained at
+`build/deploy-004/committed/logs/asan.log` and `asan.exit`. A harness-only
+correction calls the pinned SDK's documented `arv_shutdown()` in this exclusive
+process, after all MEL objects and fixtures have retired and before unloading
+the SDK. The same ASan provider and matched modules with the corrected consumer
+reproduced all four cases and exited without a sanitizer report, with leak
+detection still enabled. This tests process-global SDK cleanup, not a new
+provider shutdown policy. The comparison log is under
+`build/deploy-004/correction/`.
+
 ## Reproduce
 
 Use the standalone source at `tests/repro/native_factory_image_timestamp`.

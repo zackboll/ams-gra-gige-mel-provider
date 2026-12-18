@@ -62,6 +62,14 @@ struct Factories {
     decltype(&gige_mel::provider_statistics) statistics;
 };
 
+// This standalone process owns the SDK discovery singleton. Free its global
+// allocations while the SDK is still mapped and only after all MEL objects,
+// native workers and fixtures have retired. The provider never calls shutdown.
+struct SdkShutdown {
+    void (*run)();
+    ~SdkShutdown() { run(); }
+};
+
 struct Listener final : ir::ImageListener {
     std::atomic<unsigned> calls{};
     void onImage(const ir::Channel&, const ir::FrameHeader&, std::shared_ptr<ir::Buffer> buffer) override {
@@ -212,12 +220,11 @@ int main(int argc, char** argv) {
                           library.symbol<decltype(&ir::getBuffer)>("getBuffer", provider),
                           library.symbol<decltype(&gige_mel::provider_statistics)>(
                               "_ZN8gige_mel19provider_statisticsERKSt10shared_ptrI11API_ManagerE", provider)};
-        {
-            // Extra isolation even in a loopback-only network namespace. The
-            // SDK is already loaded by the native provider, not by the consumer.
-            const Library sdk("libaravis-0.8.so.0", RTLD_NOW | RTLD_NOLOAD);
-            sdk.symbol<void (*)(const char*)>("arv_gv_interface_set_discovery_interface_name", aravis)("lo");
-        }
+        // Extra isolation even in a loopback-only network namespace. The SDK
+        // is already loaded by the native provider, not by the consumer.
+        const Library sdk("libaravis-0.8.so.0", RTLD_NOW | RTLD_NOLOAD);
+        const SdkShutdown shutdown{sdk.symbol<void (*)()>("arv_shutdown", aravis)};
+        sdk.symbol<void (*)(const char*)>("arv_gv_interface_set_discovery_interface_name", aravis)("lo");
         std::cout << "Provider: " << fs::canonical(provider) << "\nAravis: " << fs::canonical(aravis) << '\n';
         {
             wire::Camera camera(wire::auxiliary_images, true);
@@ -235,10 +242,10 @@ int main(int argc, char** argv) {
         // Rebind all fixture sockets after the preceding camera has joined and
         // closed them; no publication or acquisition in this rebound fixture.
         { const wire::Camera rebound; }
-        std::cout << "DEPLOY004_TIMESTAMP_BLOCKER_CONFIRMED (no Image delivery)\n";
-        return 0;
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
         return 1;
     }
+    std::cout << "DEPLOY004_TIMESTAMP_BLOCKER_CONFIRMED (no Image delivery)\n";
+    return 0;
 }
