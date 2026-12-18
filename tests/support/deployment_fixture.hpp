@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -43,6 +44,19 @@ inline std::string row(std::string_view instance = "camera-test-a", std::string_
     return "{\"instance\":\"" + std::string(instance) + "\",\"backend\":\"" + std::string(backend) +
         "\",\"profile\":\"" + std::string(profile) + "\",\"device_id\":\"" + std::string(device) +
         "\"" + std::string(extra) + "}";
+}
+
+// Raw JSON for one version 3 agreement entry (callers may exercise escapes and
+// malformed tokens through either argument).
+inline std::string agreement(std::string_view product_id, std::string_view token = "\"ieee754_binary32_le\"") {
+    return "{\"product_id\":" + std::string(product_id) + ",\"representation\":" + std::string(token) + "}";
+}
+
+// Row suffix: ",\"image_agreements\":[...]" with one well-formed entry per ID.
+inline std::string agreements(std::initializer_list<std::string_view> product_ids) {
+    std::string entries;
+    for (const auto id : product_ids) entries += (entries.empty() ? "" : ",") + agreement(id);
+    return ",\"image_agreements\":[" + entries + "]";
 }
 
 inline std::string document(std::string_view rows, std::string_view version = "1",

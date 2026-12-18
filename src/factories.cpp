@@ -1,5 +1,5 @@
 #include "provider_internal.hpp"
-#include "selection/deployment.hpp"
+#include "selection/session_manager.hpp"
 #ifdef GIGE_MEL_NATIVE_FACTORY
 #include "selection/builtin_backends.hpp"
 #endif
@@ -34,23 +34,28 @@ extern "C" __attribute__((visibility("default"))) std::shared_ptr<API_Manager> g
             return {};
         }
         auto selected = s::select_builtin_deployment(std::move(entry).value());
+        if (!selected) {
+            deployment_diagnostic(selected.error().message.c_str());
+            return {};
+        }
+        // The same composition as the common factory: the session's own
+        // version 3 agreement list reaches the three-argument overload.
+        auto manager = s::make_session_manager(std::move(selected).value());
+        if (!manager) deployment_diagnostic("provider rejected the selected deployment session");
+        return manager;
 #else
         auto catalog = s::make_synthetic_catalog();
         if (!catalog) {
             deployment_diagnostic("could not compose the deployment backend catalog");
             return {};
         }
-        auto selected = s::resolve_deployment(catalog.value(), path ? path : "", instance);
-#endif
-        if (!selected) {
-            deployment_diagnostic(selected.error().message.c_str());
+        auto manager = s::make_deployment_manager(catalog.value(), path ? path : "", instance);
+        if (!manager) {
+            deployment_diagnostic(manager.error().message.c_str());
             return {};
         }
-        auto session = std::move(selected).value();
-        // Neither deployment schema supplies a Float32 representation agreement.
-        auto manager = gige_mel::make_api_manager(std::move(session.settings), std::move(session.backend));
-        if (!manager) deployment_diagnostic("provider rejected the selected deployment session");
-        return manager;
+        return std::move(manager).value();
+#endif
     } catch (...) {
         if (instance != s::legacy_instance) deployment_diagnostic("unexpected deployment factory failure");
         return {};

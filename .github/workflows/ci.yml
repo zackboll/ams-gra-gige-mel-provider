@@ -110,7 +110,7 @@ jobs:
             --consumer-source tests/install_consumer \
             --consumer-build build/install-consumer-aravis
 
-      - name: Qualify relocated installed native provider (offline, production build)
+      - name: Qualify relocated installed native provider (production build; v3 agreement admission over loopback fixture)
         if: matrix.compiler == 'g++' && matrix.preset == 'dev'
         timeout-minutes: 8
         run: |
@@ -128,7 +128,7 @@ jobs:
           mkdir "$RUNNER_TEMP/aravis-runtime"
           cp -a "$sdk/lib/libaravis-0.8.so.0"* "$RUNNER_TEMP/aravis-runtime/"
           python3 scripts/qualify_native_install.py --build build/native-install \
-            --aravis-library "$RUNNER_TEMP/aravis-runtime/libaravis-0.8.so.0"
+            --aravis-library "$RUNNER_TEMP/aravis-runtime/libaravis-0.8.so.0" --agreement-admission
 
   sanitizers:
     runs-on: ubuntu-24.04

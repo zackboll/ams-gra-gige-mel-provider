@@ -41,8 +41,9 @@ also accepts an optional instance argument: `capture_one camera-test-a`.
 - Set the environment before concurrent calls and do not mutate it while other
   threads use it. Publish file edits by atomic replacement (write a temporary
   file beside the original, then rename it over the original). Do not rewrite
-  the open file in place. Existing managers keep their selected values even if
-  they have not yet initialized. No live reload, shared sessions, hot switching
+  the open file in place. Existing managers keep their selected values,
+  including any version 3 Image agreements, even if they have not yet
+  initialized. No live reload, shared sessions, hot switching
   or reconnect. Two successful calls for the same name still create independent
   sessions; they do not grant two native opens of an exclusive device.
 
@@ -82,7 +83,8 @@ NULs (literal or decoded), unknown fields, duplicate decoded member names,
 duplicate instance names and unsupported schemas/versions fail. Key order does
 not matter. A bad later entry invalidates lookup even if an earlier row matches.
 
-No camera commands, module paths or image-representation agreements are accepted.
+No camera commands, module paths (version 2) or image-representation agreements
+(version 3) are accepted.
 The device's actual settings are authoritative at init; this is not the
 [ConfigSet command schema](configuration.md). Version 1 supplies no Float32
 agreement, so a Float32 topology fails existing initialization admission.
@@ -106,8 +108,9 @@ and defaults, with one additional optional **row** member:
 | `profile_module` | Optional; absent | Nonempty absolute local filesystem path (starts with `/`), at most **4095 decoded bytes**, NUL-free UTF-8. No path search or working-directory interpretation. |
 
 `null` is not an omitted path. Version 1 continues to reject `profile_module`
-anywhere. Version 2 still supplies no Float32 representation agreement. See
-the [v2 example](../examples/deployment-v2.json) (illustrative path and ID).
+anywhere. Version 2 still supplies no Float32 representation agreement and
+rejects `image_agreements`. See the [v2 example](../examples/deployment-v2.json)
+(illustrative path and ID).
 
 The provider validates the entire snapshot, including every path's syntax,
 before loading anything or constructing a backend. A structurally valid
@@ -119,6 +122,59 @@ include the adapter. An external module cannot replace the built-in
 `mono_free_running_v1`. Missing or incompatible modules fail without fallback.
 Modules are **trusted executable code**: initializers can run before validation,
 which checks compatibility, not authenticity, and provides no sandbox.
+
+## Schema version 3
+
+Version `3` inherits the complete version 2 grammar, limits, defaults and
+module rules, and adds one optional **row** member, `image_agreements`. It
+explicitly authorizes Float32 publication of listed logical Image products:
+
+```json
+"image_agreements": [
+  { "product_id": 100, "representation": "ieee754_binary32_le" },
+  { "product_id": 200, "representation": "ieee754_binary32_le" }
+]
+```
+
+| Member | Rule |
+| --- | --- |
+| `image_agreements` | Optional array of **0–64** objects. Omission or `[]` keeps the integer-only policy. `null` is invalid. |
+| `product_id` | Required. A nonnegative JSON integer in `[0, 4294967295]`, unique within the row. `0` is the compatibility singleton. Signs, fractions (`1.0`), exponents (`1e2`), quoted numbers, booleans, `null` and larger values are invalid. |
+| `representation` | Required. Exactly `"ieee754_binary32_le"` (decoded, case-sensitive). It is the provider's little-endian IEEE-754 binary32 representation (`gige_mel::backend::float32`). |
+
+Each entry has exactly these two members; unknown, duplicate (including
+escape-decoded) and missing members fail, as do nested arrays or objects
+anywhere else in a row. Member order is irrelevant. A malformed list in **any**
+row invalidates the whole snapshot before a module is loaded or a backend is
+constructed. Versions 1 and 2 reject `image_agreements`, even when empty.
+There is no big-endian, integer, signed, Float64, conversion or byte-swapping
+token. See the [v3 example](../examples/deployment-v3.json); its native row,
+profile and device are **illustrative**, not a qualified detector mapping.
+
+An agreement is the operator's **consent** to publish an existing
+representation; it does not configure, command or describe the camera.
+`Control::init` still discovers the actual topology and rejects the whole
+initialization, with no capabilities, receivers or acquisition, unless:
+
+1. every discovered Float32 product has exactly one agreement;
+2. every agreement names an actual discovered Float32 product (an agreement for
+   a Mono8/Mono12/Mono16 product, the singleton of an integer camera, or an
+   unknown product fails); and
+3. all existing topology, representation, geometry and layout checks pass.
+
+A structurally valid file whose agreements do not match the device therefore
+produces a manager whose `init` fails; there is no Mono8 fallback, sample
+reinterpretation or silent omission of an agreement. Each manager copies the
+selected row's list once at `getAPI_Manager`; Control replacement, attachment,
+acquisition and later file replacement do not change it.
+
+**Operator responsibility.** MEL reports `PixelFormat::Mono` with a 32-bit
+depth for Float32, which does not by itself identify IEEE binary32 samples.
+Before deploying, independently establish with every consumer the logical
+product mapping (which product ID is which spectral band or auxiliary image)
+and its sample encoding. A consumer unaware of the agreement must not attach to
+those products. See [Capture Float32 and Mono16](consumer-integration.md#capture-float32-and-mono16-under-one-control)
+and the [pixel representation guide](pixel-representation.md).
 
 ## Native composition
 

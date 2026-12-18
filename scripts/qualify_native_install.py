@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Qualify a staged, relocated native deployment without opening any native device.
+"""Qualify a staged, relocated native deployment.
 
 The build must enable both install components. SDK runtime files are supplied
 externally (ideally from a different prefix than used at configure time).
 The host's default linker search must not resolve all required native SDKs;
 the deliberately missing-runtime test uses that search with no overrides.
+By default no native device is opened. --agreement-admission (DEPLOY-003)
+additionally opens only the in-process controlled loopback wire fixture to
+qualify version 3 Float32 agreement admission; it never enables acquisition.
 """
 
 from __future__ import annotations
@@ -217,6 +220,45 @@ def qualify(args: argparse.Namespace, work: Path) -> None:
         for suffix in ("-wrong", "-stale"):
             run(exe, native, adapter + suffix, "reject", env=runtime, cwd=work, show=True)
 
+    if args.agreement_admission:
+        # GIGE-MEL-DEPLOY-003: a standalone consumer built against the relocated
+        # prefix initializes the relocated native DSO from version 3 files over
+        # the controlled loopback wire fixture. The test-only modules are built
+        # here, outside the install, and never packaged. Admission only.
+        check(bool(args.aravis_library), "--agreement-admission requires --aravis-library")
+        # Matched-C++ identity: configure the test-only modules with exactly the
+        # provider build's compiler, configuration, flags and sanitizer setting.
+        cache = dict(re.findall(r"^([A-Za-z_0-9]+):[A-Z]+=(.*)$", (build / "CMakeCache.txt").read_text(), re.MULTILINE))
+        configuration = cache.get("CMAKE_BUILD_TYPE", "")
+        profiles = work / "controlled-profiles"
+        run("cmake", "-S", SOURCE / "tests/controlled_profile_module", "-B", profiles, "-G", "Ninja",
+            f"-DGIGE_MEL_SOURCE_ROOT={SOURCE}", f"-DCMAKE_CXX_COMPILER={cache['CMAKE_CXX_COMPILER']}",
+            f"-DCMAKE_BUILD_TYPE={configuration}", f"-DCMAKE_CXX_FLAGS={cache.get('CMAKE_CXX_FLAGS', '')}",
+            f"-DCMAKE_CXX_FLAGS_{configuration.upper()}={cache.get('CMAKE_CXX_FLAGS_' + configuration.upper(), '')}",
+            f"-DGIGE_MEL_SANITIZERS={cache.get('GIGE_MEL_SANITIZERS', '')}", env=clean, cwd=work)
+        run("cmake", "--build", profiles, "--parallel", "2", env=clean, cwd=work)
+        agreement_source, agreement_build = work / "agreement-source", work / "agreement-build"
+        shutil.copytree(SOURCE / "tests/native_agreement_consumer", agreement_source)
+        run("cmake", "-S", agreement_source, "-B", agreement_build, "-G", "Ninja", f"-DCMAKE_PREFIX_PATH={installed}",
+            f"-DGIGE_MEL_SOURCE_ROOT={SOURCE}", env=clean, cwd=work)
+        run("cmake", "--build", agreement_build, "--parallel", "2", env=clean, cwd=work)
+        agreement = agreement_build / "native_agreement_consumer"
+        linkage = run("readelf", "-d", agreement, env=clean, cwd=work)
+        check(not re.search(r"gige_mel_provider|libaravis|\((RUNPATH|RPATH)\)", linkage),
+              "agreement consumer is not independent of the provider and SDK")
+        traced = run(agreement, native, profiles, env=dict(runtime, LD_DEBUG="libs"), cwd=work)
+        print("\n".join(line for line in traced.splitlines()
+                        if line.startswith(("Resolved", "Loaded", "Mapped", "PASS", "  ", "DEPLOY003"))))
+        check("DEPLOY003_NATIVE_FACTORY_ADMISSION_COMPLETE" in traced, "native agreement admission did not complete")
+        check(str(build) not in traced and str(stage) not in traced and "libgige_mel_provider.so" not in traced,
+              "agreement consumer loaded an original build/stage or common provider")
+        initialized = {Path(name).resolve() for name in re.findall(r"calling init:\s*(/[^\n]+)", traced)}
+        check(native.resolve() in initialized and set(expected.values()) <= initialized and
+              (profiles / "libcontrolled_two_gvsp_profile.so").resolve() in initialized,
+              "unexpected loader identities for the agreement consumer")
+        print("LD_DEBUG agreement consumer: " + ", ".join(sorted(str(path) for path in initialized
+              if path == native.resolve() or path in expected.values() or path.is_relative_to(profiles))))
+
     # dlopen must fail, before factory lookup (even synthetic), without the
     # explicit SDK environment. A loader error is not a fallback path.
     missing = run(exe, native, "test", "capture-synthetic", env=clean, cwd=work, failure=True, show=True)
@@ -233,6 +275,9 @@ def main() -> int:
     parser.add_argument("--libdir", default="lib", help="provider CMAKE_INSTALL_LIBDIR")
     parser.add_argument("--aravis-library", type=Path, help="external libaravis-0.8.so.0")
     parser.add_argument("--pleora-root", type=Path, help="external licensed eBUS SDK root")
+    parser.add_argument("--agreement-admission", action="store_true",
+                        help="also build matched test-only controlled modules and qualify version 3 "
+                             "Float32 agreement admission through the relocated native factory (DEPLOY-003)")
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="gige-mel-native-install-") as directory:

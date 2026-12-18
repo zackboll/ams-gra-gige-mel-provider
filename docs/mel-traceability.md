@@ -162,6 +162,9 @@ data before the provider can truthfully expose sensor-dependent capabilities.
 The [native deployment qualification](tasks/GIGE-MEL-DEPLOY-002-validation.md)
 uses the exact same installed MEL factory declarations. Native selection is
 offline; only synthetic Image delivery is tested by the external consumer.
+[DEPLOY-003](tasks/GIGE-MEL-DEPLOY-003-validation.md) adds version 3 Float32
+agreements through both factories: SDK-free lifecycle evidence, and native
+exported-factory **admission** over a controlled loopback fixture only.
 
 Read [factory exports](../src/factories.cpp), [manager/session construction](../src/provider.cpp),
 the [private provider component map](architecture.md#private-provider-source-organization)

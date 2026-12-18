@@ -12,6 +12,11 @@ family, geometry/representation change or live configuration is added.
 [R1](tasks/GIGE-MEL-MSTREAM-007-R1-design.md) requires successful exact recovery
 after invalid readback and strengthens profile-owned native validation.
 
+GIGE-MEL-DEPLOY-003 adds [deployment schema v3](deployment-configuration.md#schema-version-3)
+per-product Float32 publication agreements for the standard factories. It is a
+configuration path to the existing PIXEL-002 admission, not a new MEL surface,
+representation, adapter capability or detector/time qualification.
+
 GIGE-MEL-DEPLOY-002 adds [opt-in native installation](native-deployment.md) and
 explicit matched-profile paths in schema v2. This is a packaging and offline
 selection increment, not a new MEL surface or hardware/time qualification.
@@ -236,6 +241,7 @@ sample encoding and source layout from the normalized Image contract. Scalar
 little-endian Mono16 joins Mono8 and Mono12 on the existing MEL Image surface.
 PIXEL-002 admits scalar Float32 only under an exact per-product deployment
 agreement; no MEL field changes and no integer interpretation is implied.
+DEPLOY-003 makes that agreement expressible in deployment schema v3.
 Auxiliary payload admission, multicomponent publication and production-time
 qualification remain open. Matched-C++ profile modules require a rebuild.
 

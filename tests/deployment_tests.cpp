@@ -1,4 +1,4 @@
-#include "selection/deployment.hpp"
+#include "selection/session_manager.hpp"
 #include "support/deployment_fixture.hpp"
 #include <irmel/library/image/ImageChannel.h>
 #include <irmel/library/irmel-types/ImageListener.h>
@@ -64,7 +64,7 @@ void invalid_snapshots(const File& file, const s::BackendCatalog& catalog) {
     reject(document(row() + "," + row("camera-test-\\u0061")));
     reject(document(row() + "," + row("syntheti\\u0063")));
     reject(document(row("camera-test-a", "synthetic", "mono_free_running_v1", "synthetic-0", ",\"devi\\u0063e_id\":\"x\"")));
-    reject(document(row(), "3"), E::unsupported);
+    reject(document(row(), "4"), E::unsupported);
     reject(document(row(), "-1"), E::unsupported);
     reject(document(row(), "18446744073709551615"), E::unsupported);
     reject(document(row(), "1.0"));
@@ -119,8 +119,13 @@ void module_snapshots(const File& file, const s::BackendCatalog& catalog) {
     };
     reject(document(row() + ',' + module));
     reject(document(row() + ',' + module, "2", "unknown"));
-    reject(document(row() + ',' + module, "3"));
+    reject(document(row() + ',' + module, "4"));
     reject(document(row() + ',' + row("syntheti\\u0063"), "2"));
+    // Version 2 keeps rejecting agreements, including a structurally valid list.
+    reject(document(row() + ',' + native(",\"image_agreements\":[{\"product_id\":1,"
+                                         "\"representation\":\"ieee754_binary32_le\"}]"), "2"));
+    reject(document(row("camera-test-a", "synthetic", "mono_free_running_v1", "synthetic-0",
+                        ",\"image_agreements\":[{\"product_id\":1,\"representation\":\"ieee754_binary32_le\"}]")));
     for (const auto* extra : {",\"profile_module\":\"\"", ",\"profile_module\":\"relative.so\"",
                               ",\"profile_module\":\"/mod\\u0000ule.so\"", ",\"profile_module\":null",
                               ",\"profile_module\":\"/a\",\"profile_m\\u006fdule\":\"/b\"",
@@ -246,6 +251,8 @@ void no_float_agreement(const File& file) {
     CHECK(control && control->init("") == ir::Return::Fail && control->getCapabilities().empty());
     CHECK(gige_mel::provider_statistics(manager).last_error.find("missing Float32 publication agreement") != std::string::npos);
 }
+
+#include "deployment_agreement_tests.inc"
 } // namespace
 
 int main() {
@@ -263,6 +270,11 @@ int main() {
         recording_contract(file, catalog.value());
         independent_statistics(file);
         no_float_agreement(file);
+        deployment_v3::valid_snapshots(file);
+        deployment_v3::invalid_snapshots(file);
+        deployment_v3::no_construction(file);
+        deployment_v3::common_factory(file);
+        deployment_v3::mixed_fixture(file);
         std::cout << "Deployment validation and no-I/O binding passed\n";
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

@@ -58,7 +58,10 @@ race coverage.
 ### Selection
 
 The plan is `instrumented_tsan_lane.SOFTWARE_TARGETS`, in declared order.
-`CTEST_EQUIVALENTS` must name exactly the same 13 targets. The orchestrator
+`CTEST_EQUIVALENTS` must name exactly the same targets (13; 14 since
+[DEPLOY-003-R1](GIGE-MEL-DEPLOY-003-R1-design.md#native-factory-in-the-matrix),
+which also requires `GIGE_MEL_BUILD_NATIVE_FACTORY=ON` and
+`GIGE_MEL_INSTALL_NATIVE_FACTORY=OFF` in the qualified build). The orchestrator
 holds no target, executable, mode or argument of its own, accepts no
 caller-selected command or subset, and never selects a control target.
 MSTREAM-005 extends `aravis-auxiliary-payload` in place: the fixed contract
@@ -142,8 +145,8 @@ Some targets have additional checks:
   files are retained.
 
 The matrix needs exactly one accepted result per required target. A missing,
-duplicate or unexpected result fails it, and `run` exits nonzero unless 13/13
-pass.
+duplicate or unexpected result fails it, and `run` exits nonzero unless every
+required target passes (13/13 before DEPLOY-003-R1, 14/14 since).
 
 ### Evidence directory
 
@@ -286,7 +289,10 @@ Steps, as corrected by [QA-004-R1](GIGE-MEL-QA-004-R1-design.md):
 The coverage is exactly QE-TSAN-ARAVIS-SOFTWARE-UNSUPPRESSED, now run on every
 pull request:
 
-- 13 registered software Aravis tests, through nine executables;
+- 13 registered software Aravis tests, through nine executables, plus (since
+  [DEPLOY-003-R1](GIGE-MEL-DEPLOY-003-R1-design.md#native-factory-in-the-matrix))
+  `native_deployment_image_agreements` through `native_agreement_consumer`:
+  14 targets, ten executables;
 - the full loopback: 20 transport scenarios including E3, plus the socket
   audit;
 - E3's 11 native diagnostic invocations, each qualified individually;
@@ -322,8 +328,10 @@ Until these exist, the guards and the hosted matrix fail:
   (`test_every_registered_software_test_has_one_fixed_equivalent`);
 - the hosted matrix refuses the build tree with a registration mismatch.
 
-Update the expected counts (13 targets, nine executables) in the guards and
-these documents in the same change.
+Update the expected counts (14 targets, ten executables since DEPLOY-003-R1)
+in the guards and these documents in the same change. A qualified
+registration made outside `cmake/GigeMelAravis.cmake` also needs a
+`CTEST_SOURCES` entry naming its file; the matrix counts it only from there.
 
 ## Running the same matrix locally
 
@@ -334,7 +342,8 @@ scripts/provision_tsan_dependencies.sh "$PWD/build/tsan-deps/prefix" \
 # The qualified software build (same compiler family as the prefix).
 PKG_CONFIG_PATH="$PWD/build/tsan-deps/prefix/lib/pkgconfig" cmake --preset tsan -B build/aravis-instrumented-tsan \
   -DGIGE_MEL_BUILD_ARAVIS=ON -DGIGE_MEL_BUILD_PLEORA=OFF \
-  -DGIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE=ON -DGIGE_MEL_ARAVIS_HARDWARE_TESTS=OFF
+  -DGIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE=ON -DGIGE_MEL_ARAVIS_HARDWARE_TESTS=OFF \
+  -DGIGE_MEL_BUILD_NATIVE_FACTORY=ON -DGIGE_MEL_INSTALL_NATIVE_FACTORY=OFF
 cmake --build build/aravis-instrumented-tsan --parallel 4
 # One complete matrix into a fresh directory, then re-check the evidence.
 python3 -B scripts/instrumented_tsan_matrix.py run --build build/aravis-instrumented-tsan \

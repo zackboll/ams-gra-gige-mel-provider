@@ -6,6 +6,7 @@
 #include <array>
 #include <cerrno>
 #include <fcntl.h>
+#include <limits>
 #include <set>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -64,7 +65,32 @@ std::string get_id(const Json& row, const char* key) {
     return value.get<std::string>();
 }
 
-DeploymentInstance parse_row(const Json& row, bool allow_module) {
+// Version 3 image_agreements: an array of exactly-two-member objects. Only a
+// nonnegative JSON integer token in the uint32_t range is a product ID; the
+// parser types fractional, exponent-form and overflowing tokens as floats.
+std::vector<ImageRepresentationAgreement> parse_agreements(const Json& value) {
+    if (!value.is_array() || value.size() > deployment_max_image_agreements)
+        throw Invalid{"image_agreements must be an array of at most 64 entries"};
+    std::vector<ImageRepresentationAgreement> agreements;
+    agreements.reserve(value.size());
+    std::set<std::uint32_t> products;
+    for (const auto& entry : value) {
+        if (!entry.is_object() || entry.size() != 2 || !entry.contains("product_id") || !entry.contains("representation"))
+            throw Invalid{"each image agreement requires exactly product_id and representation"};
+        const auto& id = entry.at("product_id");
+        if (!id.is_number_unsigned() || id.get<std::uint64_t>() > std::numeric_limits<std::uint32_t>::max())
+            throw Invalid{"image agreement product_id must be an integer in [0, 4294967295]"};
+        const auto& token = entry.at("representation");
+        if (!token.is_string() || token.get_ref<const std::string&>() != float32_agreement_token)
+            throw Invalid{"image agreement representation must be ieee754_binary32_le"};
+        const auto product = static_cast<std::uint32_t>(id.get<std::uint64_t>());
+        if (!products.insert(product).second) throw Invalid{"duplicate image agreement product_id"};
+        agreements.push_back({b::ImageProductId{product}, b::float32});
+    }
+    return agreements;
+}
+
+DeploymentInstance parse_row(const Json& row, bool allow_module, bool allow_agreements) {
     if (!row.is_object()) throw Invalid{"each instances entry must be an object"};
     DeploymentInstance entry{{get_id(row, "backend"), get_id(row, "device_id"), get_id(row, "profile"), {}}, {}};
     auto& settings = entry.session.settings;
@@ -93,6 +119,8 @@ DeploymentInstance parse_row(const Json& row, bool allow_module) {
             if (!it->is_string() || !valid_absolute_path(it->get_ref<const std::string&>()))
                 throw Invalid{"profile_module requires a NUL-free absolute path of at most 4095 bytes"};
             entry.profile_module = it->get<std::string>();
+        } else if (allow_agreements && key == "image_agreements") {
+            entry.session.image_agreements = parse_agreements(*it);
         } else {
             throw Invalid{"unknown deployment instance member"};
         }
@@ -105,10 +133,14 @@ DeploymentInstance parse_row(const Json& row, bool allow_module) {
 b::Result<DeploymentInstance> parse_snapshot(const std::string& input, std::string_view instance) try {
     if (input.find('\0') != input.npos || input.starts_with("\xef\xbb\xbf"))
         throw Invalid{"deployment configuration contains a NUL byte or UTF-8 BOM"};
-    std::array<std::set<std::string>, 3> members;
+    // Depths: root object 0, instances array 1, instance object 2. Version 3
+    // adds exactly one shape below an instance member: an array at depth 3
+    // whose entries are objects at depth 4. Nothing deeper is admitted.
+    std::array<std::set<std::string>, 5> members;
     const auto doc = Json::parse(input, [&](int depth, Json::parse_event_t event, Json& value) {
         using Event = Json::parse_event_t;
-        if ((event == Event::object_start || event == Event::array_start) && depth >= 3)
+        if ((event == Event::object_start && (depth == 3 || depth >= 5)) ||
+            (event == Event::array_start && depth >= 4))
             throw Invalid{"deployment configuration exceeds allowed nesting"};
         if (event == Event::object_start) members.at(static_cast<std::size_t>(depth)).clear();
         if (event == Event::key) {
@@ -133,16 +165,17 @@ b::Result<DeploymentInstance> parse_snapshot(const std::string& input, std::stri
         return version.is_number_unsigned() ? version.get<std::uint64_t>() == static_cast<std::uint64_t>(v)
                                             : version.get<std::int64_t>() == v;
     };
-    const bool v2 = is_version(2);
+    // Version 3 inherits version 2; versions 1 and 2 are unchanged.
+    const bool v2 = is_version(2), v3 = is_version(3);
     std::optional<DeploymentInstance> selected;
     std::set<std::string> names;
     for (const auto& row : rows) {
-        auto entry = parse_row(row, v2);
+        auto entry = parse_row(row, v2 || v3, v3);
         const auto& name = entry.session.settings.instance;
         if (!names.insert(name).second) throw Invalid{"duplicate deployment instance name"};
         if (name == instance) selected = std::move(entry);
     }
-    if (doc.at("schema") != "gige-mel.deployment" || !(is_version(1) || v2))
+    if (doc.at("schema") != "gige-mel.deployment" || !(is_version(1) || v2 || v3))
         return b::Error{b::ErrorCode::unsupported, "unsupported deployment schema or version"};
     if (!selected) return b::Error{b::ErrorCode::not_found, "deployment instance is not configured"};
     return std::move(*selected);

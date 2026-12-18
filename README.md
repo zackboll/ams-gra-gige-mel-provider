@@ -103,7 +103,9 @@ integration guides, not enabled by this quick start.
   - checks that TSan runs on the runner, using a small instrumented probe;
   - provisions TSan-instrumented GLib 2.84.4 and Aravis 0.8.36 from verified
     upstream archives;
-  - runs the complete 13-target unsuppressed software matrix;
+  - runs the complete 14-target unsuppressed software matrix, including the
+    exported native factory admission target added by
+    [DEPLOY-003-R1](docs/tasks/GIGE-MEL-DEPLOY-003-R1-design.md);
   - publishes the sealed evidence for 14 days, then reads back the exact
     artifact by ID and verifies it against the original.
 

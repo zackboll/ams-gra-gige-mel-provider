@@ -9,7 +9,8 @@ caller-selected command or target subset.
 
   run      check the build tree, run the matrix into a FRESH evidence
            directory, independently accept every record, then write
-           matrix-summary.json/.md and MANIFEST.sha256; exit 0 only for 13/13
+           matrix-summary.json/.md and MANIFEST.sha256; exit 0 only when every
+           required target passed (14/14 since GIGE-MEL-DEPLOY-003-R1)
   verify   check a (downloaded) evidence directory against its manifest
   summary  print the Markdown job summary of an evidence directory
   list     print the fixed plan (target, CTest registration, executable, mode)
@@ -25,7 +26,10 @@ analyzer evidence; a missing or duplicate target result.
 Adding a software Aravis CTest registration to cmake/GigeMelAravis.cmake
 requires a fixed runner contract in SOFTWARE_TARGETS and a CTEST_EQUIVALENTS
 entry. Until both exist, `run` refuses the build tree (registration mismatch)
-and the lane guard test fails.
+and the lane guard test fails. GIGE-MEL-DEPLOY-003-R1 adds one registration
+made in CMakeLists.txt (native_deployment_image_agreements, listed in
+lane.CTEST_SOURCES), so the qualified build also enables the test-only native
+factory (GIGE_MEL_BUILD_NATIVE_FACTORY=ON, never its installation).
 """
 
 from __future__ import annotations
@@ -61,7 +65,10 @@ TARGETS = tuple(c.name for c in lane.SOFTWARE_TARGETS)
 CTEST_FOR = {target: ctest for ctest, target in lane.CTEST_EQUIVALENTS.items()}
 # The qualified software configuration (CMake booleans).
 REQUIRED_CACHE = (("BUILD_TESTING", True), ("GIGE_MEL_BUILD_ARAVIS", True), ("GIGE_MEL_BUILD_PLEORA", False),
-                  ("GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE", True), ("GIGE_MEL_ARAVIS_HARDWARE_TESTS", False))
+                  ("GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE", True), ("GIGE_MEL_ARAVIS_HARDWARE_TESTS", False),
+                  # GIGE-MEL-DEPLOY-003-R1: the test-only native factory build
+                  # (never its installation with instrumented SDK libraries).
+                  ("GIGE_MEL_BUILD_NATIVE_FACTORY", True), ("GIGE_MEL_INSTALL_NATIVE_FACTORY", False))
 SUPPRESSION_UNITS = ("tsan_uninstrumented_sdk.cpp", "tsan_gige_loopback_sdk.cpp")
 E3_OBJECT = "CMakeFiles/aravis_gige_loopback_contract_tests.dir/tests/aravis_gige_loopback_contract.cpp.o"
 # The runner receives ONLY these inherited variables. Everything else is
@@ -94,10 +101,18 @@ def plan(build: Path) -> list[tuple[str, Path]]:
     return [(name, build / CONTRACTS[name].executable) for name in TARGETS]
 
 
-def check_registrations(ctest: dict) -> dict[str, list[str]]:
-    """The build tree's software Aravis CTest registrations (those made in
-    cmake/GigeMelAravis.cmake) must be exactly CTEST_EQUIVALENTS, each running
-    its contract's executable and mode. Returns registration -> command."""
+def registered_in(source: str, relative: str) -> bool:
+    """SOURCE (absolute, from CTest's backtrace graph) is the project file RELATIVE."""
+    source = source.replace("\\", "/")
+    return source == relative or source.endswith("/" + relative)
+
+
+def check_registrations(ctest: dict, build: Path | None = None) -> dict[str, list[str]]:
+    """The build tree's software Aravis CTest registrations (every one made in
+    cmake/GigeMelAravis.cmake, plus the DEPLOY-003-R1 native factory
+    registration made in CMakeLists.txt) must be exactly CTEST_EQUIVALENTS,
+    each running its contract's executable, mode and fixed build-relative
+    arguments. Returns registration -> command."""
     graph = ctest.get("backtraceGraph", {})
     files, nodes = graph.get("files", []), graph.get("nodes", [])
     registered: dict[str, list[str]] = {}
@@ -106,10 +121,14 @@ def check_registrations(ctest: dict) -> dict[str, list[str]]:
             source = files[nodes[test["backtrace"]]["file"]]
         except (KeyError, IndexError, TypeError):
             continue
-        if source.replace("\\", "/").endswith("cmake/GigeMelAravis.cmake"):
-            if test["name"] in registered:
-                raise MatrixError(f"CTest registration {test['name']} appears twice")
-            registered[test["name"]] = list(test.get("command") or [])
+        name = test.get("name")
+        # A registration counts only from its declared file: a CTEST_SOURCES
+        # name made anywhere else is not the qualified registration.
+        if registered_in(source, lane.ctest_source(name)) and (
+                name in lane.CTEST_SOURCES or registered_in(source, lane.ARAVIS_CMAKE)):
+            if name in registered:
+                raise MatrixError(f"CTest registration {name} appears twice")
+            registered[name] = list(test.get("command") or [])
     if set(registered) != set(lane.CTEST_EQUIVALENTS):
         missing = sorted(set(lane.CTEST_EQUIVALENTS) - set(registered))
         extra = sorted(set(registered) - set(lane.CTEST_EQUIVALENTS))
@@ -118,8 +137,18 @@ def check_registrations(ctest: dict) -> dict[str, list[str]]:
     for name, command in registered.items():
         contract = CONTRACTS[lane.CTEST_EQUIVALENTS[name]]
         if command and Path(command[0]).name == contract.executable:
-            if command[1:] != list(contract.arguments):
-                raise MatrixError(f"{name}: CTest arguments {command[1:]} != runner {list(contract.arguments)}")
+            fixed = len(contract.arguments)
+            if command[1:1 + fixed] != list(contract.arguments) or len(command) != 1 + fixed + len(
+                    contract.build_arguments):
+                raise MatrixError(f"{name}: CTest arguments {command[1:]} != runner {list(contract.arguments)} "
+                                  f"+ build {list(contract.build_arguments)}")
+            if contract.build_arguments:
+                if build is None:
+                    raise MatrixError(f"{name}: build-relative arguments cannot be checked without the build tree")
+                wanted = [os.path.realpath(build / relative) for relative in contract.build_arguments]
+                actual = [os.path.realpath(argument) for argument in command[1 + fixed:]]
+                if actual != wanted:
+                    raise MatrixError(f"{name}: CTest build arguments {actual} != runner {wanted}")
         elif not (command and contract.post_validation and Path(command[-1]).name == contract.executable):
             raise MatrixError(f"{name}: CTest command {command} does not run {contract.executable}")
     return registered
@@ -180,7 +209,10 @@ def check_build(build: Path, prefix: Path, ctest: dict | None = None) -> dict:
     defines = compile_defines(ninja, E3_OBJECT)
     if "GIGE_LOOPBACK_UNSUPPRESSED_SOFTWARE=1" not in defines or "GIGE_EVIDENCE_TSAN" in defines:
         raise MatrixError("E3 is not built without its child suppression file (GIGE_LOOPBACK_UNSUPPRESSED_SOFTWARE)")
-    registered = check_registrations(ctest_listing(build) if ctest is None else ctest)
+    for relative in sorted({a for c in lane.SOFTWARE_TARGETS for a in c.build_arguments}):
+        if not (build / relative).exists():
+            raise MatrixError(f"required build artifact not built: {build / relative}")
+    registered = check_registrations(ctest_listing(build) if ctest is None else ctest, build)
     return {"build_tree": str(build), "build_type": cache.get("CMAKE_BUILD_TYPE", ""),
             "cxx_compiler": cache.get("CMAKE_CXX_COMPILER", ""), "sanitizers": "thread",
             "options": {key: cache.get(key) for key, _ in REQUIRED_CACHE},
@@ -280,6 +312,8 @@ def accept(target: str, record: dict | None, runner_rc, runner_output: str, log:
     runtime = digests.get("tsan-runtime", "")
     check_runtime("root", record, runtime, problems)
     check_libraries("root", record.get("libraries"), contract.libraries, prefix, digests, problems)
+    if contract.required_project_objects:
+        result["project_objects"] = check_project_objects(contract, record, executable, problems)
 
     # Retained output: the target's output contract is re-checked from the
     # retained bytes, not taken from the runner's conclusion.
@@ -311,6 +345,29 @@ def accept(target: str, record: dict | None, runner_rc, runner_output: str, log:
         problems.append(f"{len(found)} sanitizer/runtime diagnostic line(s): {found[0].strip()[:160]}")
     result["accepted"] = not problems
     return result
+
+
+def check_project_objects(contract, record: dict, executable: Path, problems: list) -> dict:
+    """GIGE-MEL-DEPLOY-003-R1: the exact build-relative arguments the runner
+    passed, and every required dynamically loaded project object (provider
+    DSO and test-only profile modules) evidenced as loaded once from the
+    admitted build tree with TSan instrumentation evidence."""
+    build = Path(os.path.realpath(executable)).parent
+    root = str(build) + os.sep
+    wanted = [os.path.realpath(build / relative) for relative in contract.build_arguments]
+    if record.get("build_arguments") != wanted:
+        problems.append(f"record does not carry the fixed build arguments {wanted}")
+    loaded = record.get("required_project_objects") or {}
+    audited = (record.get("loaded_objects") or {}).get("project_objects") or {}
+    summary = {}
+    for name in contract.required_project_objects:
+        entry = loaded.get(name) or {}
+        path = str(entry.get("path") or "")
+        if (not path.startswith(root) or not Path(path).name.startswith(name) or not entry.get("project_units")
+                or not entry.get("sha256") or path not in audited):
+            problems.append(f"required project object {name} not evidenced as an instrumented build-tree object")
+        summary[name] = {"path": path, "sha256": entry.get("sha256"), "project_units": entry.get("project_units")}
+    return summary
 
 
 def check_e3(record: dict, log: Path, prefix: Path, digests: dict, problems: list, outputs: dict) -> dict:

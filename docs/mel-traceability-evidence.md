@@ -9,6 +9,11 @@ Control admits the full deployment agreement before publishing any capability;
 Image callbacks still deliver native bytes through the pinned MEL buffer
 contract. The per-product representation is not a new MEL metadata field.
 
+DEPLOY-003 adds [deployment schema v3 agreement evidence](tasks/GIGE-MEL-DEPLOY-003-validation.md):
+the standard factories forward a version 3 row's per-product list to the same
+authoritative `Control::init` admission. Native factory evidence is admission
+over a controlled loopback fixture only.
+
 [Requirements Traceability](mel-traceability.md) ·
 [Provider source organization](architecture.md#private-provider-source-organization) ·
 [Current qualification status](status.md) · [Historical validation](validation.md)

@@ -98,9 +98,13 @@
         {
           "path": "src/provider.cpp",
           "symbol": "gige_mel::make_api_manager"
+        },
+        {
+          "path": "src/selection/session_manager.cpp",
+          "symbol": "gige_mel::selection::make_session_manager"
         }
       ],
-      "behavior": "Exported C-linkage lookup with C++ ABI; reserved legacy synthetic or an exact deployment name. The installed provider supports the synthetic backend; the opt-in uninstalled native composition supports the compiled Aravis/Pleora backends. Independent sessions do not open a device until Control::init.",
+      "behavior": "Exported C-linkage lookup with C++ ABI; reserved legacy synthetic or an exact deployment name. The installed provider supports the synthetic backend; the opt-in uninstalled native composition supports the compiled Aravis/Pleora backends. Independent sessions do not open a device until Control::init. Deployment schema v3 rows may list per-product Float32 publication agreements; both factories forward the selected row's own list through one composition function, and Control::init remains the authoritative admission.",
       "evidence": [
         {
           "path": "tests/loader_tests.cpp",
@@ -122,6 +126,20 @@
           "result": "positive",
           "level": "SDK-free",
           "demonstrates": "Checks pre-init discovery, stable Control handle, repeat init, attachment validation and attached image geometry."
+        },
+        {
+          "path": "tests/deployment_agreement_tests.inc",
+          "scenario": "common_factory",
+          "result": "positive",
+          "level": "SDK-free",
+          "demonstrates": "The exported common getAPI_Manager composes version 3 rows; empty or omitted lists initialize the Mono8 singleton, any agreement for it is refused at init, and a malformed list returns no manager."
+        },
+        {
+          "path": "tests/native_agreement_consumer/main.cpp",
+          "scenario": "admitted",
+          "result": "positive",
+          "level": "native SDK fixture",
+          "demonstrates": "A standalone dlopen consumer initializes the exported native factory from a version 3 file and matched test-only module over the controlled Aravis loopback wire fixture; Float32 100/200 and Mono16 300 are admitted, missing/extra/integer agreements and version 2 are rejected, and no acquisition is started."
         }
       ],
       "gap": null,

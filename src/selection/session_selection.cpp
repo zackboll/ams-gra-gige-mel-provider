@@ -32,7 +32,8 @@ b::Result<SelectedSession> select_session(const BackendCatalog& catalog, Session
     request.settings.device_id = request.device_id;
     auto bound = std::make_shared<BoundBackend>(std::move(selected).value(), request.device_id);
     return SelectedSession{std::move(request.backend_id), std::move(request.device_id),
-                           std::move(request.profile_id), std::move(request.settings), std::move(bound)};
+                           std::move(request.profile_id), std::move(request.settings), std::move(bound),
+                           std::move(request.image_agreements)};
 }
 
 } // namespace gige_mel::selection

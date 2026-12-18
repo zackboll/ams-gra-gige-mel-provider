@@ -96,6 +96,13 @@
           "result": "positive",
           "level": "SDK-free",
           "demonstrates": "Injects early and late discovery failures; retry and repeat success on the same Control keep the backend device open count at one."
+        },
+        {
+          "path": "tests/provider_deployment_agreement_tests.inc",
+          "scenario": "topology_rejections",
+          "result": "positive",
+          "level": "SDK-free",
+          "demonstrates": "Managers composed from structurally valid version 3 rows fail init with no capabilities, receivers or starts when a Float32 agreement is missing, extra, unknown, or names Mono8/Mono16; integer-only topologies with an empty list still initialize and deliver."
         }
       ],
       "gap": null,

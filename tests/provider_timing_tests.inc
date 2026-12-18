@@ -84,54 +84,197 @@ using Outcome = std::variant<ir::Return, mel::ErrorCode>;
 bool is(const Outcome& o, ir::Return r) { return std::holds_alternative<ir::Return>(o) && std::get<ir::Return>(o) == r; }
 bool is(const Outcome& o, mel::ErrorCode c) { return std::holds_alternative<mel::ErrorCode>(o) && std::get<mel::ErrorCode>(o) == c; }
 
-std::map<std::string, std::string> health_detail(Fixture& f) {
-    ir::Config cfg;
-    cfg.setChannelType(ir::ChannelType::HealthAndStatus);
-    for (const auto& c : f.control->getCapabilities())
-        if (c.getChannelTypes() == std::vector{ir::ChannelType::HealthAndStatus}) cfg.setChanID(c.getChanID());
-    auto health = std::dynamic_pointer_cast<ir::HealthStatusChannel>(f.control->attachChannel(cfg));
-    CHECK(health);
-    std::mutex m; std::condition_variable cv; std::map<std::string, std::string> out;
-    CHECK(health->registerMetadataCallback(std::function<void(ir::Channel&, const mel::MFA_StatusDetailed*)>{
-        [&](auto&, auto* msg) {
-            std::lock_guard lock(m);
-            if (!out.empty()) return;
-            for (const auto& p : msg->getStatus()) out[p.getName()] = p.getValue();
-            cv.notify_all();
-        }}) == ir::Return::Success);
-    CHECK(health->enable() == ir::Return::Success);
-    { std::unique_lock lock(m); CHECK(cv.wait_for(lock, 3s, [&] { return !out.empty(); })); }
-    CHECK(health->disable() == ir::Return::Success && f.control->detachChannel(health) == ir::Return::Success);
-    return out;
-}
+using Sample = std::map<std::string, std::string>;
 
-// Persistent observer: attached before a barrier, records every sample.
+// Persistent Detailed observer (GIGE-MEL-DEPLOY-003-R1).
+//
+// Causal sequencing: the channel's single Health worker captures a snapshot,
+// dispatches it, and captures the next one only after that dispatch returns.
+// The first sample recorded after fence() may have been captured BEFORE the
+// fence; every later sample was captured after it. after_fence() returns both
+// so the first is validated against the contract of its own generation and
+// only the second is required to show the phase. (Hosted run 49724214502:
+// the reviewed next() required "applying" of the first.)
+//
+// Retirement: the attachment is declared last. On every exit, including a
+// throwing constructor or a failed assertion, a held dispatch is released and
+// the channel disabled (worker joined) and detached (callbacks drained) before
+// the samples and synchronization members are destroyed.
 struct HealthObserver {
-    std::shared_ptr<ir::HealthStatusChannel> channel;
-    std::mutex m; std::condition_variable cv;
-    std::vector<std::map<std::string, std::string>> samples;
+    enum class Hold { idle, armed, holding, released };
+    std::mutex m;
+    std::condition_variable cv;
+    std::vector<Sample> samples; // capture order (one worker per enable)
+    Hold hold_state{Hold::idle};
+    bool hold_expired{false};
+    struct Attachment {
+        HealthObserver& owner;
+        std::shared_ptr<ir::Control> control;
+        std::shared_ptr<ir::HealthStatusChannel> channel;
+        explicit Attachment(HealthObserver& o) : owner(o) {}
+        Attachment(const Attachment&) = delete;
+        Attachment& operator=(const Attachment&) = delete;
+        ~Attachment() { retire(); }
+        void retire() noexcept {
+            owner.release();
+            if (channel && control) {
+                try { (void)channel->disable(); (void)control->detachChannel(channel); } catch (...) {}
+            }
+            channel.reset();
+            control.reset();
+        }
+    } attachment{*this};
+
     explicit HealthObserver(Fixture& f) {
+        attachment.control = f.control;
         ir::Config cfg;
         cfg.setChannelType(ir::ChannelType::HealthAndStatus);
         for (const auto& c : f.control->getCapabilities())
             if (c.getChannelTypes() == std::vector{ir::ChannelType::HealthAndStatus}) cfg.setChanID(c.getChanID());
-        channel = std::dynamic_pointer_cast<ir::HealthStatusChannel>(f.control->attachChannel(cfg));
-        CHECK(channel && channel->registerMetadataCallback(std::function<void(ir::Channel&, const mel::MFA_StatusDetailed*)>{
-            [this](auto&, auto* msg) {
-                std::map<std::string, std::string> s;
-                for (const auto& p : msg->getStatus()) s[p.getName()] = p.getValue();
-                std::lock_guard lock(m); samples.push_back(std::move(s)); cv.notify_all();
-            }}) == ir::Return::Success);
-        CHECK(channel->enable() == ir::Return::Success);
+        attachment.channel = std::dynamic_pointer_cast<ir::HealthStatusChannel>(f.control->attachChannel(cfg));
+        CHECK(attachment.channel);
+        CHECK(attachment.channel->registerMetadataCallback(std::function<void(ir::Channel&, const mel::MFA_StatusDetailed*)>{
+            [this](auto&, auto* msg) { record(*msg); }}) == ir::Return::Success);
+        CHECK(attachment.channel->enable() == ir::Return::Success);
     }
-    std::map<std::string, std::string> next() {
+    HealthObserver(const HealthObserver&) = delete;
+    HealthObserver& operator=(const HealthObserver&) = delete;
+
+    std::shared_ptr<ir::HealthStatusChannel> channel() const { return attachment.channel; }
+    // Health worker. A held dispatch waits (bounded) for release().
+    void record(const mel::MFA_StatusDetailed& msg) {
+        Sample s;
+        for (const auto& p : msg.getStatus()) s[p.getName()] = p.getValue();
         std::unique_lock lock(m);
-        const auto start = samples.size();
-        CHECK(cv.wait_for(lock, 3s, [&] { return samples.size() > start; }));
-        return samples.back();
+        if (hold_state == Hold::armed) {
+            hold_state = Hold::holding;
+            cv.notify_all();
+            if (!cv.wait_for(lock, 4s, [&] { return hold_state == Hold::released; })) hold_expired = true;
+        }
+        samples.push_back(std::move(s));
+        cv.notify_all();
     }
-    void stop() { CHECK(channel->disable() == ir::Return::Success); }
+    // Hold the next dispatch before it is recorded; its snapshot is already captured.
+    void hold_next() {
+        std::lock_guard lock(m);
+        CHECK(hold_state == Hold::idle || hold_state == Hold::released);
+        hold_state = Hold::armed;
+    }
+    void await_held() {
+        std::unique_lock lock(m);
+        CHECK(cv.wait_for(lock, 3s, [&] { return hold_state == Hold::holding; }));
+    }
+    void release() noexcept {
+        { std::lock_guard lock(m); if (hold_state != Hold::idle) hold_state = Hold::released; }
+        cv.notify_all();
+    }
+    bool held_too_long() { std::lock_guard lock(m); return hold_expired; }
+    std::size_t fence() { std::lock_guard lock(m); return samples.size(); }
+    // {first sample recorded after FENCE, first sample captured after it}.
+    std::pair<Sample, Sample> after_fence(std::size_t mark) {
+        std::unique_lock lock(m);
+        CHECK(cv.wait_for(lock, 3s, [&] { return samples.size() >= mark + 2; }));
+        return {samples[mark], samples[mark + 1]};
+    }
+    Sample first() {
+        std::unique_lock lock(m);
+        CHECK(cv.wait_for(lock, 3s, [&] { return !samples.empty(); }));
+        return samples.front();
+    }
+    std::vector<Sample> recorded() { std::lock_guard lock(m); return samples; }
+    // Explicit, checked retirement; the attachment retires on any other exit.
+    void close() {
+        release();
+        CHECK(attachment.channel && attachment.control);
+        const bool disabled = attachment.channel->disable() == ir::Return::Success;
+        const bool detached = attachment.control->detachChannel(attachment.channel) == ir::Return::Success;
+        if (detached) { attachment.channel.reset(); attachment.control.reset(); } // else retried on destruction
+        CHECK(disabled && detached);
+    }
 };
+
+// First Detailed sample after enable; retired before return or unwinding.
+Sample health_detail(Fixture& f) {
+    HealthObserver observer(f);
+    auto sample = observer.first();
+    observer.close();
+    return sample;
+}
+
+// Hold the Health worker in dispatch of a snapshot captured after every
+// earlier transaction completed and before the next one starts. Returns the
+// settled sample (captured after the call began).
+Sample hold_settled(HealthObserver& health) {
+    const auto settled = health.after_fence(health.fence()).second;
+    health.hold_next();
+    health.await_held();
+    return settled;
+}
+
+// Actual timing per product as published (100 and 300 share transport 0).
+struct TimingValues { std::uint32_t rate; std::int64_t e100, e300, e200; };
+std::uint64_t generation_of(const Sample& s) { return std::stoull(s.at("gige_mel.configuration_generation")); }
+std::string timing_state(const Sample& s) { return s.at("gige_mel.image_timing_state"); }
+// Applying: no current or historical value of any product, no product count.
+void check_applying(const Sample& s) {
+    CHECK(timing_state(s) == "applying" && s.at("gige_mel.image_timing_products") == "0");
+    CHECK(std::ranges::none_of(s, [](const auto& p) {
+        return p.first.starts_with("gige_mel.image_timing.") || p.first.starts_with("gige_mel.image_timing_historical.");
+    }));
+}
+// Current: exactly one complete snapshot with these values, nothing historical.
+void check_current(const Sample& s, const TimingValues& v) {
+    CHECK(timing_state(s) == "current" && s.at("gige_mel.configuration_valid") == "true");
+    CHECK(s.at("gige_mel.image_timing_products") == "3");
+    for (const auto& [product, exposure] : {std::pair{100, v.e100}, std::pair{300, v.e300}, std::pair{200, v.e200}}) {
+        const auto prefix = "gige_mel.image_timing." + std::to_string(product);
+        CHECK(s.at(prefix + ".frame_rate_hz") == std::to_string(v.rate));
+        CHECK(s.at(prefix + ".exposure_ns") == std::to_string(exposure));
+    }
+    CHECK(std::ranges::none_of(s, [](const auto& p) { return p.first.starts_with("gige_mel.image_timing_historical."); }));
+}
+// Any recorded sample: applying at a generation whose transaction was in
+// progress, or current with exactly the authoritative values of its generation.
+void check_consistent(const Sample& s, const std::map<std::uint64_t, TimingValues>& authoritative,
+                      const std::vector<std::uint64_t>& applying) {
+    if (timing_state(s) == "applying") {
+        check_applying(s);
+        CHECK(std::ranges::find(applying, generation_of(s)) != applying.end());
+        return;
+    }
+    const auto found = authoritative.find(generation_of(s));
+    CHECK(found != authoritative.end());
+    check_current(s, found->second);
+}
+
+namespace {
+// Test-owned barriers and asynchronous work. Declared after (so destroyed
+// before) everything the work references: on every exit it opens both
+// barriers, joins every task, and only then clears the fixture hooks, so a
+// failed assertion never leaves a transaction blocked or a task (or hook)
+// referring to destroyed state.
+struct Concurrent {
+    std::shared_ptr<rm::Timing> timing;
+    Gate apply_gate, read_gate;
+    std::vector<std::function<void()>> joins;
+    explicit Concurrent(std::shared_ptr<rm::Timing> t) : timing(std::move(t)) {}
+    Concurrent(const Concurrent&) = delete;
+    Concurrent& operator=(const Concurrent&) = delete;
+    template<class F> auto spawn(F work) {
+        auto future = std::async(std::launch::async, std::move(work)).share();
+        joins.push_back([future] { future.wait(); });
+        return future;
+    }
+    ~Concurrent() {
+        apply_gate.open();
+        read_gate.open();
+        for (const auto& join : joins) join();
+        std::lock_guard lock(timing->mutex);
+        timing->in_apply = {};
+        timing->in_read = {};
+    }
+};
+} // namespace
 
 // A. Admission, parsing and validation; no native effect on rejection.
 void admission_and_validation() {
@@ -509,35 +652,62 @@ void independent_restart_and_drift() {
 
 // E. Concurrency: configuration vs enable, last disable, detach and Control
 // retirement; Health reads during apply/readback; callback reentry.
+//
+// GIGE-MEL-DEPLOY-003-R1: each barrier phase holds the Health worker in the
+// dispatch of a snapshot captured BEFORE the transaction (the hosted
+// ordering, now forced on every run). That in-flight sample must be the
+// complete authoritative snapshot of the earlier generation; the next one,
+// captured while the barrier is still closed, must be "applying".
 void concurrency() {
+    std::optional<Outcome> nested; // read by the listener hook; outlives every receiver
     Fixture f;
     f.init();
     auto l = std::make_shared<Listener>();
     auto c = f.image(100, l);
     HealthObserver health(f);
-    // Health during apply/readback sees "applying", never a partial snapshot.
-    Gate apply_gate;
-    f.timing->in_apply = [&] { apply_gate.block(); };
-    auto submit = std::async(std::launch::async, [&] { return f.send(60, payload(20, 2'000'000, 2'000'000)); });
-    apply_gate.wait();
-    auto h = health.next();
-    CHECK(h["gige_mel.image_timing_state"] == "applying");
-    CHECK(h.count("gige_mel.image_timing.100.exposure_ns") == 0);
+    Concurrent run(f.timing); // destroyed first: opens barriers, joins tasks
+    const auto initial = hold_settled(health);
+    const auto g0 = generation_of(initial);
+    std::map<std::uint64_t, TimingValues> authoritative{{g0, {10, 1'000'000, 1'000'000, 3'000'000}}};
+    std::vector<std::uint64_t> applying;
+    check_current(initial, authoritative.at(g0));
+    // Apply barrier: Health is "applying" with no values while it is closed.
+    f.timing->in_apply = [&] { run.apply_gate.block(); };
+    auto submit = run.spawn([&] { return f.send(60, payload(20, 2'000'000, 2'000'000)); });
+    run.apply_gate.wait();
+    applying.push_back(g0);
+    auto fence = health.fence();
+    health.release();
+    auto [in_flight, during_apply] = health.after_fence(fence);
+    check_current(in_flight, authoritative.at(g0));      // captured before the transaction
+    CHECK(generation_of(in_flight) == g0);
+    check_applying(during_apply);                        // captured with the barrier closed
+    CHECK(generation_of(during_apply) == g0 && !health.held_too_long());
     // Enable racing with configuration serializes behind it.
-    auto enable = std::async(std::launch::async, [&] { return c->enable(); });
+    auto enable = run.spawn([&] { return c->enable(); });
     CHECK(enable.wait_for(50ms) == std::future_status::timeout);
-    apply_gate.open();
+    CHECK(submit.wait_for(0s) == std::future_status::timeout); // the barrier is still closed
+    run.apply_gate.open();
     CHECK(is(submit.get(), ir::Return::Success) && enable.get() == ir::Return::Success);
     f.timing->in_apply = {};
+    authoritative.emplace(g0 + 1, TimingValues{20, 2'000'000, 2'000'000, 2'000'000});
+    // Completion is followed by the exact new authoritative snapshot.
+    auto after_apply = health.after_fence(health.fence()).second;
+    check_current(after_apply, authoritative.at(g0 + 1));
+    CHECK(generation_of(after_apply) == g0 + 1);
     rm::deliver(f.recording, {100}, 1); l->wait(1);
     CHECK(l->at(0).header.getIntegrationTime() == 2ms);
     // Last disable racing with configuration: either order is consistent.
-    auto disable = std::async(std::launch::async, [&] { return c->disable(); });
+    auto disable = run.spawn([&] { return c->disable(); });
     auto config = f.send(61, payload(20, 3'000'000, 2'000'000));
     CHECK(disable.get() == ir::Return::Success);
     CHECK(is(config, ir::Return::Success) || is(config, mel::ErrorCode::InvalidState));
+    auto g = g0 + 1;
+    if (is(config, ir::Return::Success)) {
+        applying.push_back(g);
+        authoritative.emplace(++g, TimingValues{20, 3'000'000, 3'000'000, 2'000'000});
+    }
     // Callback reentry is rejected before parsing and emits no status.
-    std::optional<Outcome> nested;
     l->hook = [&] { if (!nested) nested = f.send(62, payload(20, 1'000'000, 2'000'000)); };
     const auto statuses = f.status_count();
     CHECK(c->enable() == ir::Return::Success);
@@ -546,32 +716,40 @@ void concurrency() {
     CHECK(nested && is(*nested, mel::ErrorCode::InvalidState) && f.status_count() == statuses);
     l->hook = {};
     // Readback barrier: detach and Control retirement wait for the transaction.
-    Gate read_gate;
-    f.timing->in_read = [&] { read_gate.block(); };
-    auto submit2 = std::async(std::launch::async, [&] { return f.send(63, payload(30, 1'000'000, 2'000'000)); });
-    read_gate.wait();
-    h = health.next();
-    CHECK(h["gige_mel.image_timing_state"] == "applying");
-    CHECK(h.count("gige_mel.image_timing.100.exposure_ns") == 0);
-    auto detach = std::async(std::launch::async, [&] { return f.control->detachChannel(c); });
+    const auto settled = hold_settled(health);
+    check_current(settled, authoritative.at(g));
+    CHECK(generation_of(settled) == g);
+    f.timing->in_read = [&] { run.read_gate.block(); };
+    auto submit2 = run.spawn([&] { return f.send(63, payload(30, 1'000'000, 2'000'000)); });
+    run.read_gate.wait();
+    applying.push_back(g);
+    fence = health.fence();
+    health.release();
+    auto [in_flight2, during_read] = health.after_fence(fence);
+    check_current(in_flight2, authoritative.at(g));
+    CHECK(generation_of(in_flight2) == g);
+    check_applying(during_read);
+    CHECK(generation_of(during_read) == g && !health.held_too_long());
+    auto detach = run.spawn([&] { return f.control->detachChannel(c); });
     CHECK(detach.wait_for(50ms) == std::future_status::timeout);
-    read_gate.open();
+    CHECK(submit2.wait_for(0s) == std::future_status::timeout); // the barrier is still closed
+    run.read_gate.open();
     CHECK(is(submit2.get(), ir::Return::Success) && detach.get() == ir::Return::Success);
     f.timing->in_read = {};
-    h = health.next();
-    CHECK(h["gige_mel.image_timing_state"] == "current" && h["gige_mel.image_timing.200.frame_rate_hz"] == "30");
-    // Every published sample was either applying (no values) or one complete
-    // snapshot; no mixed-rate partial publication was ever observed.
-    {
-        std::lock_guard lock(health.m);
-        for (auto& s : health.samples) {
-            if (s["gige_mel.image_timing_state"] != "current") { CHECK(s.count("gige_mel.image_timing.100.frame_rate_hz") == 0); continue; }
-            const auto r = s["gige_mel.image_timing.100.frame_rate_hz"];
-            CHECK(s["gige_mel.image_timing.200.frame_rate_hz"] == r && s["gige_mel.image_timing.300.frame_rate_hz"] == r);
-        }
+    authoritative.emplace(g + 1, TimingValues{30, 1'000'000, 1'000'000, 2'000'000});
+    const auto after_read = health.after_fence(health.fence()).second;
+    check_current(after_read, authoritative.at(g + 1));
+    CHECK(generation_of(after_read) == g + 1);
+    health.close();
+    // Every recorded sample, in capture order: applying (no values) at a
+    // generation whose transaction was in progress, or the complete exact
+    // snapshot of its generation. Generations never go backwards.
+    const auto samples = health.recorded();
+    CHECK(samples.size() >= 8);
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+        check_consistent(samples[i], authoritative, applying);
+        if (i) CHECK(generation_of(samples[i - 1]) <= generation_of(samples[i]));
     }
-    health.stop();
-    health.channel.reset();
     // Detached C2 rejects with InvalidState and no status.
     CHECK(f.control->detachChannel(f.c2) == ir::Return::Success);
     const auto count = f.status_count();
@@ -580,7 +758,41 @@ void concurrency() {
     f.control.reset(); // Control retirement after the transaction
     f.control = ir::getControl("timing", f.manager);
     CHECK(f.control && f.control->init("") == ir::Return::Success);
-    CHECK(health_detail(f)["gige_mel.image_timing.100.frame_rate_hz"] == "30");
+    check_current(health_detail(f), authoritative.at(g + 1));
+}
+
+// GIGE-MEL-DEPLOY-003-R1 cleanup regression. A failed assertion while the
+// Health worker is held inside the observer's callback and a configuration
+// transaction is blocked in its apply barrier must unwind completely: the
+// transaction completes, its task is joined, the hooks are cleared, and the
+// Health channel is disabled and detached before the observer's storage is
+// destroyed. (The reviewed observer left the channel attached and enabled
+// with a callback into the destroyed observer.)
+void failure_cleanup() {
+    Fixture f;
+    f.init();
+    std::shared_ptr<ir::HealthStatusChannel> channel;
+    std::shared_future<Outcome> submitted;
+    try {
+        HealthObserver health(f);
+        Concurrent run(f.timing);
+        channel = health.channel();
+        hold_settled(health); // the worker is now inside the observer's callback
+        f.timing->in_apply = [&] { run.apply_gate.block(); };
+        submitted = run.spawn([&] { return f.send(90, payload(20, 2'000'000, 2'000'000)); });
+        run.apply_gate.wait();
+        throw std::logic_error("injected assertion failure with Health held and apply blocked");
+    } catch (const std::logic_error&) {}
+    // Joined, not abandoned: the transaction ran to completion.
+    CHECK(submitted.valid() && submitted.wait_for(0s) == std::future_status::ready);
+    CHECK(is(submitted.get(), ir::Return::Success) && !f.timing->in_apply && !f.timing->in_read);
+    // Retired: detached (no further enable, no callback into freed state).
+    CHECK(channel && channel->enable() == ir::Return::Fail);
+    CHECK(f.control->detachChannel(channel) == ir::Return::BadPointer);
+    channel.reset();
+    // Configuration and Health remain usable; nothing is left blocked.
+    CHECK(is(f.send(91, payload(30, 1'000'000, 2'000'000)), ir::Return::Success));
+    check_current(health_detail(f), {30, 1'000'000, 1'000'000, 2'000'000});
 }
 
 } // namespace timing_tests

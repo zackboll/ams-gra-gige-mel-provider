@@ -106,6 +106,12 @@ struct ImageRepresentationAgreement {
 /// actual Float32 product. An empty list is the default, integer-only policy.
 /// Consumers must independently verify the deployment mapping before attaching;
 /// MEL Mono and 32 bits cannot identify the sample encoding.
+/// @note The standard getAPI_Manager factories compose through this overload.
+/// A deployment schema version 3 row's image_agreements entry
+/// {"product_id": N, "representation": "ieee754_binary32_le"} is exactly
+/// ImageRepresentationAgreement{{N}, backend::float32}. The list authorizes
+/// publication; it does not command or describe the camera.
+/// @see @ref md_docs_2deployment-configuration "Deployment configuration"
 std::shared_ptr<API_Manager> make_api_manager(
     ProviderSettings settings, std::shared_ptr<backend::ICameraBackend> backend,
     std::vector<ImageRepresentationAgreement> image_agreements);

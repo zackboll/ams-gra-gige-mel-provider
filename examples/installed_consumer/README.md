@@ -21,3 +21,10 @@ storage. `offline` verifies manager and wrapper lookup without initialization;
 `reject` requires manager lookup to fail. Each invocation loads one provider.
 See the [native deployment guide](../../docs/native-deployment.md) for the
 complete build/install recipe, runtime environment and v2 configuration.
+
+`capture_mixed` composes its Float32 agreement in code. A consumer using only
+the standard factories can instead name the same products in a
+[version 3 deployment file](../../docs/deployment-configuration.md#schema-version-3)
+`image_agreements` list; nothing in the consumer changes. Either way the
+consumer must be provisioned independently with the product mapping and the
+binary32 encoding: MEL `Mono` with 32 bits does not identify IEEE binary32.
