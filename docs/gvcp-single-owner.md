@@ -22,6 +22,10 @@ no SDK adapter, MEL factory, navigation sink or profile module exposes it.
 
 ## Authority and fixture model
 
+For maintenance of `gvcp_single_owner`, see the [QA-005 design](tasks/GIGE-MEL-QA-005-design.md):
+keep exact wire-count and ownership-state cases separate from real lease and
+automatic scheduler tests; do not retry admission refusals to get a passing run.
+
 Create validates a numeric 127/8 destination, nonzero port other than 3956, and
 finite positive policy durations. It constructs exactly one client/socket but
 does not transmit or claim. Explicit `acquire` reads fixture magic `0x534f0039`

@@ -3,10 +3,18 @@
 #include "controlled_gvcp.hpp"
 
 #include <atomic>
-#include <condition_variable>
+#include <functional>
 #include <thread>
 
 namespace gige_mel::controlled_gvcp {
+namespace test {
+struct OwnerProbe;
+/// Scheduler points exposed to the test seam; neither holds an owner lock.
+enum class SchedulerPoint {
+    cycle_start, ///< Before computing the next wait (startup and after each heartbeat).
+    due_reached  ///< Deadline observed, before taking the operation lock.
+};
+}
 /// Fixture bootstrap probe address; not a physical-camera contract.
 inline constexpr std::uint32_t fixture_magic_address = 0xffff0000;
 /// Fixed loopback fixture marker, not authentication or a session generation.
@@ -106,12 +114,17 @@ private:
     const HeartbeatPolicy policy_;
     mutable std::mutex mutex_;
     std::mutex close_mutex_;
-    std::condition_variable changed_;
     std::atomic<bool> closing_{};
     std::stop_source cancel_;
     OwnerState state_{OwnerState::NotStarted};
     CloseOutcome outcome_{CloseOutcome::not_owned};
-    Clock::time_point lease_end_{}, next_heartbeat_{};
+    Clock::time_point lease_end_{};
+    // Written under mutex_; read by the scheduler without it, only for timing.
+    std::atomic<Clock::time_point> next_heartbeat_{};
+    friend struct test::OwnerProbe;
+    // Test seam: installed only through test::OwnerProbe before acquire; the
+    // scheduler calls it without holding any owner lock. Production never sets it.
+    std::function<void(test::SchedulerPoint, std::stop_token)> scheduler_probe_;
     std::jthread worker_;
 };
 } // namespace gige_mel::controlled_gvcp
