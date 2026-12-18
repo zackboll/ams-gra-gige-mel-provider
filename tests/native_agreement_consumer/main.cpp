@@ -37,42 +37,41 @@ constexpr char two_id[] = "ProjectFixture-TwoGvsp-MSTREAM003";
 
 class Library {
 public:
-    explicit Library(const std::filesystem::path& path) : path_(path) {
-        require(path.is_absolute(), "use an absolute provider path");
-        handle_ = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    explicit Library(const std::filesystem::path& path, int flags = RTLD_NOW | RTLD_LOCAL) {
+        handle_ = ::dlopen(path.c_str(), flags);
         if (!handle_) throw std::runtime_error(std::string("dlopen: ") + ::dlerror());
     }
     ~Library() { ::dlclose(handle_); }
     Library(const Library&) = delete;
     Library& operator=(const Library&) = delete;
-    template<class F> F symbol(const char* name) const {
+    template<class F> F symbol(const char* name, const std::filesystem::path& expected = {}) const {
         ::dlerror();
         auto* address = ::dlsym(handle_, name);
-        require(!::dlerror() && address, std::string("missing factory ") + name);
-        Dl_info info{};
-        require(::dladdr(address, &info) && info.dli_fname && std::filesystem::equivalent(path_, info.dli_fname),
-                "factory did not resolve to the requested provider");
+        require(!::dlerror() && address, std::string("missing symbol ") + name);
+        if (!expected.empty()) {
+            Dl_info info{};
+            require(::dladdr(address, &info) && info.dli_fname && std::filesystem::equivalent(expected, info.dli_fname),
+                    std::string("symbol did not resolve to the requested object: ") + name);
+        }
         return reinterpret_cast<F>(address);
     }
 private:
-    std::filesystem::path path_;
     void* handle_{};
 };
 
-// TEST HARNESS ISOLATION, not consumer API use: confine the SDK's GigE
-// discovery to loopback (as the in-process Aravis contracts do) so no
-// discovery broadcast leaves the host. Uses the copy the provider loaded.
-void confine_discovery_to_loopback() {
-    void* sdk = ::dlopen("libaravis-0.8.so.0", RTLD_NOW | RTLD_NOLOAD);
-    require(sdk != nullptr, "the native provider did not load libaravis-0.8.so.0");
-    using Set = void (*)(const char*);
-    auto set = reinterpret_cast<Set>(::dlsym(sdk, "arv_gv_interface_set_discovery_interface_name"));
-    require(set != nullptr, "pinned Aravis discovery-scope function missing");
-    set("lo");
+// Test process only: pin the Aravis copy loaded by the provider. Tear its
+// discovery/GenICam globals down after all fixtures and MEL objects retire,
+// but before either ELF handle closes (including on assertion failure).
+struct SdkShutdown {
+    void (*call)();
+    ~SdkShutdown() { call(); }
+};
+
+std::filesystem::path discovery_library(const Library& sdk) {
+    const auto set = sdk.symbol<void (*)(const char*)>("arv_gv_interface_set_discovery_interface_name");
     Dl_info info{};
     require(::dladdr(reinterpret_cast<void*>(set), &info) && info.dli_fname, "cannot identify loaded Aravis");
-    std::cout << "Loaded Aravis: " << std::filesystem::canonical(info.dli_fname).string() << '\n';
-    ::dlclose(sdk); // drops only the NOLOAD reference
+    return std::filesystem::canonical(info.dli_fname);
 }
 
 struct Factories {
@@ -198,12 +197,18 @@ int main(int argc, char** argv) {
         return 2;
     }
     try {
-        const Library library(argv[1]); // first constructed, last destroyed
-        const Factories f{library.symbol<decltype(&getAPI_Manager)>("getAPI_Manager"),
-                          library.symbol<decltype(&ir::getControl)>("getControl"),
-                          library.symbol<decltype(&ir::getBuffer)>("getBuffer")};
-        std::cout << "Resolved MEL factories in " << std::filesystem::canonical(argv[1]).string() << '\n';
-        confine_discovery_to_loopback();
+        const std::filesystem::path provider(argv[1]);
+        require(provider.is_absolute(), "use an absolute provider path");
+        const Library library(provider); // first ELF handle opened, last closed
+        const Factories f{library.symbol<decltype(&getAPI_Manager)>("getAPI_Manager", provider),
+                          library.symbol<decltype(&ir::getControl)>("getControl", provider),
+                          library.symbol<decltype(&ir::getBuffer)>("getBuffer", provider)};
+        std::cout << "Resolved MEL factories in " << std::filesystem::canonical(provider).string() << '\n';
+        const Library sdk("libaravis-0.8.so.0", RTLD_NOW | RTLD_NOLOAD);
+        const auto aravis = discovery_library(sdk);
+        const SdkShutdown shutdown{sdk.symbol<void (*)()>("arv_shutdown", aravis)};
+        sdk.symbol<void (*)(const char*)>("arv_gv_interface_set_discovery_interface_name", aravis)("lo");
+        std::cout << "Loaded Aravis: " << aravis.string() << '\n';
         const std::filesystem::path dir(argv[2]);
         const auto two = dir / "libcontrolled_two_gvsp_profile.so", mono = dir / "libcontrolled_mono16_gvsp_profile.so";
         df::File config, log;
@@ -281,10 +286,10 @@ int main(int argc, char** argv) {
         const auto events = read_events(log);
         require(events.find("controlled_two_gvsp_v1:unload\n") != std::string::npos &&
                 events.find("controlled_mono16_gvsp_v1:unload\n") != std::string::npos, "modules were not retired");
-        std::cout << "DEPLOY003_NATIVE_FACTORY_ADMISSION_COMPLETE (admission only; no Image delivery or timestamp claim)\n";
-        return 0;
     } catch (const std::exception& e) {
         std::cerr << "FAIL: " << e.what() << '\n';
         return 1;
     }
+    std::cout << "DEPLOY003_NATIVE_FACTORY_ADMISSION_COMPLETE (admission only; no Image delivery or timestamp claim)\n";
+    return 0;
 }

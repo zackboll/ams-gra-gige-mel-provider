@@ -5,6 +5,8 @@
 **Disposition: QUALIFICATION_FAILED.** Genuine native delivery with test time
 and ordinary production isolation were demonstrated. Two expanded native
 CTest lanes failed existing tests; their failures remain part of acceptance.
+See [DEPLOY-005-R1](GIGE-MEL-DEPLOY-005-R1-validation.md) for the separate
+diagnosis and corrective qualification; it does not replace these results.
 
 ## Baseline
 
