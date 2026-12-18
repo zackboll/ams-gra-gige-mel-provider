@@ -3,6 +3,10 @@
 #include "aravis_features.hpp"
 #include "aravis_private.hpp"
 
+#ifdef GIGE_MEL_NATIVE_QUALIFICATION_TIME
+#include "native_qualification_time.hpp"
+#endif
+
 #include <arpa/inet.h>
 #include <dirent.h>
 #include <netinet/in.h>
@@ -250,6 +254,9 @@ struct Run {
     std::optional<std::uint32_t> native_channel;
     TimestampPath timestamp_path{TimestampPath::unverified};
     std::uint64_t payload_occurrence{}; // single receive owner, reset on each run
+#ifdef GIGE_MEL_NATIVE_QUALIFICATION_TIME
+    native_qualification::Mode qualification_mode{native_qualification::Mode::absent};
+#endif
     using Pending = std::array<std::optional<ObservedFrame>, profiles::max_native_image_components - 1>;
     Pending pending; // R; at most one pop, in declaration order
     struct Destination {
@@ -1257,10 +1264,20 @@ Result<FrameLease> AravisStream::receive_observed(std::chrono::milliseconds time
                         (void)buffer.release();
                         ++run->outstanding;
                         timing.occurrence = ++run->payload_occurrence;
+#ifdef GIGE_MEL_NATIVE_QUALIFICATION_TIME
+                        const auto test_time = native_qualification::stamp(
+                            run->qualification_mode, run->stream_generation, timing.occurrence);
+#endif
                         const auto lease = [&](std::size_t i) noexcept {
                             const auto& image = images.slices[i];
-                            return ObservedFrame{{image.descriptor, {base + image.offset, image.length}, owner},
-                                component_observation(timing, image.descriptor, run->multipart->components[i].identity)};
+#ifdef GIGE_MEL_NATIVE_QUALIFICATION_TIME
+                            auto descriptor = image.descriptor;
+                            descriptor.timestamp = test_time;
+#else
+                            const auto& descriptor = image.descriptor;
+#endif
+                            return ObservedFrame{{descriptor, {base + image.offset, image.length}, owner},
+                                component_observation(timing, descriptor, run->multipart->components[i].identity)};
                         };
                         for (std::size_t i = 1; i < images.count; ++i) run->pending[i - 1].emplace(lease(i));
                         delivered_.fetch_add(1);
@@ -1345,6 +1362,10 @@ Result<FrameLease> AravisStream::receive_observed(std::chrono::milliseconds time
                 }
                 (void)buffer.release(); // owned by the lease from here on
                 ++run->payload_occurrence;
+#ifdef GIGE_MEL_NATIVE_QUALIFICATION_TIME
+                d.timestamp = native_qualification::stamp(
+                    run->qualification_mode, run->stream_generation, run->payload_occurrence);
+#endif
                 delivered_.fetch_add(1);
                 if (observed) {
                     native.payload.occurrence = run->payload_occurrence;
@@ -1504,6 +1525,9 @@ Result<std::vector<std::unique_ptr<IFrameStream>>> start_native_images_locked(
         run->source = image.source;
         run->product = image.id;
         run->native_channel = entry->channel;
+#ifdef GIGE_MEL_NATIVE_QUALIFICATION_TIME
+        run->qualification_mode = native_qualification::select_for_profile(core.profile_owner->id());
+#endif
         if (entry->category == profiles::NativePayload::multipart) run->multipart = *entry;
         staged.push_back(std::move(run));
         receivers.push_back(std::make_unique<AravisStream>(owner, true));

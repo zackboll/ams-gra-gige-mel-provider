@@ -193,6 +193,15 @@ matching `timestamp_domain` setting cannot supply valid integration-start time.
 This blocks both Float32 and Mono16 Image callbacks through the standard native
 factory, including from a relocated DSO.
 
+[DEPLOY-005](tasks/GIGE-MEL-DEPLOY-005-design.md) adds a separately named,
+uninstalled build-tree qualification DSO for controlled delivery tests. The
+production package and both factory APIs are unchanged. No deployment file,
+profile or environment setting can activate its test-generated time in a
+production provider. With `--agreement-admission --timestamp-blocker`, the
+relocation verifier also runs the original DEPLOY-004 reproducer through the
+installed production factory. Use a fresh loopback-only network namespace for
+these controlled fixture checks. See the [validation record](tasks/GIGE-MEL-DEPLOY-005-validation.md).
+
 Physical open, camera/firmware compatibility, licensing, time provenance,
 physical optics and production MEL Image delivery require independent
 qualification. Native selection and installing the Cognex profile are **not**

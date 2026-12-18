@@ -925,7 +925,13 @@ void prepared_faults(bool whole_group) {
         CHECK(peer->disable() == ir::Return::Success && r->batch->stops == 2);
         CHECK(stack->enable() == ir::Return::Fail && r->stack_opens == 0);
         error(c2->send(mode(true)), mel::ErrorCode::InvalidState);
+        // Health pins Control during publication. Drain it before requiring
+        // a new Control; otherwise getControl may correctly return the old
+        // owner with product 100 still attached.
+        CHECK(health->disable() == ir::Return::Success);
+        const std::weak_ptr previous(s.control);
         s.control.reset();
+        CHECK(previous.expired());
         s.control = ir::getControl("routing", s.manager);
         CHECK(s.control && s.control->init("") == ir::Return::Success && r->opens == 1);
         CHECK(s.image(100, std::make_shared<Listener>())->enable() == ir::Return::Fail);

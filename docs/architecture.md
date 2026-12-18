@@ -476,6 +476,11 @@ Backend timestamps carry a unit, clock domain, event meaning, validity, and disc
 
 For staring imagery, the upstream `FrameHeader::systemTime` comment calls for start of integration. A `std::chrono::nanoseconds` value alone does not identify an epoch. The synthetic source uses a synthetic/host monotonic time basis suitable for tests; it does not establish UTC, PTP synchronization, or physical exposure accuracy. A real adapter must define and qualify the conversion with its camera and intended Skill before claiming temporal interoperability.
 
+The [isolated Aravis qualification factory](tasks/GIGE-MEL-DEPLOY-005-design.md)
+uses an explicitly test-generated mapping to exercise normal Image admission
+with real native buffers. The production factory has no such source. An Image
+agreement consents to representation, not clock provenance.
+
 The synthetic optical model assigns an angular pixel pitch of 0.001 radians in each direction, yielding `horizontalFOV = width * 0.001` and `verticalFOV = height * 0.001`. This is an explicit test model, not camera calibration. Its navigation/inertial state vectors are empty. Do not reuse these synthetic optics or fabricate navigation/line-of-sight values for a real source.
 
 ## Errors and capabilities

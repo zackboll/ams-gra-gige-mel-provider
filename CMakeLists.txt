@@ -29,8 +29,13 @@ option(GIGE_MEL_WARNINGS_AS_ERRORS "Treat warnings in project code as errors" ON
 option(GIGE_MEL_BUILD_ARAVIS "Build the optional, internal Aravis 0.8.36 camera-control adapter, its SDK tests and diagnostic tool" OFF)
 option(GIGE_MEL_BUILD_PLEORA "Build the optional Pleora eBUS backend" OFF)
 option(GIGE_MEL_BUILD_NATIVE_FACTORY "Build a separate MEL factory with the compiled native adapters" OFF)
+option(GIGE_MEL_BUILD_NATIVE_QUALIFICATION "Build an uninstalled Aravis test-time factory" OFF)
 option(GIGE_MEL_INSTALL_NATIVE_FACTORY "Enable the explicit NativeFactory install component" OFF)
 option(GIGE_MEL_INSTALL_COGNEX_PROFILE "Enable the explicit CognexProfile install component" OFF)
+if(GIGE_MEL_BUILD_NATIVE_QUALIFICATION AND NOT (BUILD_TESTING AND GIGE_MEL_BUILD_NATIVE_FACTORY AND
+    GIGE_MEL_BUILD_ARAVIS AND NOT GIGE_MEL_BUILD_PLEORA))
+  message(FATAL_ERROR "Native qualification requires BUILD_TESTING and the Aravis-only native factory")
+endif()
 if(GIGE_MEL_BUILD_NATIVE_FACTORY AND NOT (GIGE_MEL_BUILD_ARAVIS OR GIGE_MEL_BUILD_PLEORA))
   message(FATAL_ERROR "GIGE_MEL_BUILD_NATIVE_FACTORY requires at least one enabled Aravis or Pleora adapter")
 endif()
@@ -464,33 +469,53 @@ if(BUILD_TESTING)
   gige_mel_attach_deployment(gige_mel_provider_test_seams)
 endif()
 
+function(gige_mel_native_factory target builtins native_exports)
+  add_library(${target} SHARED ${gige_mel_provider_sources})
+  set_target_properties(${target} PROPERTIES
+    VERSION ${PROJECT_VERSION} SOVERSION 0
+    INSTALL_RPATH "" INSTALL_RPATH_USE_LINK_PATH FALSE BUILD_WITH_INSTALL_RPATH FALSE)
+  target_link_options(${target} PRIVATE "LINKER:--version-script=${native_exports}")
+  set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${native_exports}")
+  gige_mel_attach_deployment(${target})
+  target_include_directories(${target} SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/nlohmann-json/include)
+  target_include_directories(${target} PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+  target_link_libraries(${target} PUBLIC gige_mel_headers
+    PRIVATE ${builtins} Threads::Threads gige_mel_build_options)
+  target_link_options(${target} PRIVATE
+    "LINKER:--exclude-libs,libgige_mel_selection_builtins.a:libgige_mel_aravis.a:libgige_mel_pleora.a:libgige_mel_backend.a")
+  target_compile_definitions(${target} PRIVATE GIGE_MEL_NATIVE_FACTORY
+    GIGE_MEL_VERSION_MAJOR=${PROJECT_VERSION_MAJOR} GIGE_MEL_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+    GIGE_MEL_VERSION_PATCH=${PROJECT_VERSION_PATCH})
+  add_dependencies(${target} verify_upstream)
+endfunction()
+
+set(native_exports "${CMAKE_CURRENT_SOURCE_DIR}/src/provider/native_exports.map")
 if(GIGE_MEL_BUILD_NATIVE_FACTORY)
   foreach(adapter gige_mel_aravis gige_mel_pleora)
     if(TARGET ${adapter})
       set_target_properties(${adapter} PROPERTIES POSITION_INDEPENDENT_CODE ON)
     endif()
   endforeach()
-  add_library(gige_mel_provider_native SHARED ${gige_mel_provider_sources})
+  gige_mel_native_factory(gige_mel_provider_native gige_mel_selection_builtins "${native_exports}")
   add_library(gige_mel::provider_native ALIAS gige_mel_provider_native)
-  set_target_properties(gige_mel_provider_native PROPERTIES
-    VERSION ${PROJECT_VERSION} SOVERSION 0 EXPORT_NAME provider_native
-    INSTALL_RPATH "" INSTALL_RPATH_USE_LINK_PATH FALSE BUILD_WITH_INSTALL_RPATH FALSE)
-  set(native_exports "${CMAKE_CURRENT_SOURCE_DIR}/src/provider/native_exports.map")
-  target_link_options(gige_mel_provider_native PRIVATE "LINKER:--version-script=${native_exports}")
-  set_property(TARGET gige_mel_provider_native APPEND PROPERTY LINK_DEPENDS "${native_exports}")
-  gige_mel_attach_deployment(gige_mel_provider_native)
-  target_include_directories(gige_mel_provider_native SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/nlohmann-json/include)
-  target_include_directories(gige_mel_provider_native PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
-  target_link_libraries(gige_mel_provider_native PUBLIC gige_mel_headers
-    PRIVATE gige_mel_selection_builtins Threads::Threads gige_mel_build_options)
-  target_link_options(gige_mel_provider_native PRIVATE
-    "LINKER:--exclude-libs,libgige_mel_selection_builtins.a:libgige_mel_aravis.a:libgige_mel_pleora.a:libgige_mel_backend.a")
-  target_compile_definitions(gige_mel_provider_native PRIVATE GIGE_MEL_NATIVE_FACTORY
-    GIGE_MEL_VERSION_MAJOR=${PROJECT_VERSION_MAJOR} GIGE_MEL_VERSION_MINOR=${PROJECT_VERSION_MINOR}
-    GIGE_MEL_VERSION_PATCH=${PROJECT_VERSION_PATCH})
-  add_dependencies(gige_mel_provider_native verify_upstream)
+  set_target_properties(gige_mel_provider_native PROPERTIES EXPORT_NAME provider_native)
+endif()
+if(GIGE_MEL_BUILD_NATIVE_QUALIFICATION)
+  add_library(gige_mel_qualification_builtins STATIC src/selection/builtin_backends.cpp)
+  set_target_properties(gige_mel_qualification_builtins PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_compile_definitions(gige_mel_qualification_builtins PRIVATE GIGE_MEL_SELECT_ARAVIS=1)
+  target_link_libraries(gige_mel_qualification_builtins PUBLIC gige_mel_selection
+    PRIVATE gige_mel_build_options gige_mel_aravis_qualification gige_mel_deployment)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${native_exports}")
+  file(READ "${native_exports}" qualification_exports)
+  string(REPLACE "getAPI_Manager;" "getAPI_Manager;\n    gige_mel_select_qualification_time;"
+    qualification_exports "${qualification_exports}")
+  file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/qualification_exports.map" CONTENT "${qualification_exports}")
+  gige_mel_native_factory(gige_mel_provider_native_qualification gige_mel_qualification_builtins
+    "${CMAKE_CURRENT_BINARY_DIR}/qualification_exports.map")
+  target_sources(gige_mel_provider_native_qualification PRIVATE tests/support/native_qualification_time.cpp)
 endif()
 if(BUILD_TESTING OR GIGE_MEL_INSTALL_COGNEX_PROFILE)
   # Use the independent authoring build in production as well as in tests.
@@ -608,6 +633,19 @@ if(BUILD_TESTING)
       set_tests_properties(native_deployment_image_agreements PROPERTIES TIMEOUT 120
         RESOURCE_LOCK gige_gvcp_loopback_3956
         PASS_REGULAR_EXPRESSION "DEPLOY003_NATIVE_FACTORY_ADMISSION_COMPLETE")
+      if(GIGE_MEL_BUILD_NATIVE_QUALIFICATION)
+        add_executable(native_qualification_consumer tests/native_qualification_consumer/main.cpp
+          tests/support/aravis_multistream_wire.cpp)
+        target_include_directories(native_qualification_consumer PRIVATE
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/support ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_link_libraries(native_qualification_consumer PRIVATE gige_mel_headers gige_mel_build_options
+          Threads::Threads ${CMAKE_DL_LIBS})
+        add_dependencies(native_qualification_consumer gige_mel_provider_native_qualification gige_mel_controlled_test_profiles)
+        add_test(NAME native_qualification_image_delivery COMMAND native_qualification_consumer
+          $<TARGET_FILE:gige_mel_provider_native_qualification> ${CMAKE_CURRENT_BINARY_DIR}/controlled-profiles)
+        set_tests_properties(native_qualification_image_delivery PROPERTIES TIMEOUT 120
+          RESOURCE_LOCK gige_gvcp_loopback_3956)
+      endif()
     endif()
   endif()
   target_link_libraries(provider_multistream_tests PRIVATE gige_mel_selection gige_mel_deployment)

@@ -110,6 +110,10 @@ Both the common and native factories forward the list; `Control::init`
 admission is unchanged and authoritative. This changes no MEL capability,
 representation, adapter behavior or timing; it adds no detector profile.
 
+[DEPLOY-005](tasks/GIGE-MEL-DEPLOY-005-design.md) is an isolated build-tree
+qualification path for real Aravis payloads with explicitly test-generated
+time. It changes no production capability or timestamp policy.
+
 ## Virtual stare tasking foundation (GIGE-MEL-045)
 
 The common provider conditionally advertises Scheduling for qualified

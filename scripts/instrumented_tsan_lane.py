@@ -308,6 +308,24 @@ NATIVE_ADMISSION_PREFIXES = ("Resolved MEL factories in ", "Loaded Aravis: ", "M
 NATIVE_ADMISSION_ARGUMENTS = ("libgige_mel_provider_native.so", "controlled-profiles")
 NATIVE_ADMISSION_OBJECTS = ("libgige_mel_provider_native.so", "libcontrolled_two_gvsp_profile.so",
                             "libcontrolled_mono16_gvsp_profile.so")
+NATIVE_QUALIFICATION_ARGUMENTS = ("libgige_mel_provider_native_qualification.so", "controlled-profiles")
+NATIVE_QUALIFICATION_OBJECTS = (NATIVE_QUALIFICATION_ARGUMENTS[0], *NATIVE_ADMISSION_OBJECTS[1:])
+NATIVE_QUALIFICATION_MARKERS = (
+    "PASS deployment cannot select test time",
+    "PASS multipart 100/300 timestamp, bytes and retirement",
+    "PASS plain 200 timestamp, bytes, restart and retirement",
+    "PASS absent source rejected native multipart leases",
+    "PASS invalid time rejected native plain leases",
+    "PASS wrong domain rejected native multipart leases",
+    "PASS reception event rejected native plain leases",
+    "PASS missing agreements rejected before acquisition",
+    "PASS incompatible agreements rejected before acquisition",
+    "PASS failed receiver activation retired",
+    "PASS integer 100 timestamp, bytes and retirement",
+    "PASS integer 200 timestamp, bytes and retirement",
+)
+NATIVE_QUALIFICATION_COMPLETION = ("DEPLOY005_QUALIFICATION_COMPLETE "
+                                  "(test-generated integration start, exact Image bytes, fixtures retired)")
 SOFTWARE_TARGETS = (
     Contract("aravis-adapter", "aravis_adapter_tests", (), "20 Aravis adapter scenarios passed",
              tuple((f"PASS {n}", 1) for n in ADAPTER_SCENARIOS), (RUNTIME_LINE,), **_ONE),
@@ -357,6 +375,13 @@ SOFTWARE_TARGETS = (
              required_options=_SOFTWARE + (("GIGE_MEL_BUILD_NATIVE_FACTORY", "ON"),), single_process=True,
              udp_3956=True, timeout=300, build_arguments=NATIVE_ADMISSION_ARGUMENTS,
              required_project_objects=NATIVE_ADMISSION_OBJECTS),
+    Contract("native-qualification-image-delivery", "native_qualification_consumer", (), NATIVE_QUALIFICATION_COMPLETION,
+             tuple((line, 1) for line in NATIVE_QUALIFICATION_MARKERS), ("Qualification factory: ", "  product ",
+                 "gige-mel getAPI_Manager: unknown deployment instance member", RECEIVE_BUFFER_ADVISORY),
+             required_options=_SOFTWARE + (("GIGE_MEL_BUILD_NATIVE_FACTORY", "ON"),
+                                           ("GIGE_MEL_BUILD_NATIVE_QUALIFICATION", "ON")),
+             single_process=True, udp_3956=True, timeout=120, build_arguments=NATIVE_QUALIFICATION_ARGUMENTS,
+             required_project_objects=NATIVE_QUALIFICATION_OBJECTS),
 )
 # CTest registration (cmake/GigeMelAravis.cmake) -> equivalent runner target.
 CTEST_EQUIVALENTS = {
@@ -369,10 +394,12 @@ CTEST_EQUIVALENTS = {
     "aravis_auxiliary_payload": "aravis-auxiliary-payload", "aravis_product_image_fov": "aravis-product-image-fov",
     "aravis_diagnostic_help": "aravis-diagnostic-help",
     "native_deployment_image_agreements": "native-deployment-image-agreements",
+    "native_qualification_image_delivery": "native-qualification-image-delivery",
 }
 # The file that makes each registration. Every other one is made in
 # cmake/GigeMelAravis.cmake (GIGE-MEL-DEPLOY-003-R1).
-CTEST_SOURCES = {"native_deployment_image_agreements": "CMakeLists.txt"}
+CTEST_SOURCES = {"native_deployment_image_agreements": "CMakeLists.txt",
+                 "native_qualification_image_delivery": "CMakeLists.txt"}
 ARAVIS_CMAKE = "cmake/GigeMelAravis.cmake"
 
 
