@@ -44,6 +44,81 @@ datagram, or establishes a hard real-time guarantee.
 
 ## Committed-source qualification
 
-Focused runs, stress ledgers and the full serial campaign have separate
-evidence under `build/qa005-r1/final/`. The original QA-005 qualification
-does not close the R1 finding.
+The serial campaign tested corrected commit
+`4e8c518831ba9046a1ed49f733184fb7157a91b6`, tree
+`f652ae93b9d779363be9a0e21ab4aca656ee4b99`, from a clean detached worktree.
+R1 does not change production source, heartbeat policy, lease duration,
+command or shutdown budgets, dependencies, deployment behavior, or CTest
+registrations. The original QA-005 campaign does not qualify R1.
+
+`logs/chain.log` reached `CHAIN_DONE` at 2026-12-18 01:28:31−05:00.
+`logs/verification.exit` is **1**. The three verifier errors report the
+same Clang suite failure: nonzero lane exit, no successful chain status for
+that lane, and fewer than 78 passing tests. Disposition: **QUALIFICATION_FAILED**.
+
+Evidence paths below are relative to `build/qa005-r1/final/`. The host ran
+Debian 13 x86-64 with Linux 6.12.122, GCC 14.2.0-19, Clang 19.1.7, and CMake
+3.31.6. Sanitizers halted on error; ASan used leak detection and UBSan printed
+error stack traces. The instrumented matrix used its own unsuppressed runner.
+
+### Focused regressions and stress
+
+Each focused run (`logs/focused-{dev,asan,tsan}.log`) exited 0. Both lease
+policies recorded a successful final identity read and owner-side completion
+before the boundary, gate arrival with no intervening command, an `Owned`
+owner and a fixture with valid ownership before shutdown, one release, zero
+losses, and worker, fixture and socket retirement.
+
+| Configuration | First attempts passed |
+| --- | ---: |
+| GCC Debug | 50/50 |
+| GCC Release | 30/30 |
+| Clang Debug | 30/30 |
+| ASan/UBSan | 50/50 |
+| TSan | 50/50 |
+| GCC Debug, bounded host load | 20/20 |
+
+The 230 attempt logs and exit/host ledgers are under `stress/`. The host-load
+lane used one roughly 70%-duty worker on CPU 10 and test affinity on CPUs
+10–11. The sampled one-minute load average ranged from 17.25 to 25.97.
+The verifier found all completion markers, including four idle fixture
+retirements and the full 65,535-command exhaustion marker per attempt, with
+no sanitizer diagnostics, cleanup failures or hung attempts.
+Passing Clang ownership stress does not replace the failed Clang full suite.
+
+### Repository gates
+
+| Gate | Actual result |
+| --- | --- |
+| SDK-free GCC Debug, GCC Release, ASan/UBSan, TSan | 78/78 each, exit 0 |
+| SDK-free Clang Debug | **77/78, CTest exit 8**; `controlled_gvcp_loopback` failed; `gvcp_single_owner` passed |
+| Stock Aravis Debug and ASan/UBSan | 91/91 each, exit 0 |
+| Stock Aravis with native factory | 94/94, exit 0 |
+| Unsuppressed instrumented Aravis TSan | 14/14, exit 0, zero reports; cleanup and retention complete; native deployment admission passed |
+| Instrumented evidence manifest | Verified 143 files, 138,576,356 bytes; SHA-256 `4577f74c03913a9a294c914e9891fcdf6637a173bd80633d6bc239e14a823285` |
+| Installed SDK-free consumers, relocated native installation | Both passed, exit 0 |
+| Documentation | Passed, exit 0; 1,195 HTML pages and 124 source browsers |
+| Traceability and integrity | Passed: 125 declaration dispositions, campaign evidence index (95 entries and 5 negative controls), 120 pinned upstream files, 2 JSON files, proprietary-content, whitespace and R1 scope checks |
+| Qualification guards | All passed: instrumented lane (85), matrix (49), supervision (8), cleanup (15), publication (15), proprietary (2) |
+
+### Full-suite exception
+
+The Clang failure is recorded in `logs/test-clang.log`,
+`logs/qualification-clang.exit`, and `clang/Testing/Temporary/LastTest.log`.
+The exact assertion is `entries("/proc/self/task") == threads` at
+[`controlled_gvcp_tests.cpp:379`](../../tests/controlled_gvcp_tests.cpp#L379).
+That source and the transport implementation are unchanged from the
+reviewed revision. The standalone test joins its client callers, then
+captures a task count and requires it to remain equal while opening and
+closing threadless client sockets. The same assertion previously failed in
+[MSTREAM-005](GIGE-MEL-MSTREAM-005-validation.md) and a related count check
+failed in [MSTREAM-003](GIGE-MEL-MSTREAM-003-validation.md).
+
+A transient post-join `/proc` task entry is a plausible explanation: Linux
+can wake the joiner before unlinking the exiting task, and a transient entry
+in the baseline can disappear during the loop. The observation gap was
+measured in the separate owner test during [PAYLOAD-001-R1](GIGE-MEL-PAYLOAD-001-R1-validation.md#reproduction-and-root-cause).
+This run did not record the expected/actual counts or TIDs, so it does not
+establish the cause of this specific mismatch or prove a worker leak. It
+did not emit a sanitizer diagnostic. No test was retried, and the failure
+blocks full R1 qualification and delivery.
