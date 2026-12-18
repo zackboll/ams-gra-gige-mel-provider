@@ -1,11 +1,9 @@
 #include "gvcp_owner_fixture.hpp"
+#include "gvcp_retirement.hpp"
 
 #include <algorithm>
 #include <array>
-#include <filesystem>
-#include <fstream>
 #include <iostream>
-#include <set>
 
 // Test seam: install a scheduler probe before acquire. Test-only access.
 namespace gige_mel::controlled_gvcp::test {
@@ -17,6 +15,11 @@ struct OwnerProbe {
 }
 
 using namespace gvcp_owner_fixture;
+using gvcp_retirement::entries;
+using gvcp_retirement::TaskIds;
+using gvcp_retirement::observe_retirement;
+using gvcp_retirement::require_retirement;
+using gvcp_retirement::runtime_tasks;
 using namespace std::chrono_literals;
 namespace gt = gv::test;
 
@@ -420,76 +423,6 @@ void termination_and_hostile() {
     retired(*b, delayed); CHECK_EVENTS(delayed, 5U);
     std::cout << "unexpected server termination bounded; unknown/stale ignored; delayed ACK cannot revive retired session PASS\n";
 }
-std::size_t entries(const char* p) {
-    return static_cast<std::size_t>(std::distance(std::filesystem::directory_iterator(p), std::filesystem::directory_iterator{}));
-}
-
-using TaskIds = std::set<pid_t>;
-constexpr auto task_dir = "/proc/self/task";
-
-TaskIds task_ids() {
-    TaskIds ids;
-    for (const auto& entry : std::filesystem::directory_iterator(task_dir))
-        ids.insert(std::stoi(entry.path().filename().string()));
-    return ids;
-}
-
-TaskIds observe_retirement(const TaskIds& expected, gv::Clock::time_point retired_at) {
-    // Linux wakes pthread_join at clear_child_tid, before unlinking the task
-    // from /proc. The test budget covers that observation gap, not worker I/O
-    // or cleanup. See GIGE-MEL-PAYLOAD-001-R1 validation for the measurements.
-    const auto deadline = retired_at + 20ms;
-    for (;;) {
-        auto actual = task_ids();
-        const auto now = gv::Clock::now();
-        if (actual == expected || now >= deadline) return actual;
-        std::this_thread::sleep_until(std::min(now + 100us, deadline));
-    }
-}
-
-void require_retirement(const TaskIds& expected, std::size_t fds, const char* boundary,
-                        int iteration, gv::Clock::time_point retired_at) {
-    const auto actual_fds = entries("/proc/self/fd"); // Never wait for descriptor closure.
-    const auto actual = observe_retirement(expected, retired_at);
-    if (actual == expected && actual_fds == fds) return;
-
-    std::cerr << boundary << " iteration=" << iteration << " elapsed-us="
-              << std::chrono::duration_cast<std::chrono::microseconds>(gv::Clock::now() - retired_at).count()
-              << " fds(expected/actual)=" << fds << '/' << actual_fds << " expected task IDs:";
-    for (const auto id : expected) std::cerr << ' ' << id;
-    std::cerr << "; observed task IDs:";
-    for (const auto id : actual) std::cerr << ' ' << id;
-    std::cerr << '\n';
-    for (const auto id : actual) {
-        if (expected.contains(id)) continue;
-        const auto path = std::filesystem::path(task_dir) / std::to_string(id);
-        std::string comm, state, line;
-        std::ifstream name(path / "comm"), status(path / "status");
-        std::getline(name, comm);
-        while (std::getline(status, line)) {
-            if (line.starts_with("State:")) { state = line; break; }
-        }
-        std::cerr << "unexpected task " << id << " comm=" << (comm.empty() ? "<unavailable>" : comm)
-                  << ' ' << (state.empty() ? "State: <unavailable; task may have exited>" : state) << '\n';
-    }
-    throw std::runtime_error("GVCP resource retirement mismatch");
-}
-
-TaskIds runtime_tasks() {
-    // Start the thread runtime before any test creates an owner or a fixture.
-    // In particular, TSan may start its own persistent helper on first use.
-    const auto fds = entries("/proc/self/fd");
-    pid_t warmup_tid{};
-    std::thread warmup([&] { warmup_tid = gettid(); });
-    warmup.join();
-    const auto joined_at = gv::Clock::now();
-    auto baseline = task_ids();
-    baseline.erase(warmup_tid); // Never admit the joined warm-up task to the baseline.
-    CHECK(baseline.contains(gettid()));
-    require_retirement(baseline, fds, "runtime warm-up joined", 0, joined_at);
-    return baseline;
-}
-
 // The idle scheduler keeps ownership across multiple leases. Observe the
 // post-refresh cycle boundary, not the fixture CV: after the worker parks
 // there may be no new packet or notification until the fixture loses control.

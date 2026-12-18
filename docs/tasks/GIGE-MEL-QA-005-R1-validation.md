@@ -122,3 +122,7 @@ This run did not record the expected/actual counts or TIDs, so it does not
 establish the cause of this specific mismatch or prove a worker leak. It
 did not emit a sanitizer diagnostic. No test was retried, and the failure
 blocks full R1 qualification and delivery.
+
+The separate [QA-005-R2 investigation](GIGE-MEL-QA-005-R2-validation.md)
+addresses the transport test's count-only observation without replacing the
+original failed lane or reclassifying this campaign as a pass.
