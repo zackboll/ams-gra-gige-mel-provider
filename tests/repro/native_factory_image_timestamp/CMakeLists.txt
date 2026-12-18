@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.24)
+# Standalone blocker reproduction. Never installed or counted as delivery coverage.
+project(native_factory_image_timestamp_repro LANGUAGES CXX)
+find_package(GigeMelProvider 0.1 CONFIG REQUIRED)
+find_package(Threads REQUIRED)
+get_filename_component(root "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+add_executable(native_factory_image_timestamp_repro main.cpp "${root}/tests/support/aravis_multistream_wire.cpp")
+target_compile_features(native_factory_image_timestamp_repro PRIVATE cxx_std_20)
+target_compile_options(native_factory_image_timestamp_repro PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_include_directories(native_factory_image_timestamp_repro PRIVATE "${root}/tests/support")
+target_link_libraries(native_factory_image_timestamp_repro PRIVATE gige_mel::mel_headers Threads::Threads ${CMAKE_DL_LIBS})

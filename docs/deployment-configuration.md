@@ -168,6 +168,11 @@ reinterpretation or silent omission of an agreement. Each manager copies the
 selected row's list once at `getAPI_Manager`; Control replacement, attachment,
 acquisition and later file replacement do not change it.
 
+An agreement does not bypass frame admission. In particular, `timestamp_domain`
+selects the expected domain; it does not supply an integration-start timestamp.
+See [DEPLOY-004](tasks/GIGE-MEL-DEPLOY-004-validation.md) for the controlled native
+Aravis acquisition that reaches this gate without publishing Images.
+
 **Operator responsibility.** MEL reports `PixelFormat::Mono` with a 32-bit
 depth for Float32, which does not by itself identify IEEE binary32 samples.
 Before deploying, independently establish with every consumer the logical

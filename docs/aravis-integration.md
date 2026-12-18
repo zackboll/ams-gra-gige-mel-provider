@@ -10,8 +10,22 @@ remain invalid. Positive MEL delivery in the recorded tests used virtual time.
 For the explicit installed native factory, see [native deployment](native-deployment.md).
 It uses the same pinned Aravis 0.8.36 and requires a separately provisioned stock
 runtime. The common package still does not link or discover Aravis. The separate
-relocated-install qualification performs no native initialization; the fixed
-instrumented Aravis TSan matrix continues to qualify the software SDK lifecycle.
+relocated-install qualification is offline by default; its explicit
+`--agreement-admission` option initializes only the controlled fixture and does
+not acquire images. The fixed instrumented Aravis TSan matrix continues to
+qualify the software SDK lifecycle.
+
+### Standard native factory delivery boundary (DEPLOY-004)
+
+The exported native factory can initialize the controlled two-transport,
+three-product profile and start genuine Aravis acquisition. It does not deliver
+MEL Images: neither the plain nor multipart Aravis lease carries a qualified
+integration-start timestamp. The provider rejects each lease before a destination
+buffer is acquired. Native Mono16 without agreements encounters the same gate.
+The [controlled reproduction](tasks/GIGE-MEL-DEPLOY-004-validation.md) is a
+negative publication result, separate from positive pixel tests using an
+externally composed virtual test clock. It does not alter the stopped-only
+retirement refusal below.
 
 ## Fixed native GVSP transports (GIGE-MEL-MSTREAM-003)
 

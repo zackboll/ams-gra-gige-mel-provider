@@ -187,6 +187,12 @@ python3 scripts/qualify_native_install.py --build "$work/provider" \
 That admission check is not native frame delivery, timestamp qualification or
 evidence about any physical detector; the test modules are never installed.
 
+[DEPLOY-004](tasks/GIGE-MEL-DEPLOY-004-validation.md) isolates the next boundary:
+native Aravis source frames reach the publication gate, but a v3 agreement and
+matching `timestamp_domain` setting cannot supply valid integration-start time.
+This blocks both Float32 and Mono16 Image callbacks through the standard native
+factory, including from a relocated DSO.
+
 Physical open, camera/firmware compatibility, licensing, time provenance,
 physical optics and production MEL Image delivery require independent
 qualification. Native selection and installing the Cognex profile are **not**
