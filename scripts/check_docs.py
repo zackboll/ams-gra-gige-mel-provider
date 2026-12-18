@@ -202,7 +202,7 @@ HIERARCHY = {
     HOME: (GETTING_STARTED, CAMERA, MEL, API, ENGINEERING),
     GETTING_STARTED: (QUICK_START[0], CONSUMER_GUIDE, DEPLOYMENT_GUIDE, STATUS),
     CAMERA: (guide("backend-selection"), PROFILE_TUTORIAL, guide("native-deployment"), guide("genicam-sdk-guide"),
-             guide("pleora-guide"), guide("gentl-status")),
+             guide("pleora-guide"), guide("gentl-status"), guide("camera-integration-boundary")),
     guide("backend-selection"): (guide("runtime-selection"), BACKEND_AUTHORING),
     BACKEND_AUTHORING: (guide("backend-portability"),),
     PROFILE_TUTORIAL: (guide("camera-profile-authoring"), PROFILE_EXAMPLES, guide("camera-profile-portability")),
@@ -214,7 +214,8 @@ HIERARCHY = {
     NAVIGATION: tuple(map(guide, ("navigation-reception", "navigation-backend-forwarding", "image-los-metadata"))),
     API: (*API_PAGES, INDEXES),
     ENGINEERING: (TRACEABILITY, QUALIFICATION, EXPERIMENTS, HISTORICAL, DESIGN),
-    TRACEABILITY: (TRACE_EVIDENCE,),
+    TRACEABILITY: (TRACE_EVIDENCE, guide("mel-completeness")),
+    guide("mel-surface-roadmap"): (guide("mel-completion-backlog"),),
     EXPERIMENTS: (guide("device-register-transport"),),
     DESIGN: (*map(guide, ("architecture", "pixel-representation", "mel-surface-roadmap", "upstream-provenance",
                          "documentation-warnings")),
@@ -410,7 +411,8 @@ def check_navigation(root, pages, search_index):
     check_parents(related, authored, "Guides index")
     check_parents(sidebar_parents(root, pages, authored), authored, "Sidebar")
     for guide_url in (*HIERARCHY[HOME], CONSUMER_GUIDE, PROFILE_TUTORIAL, NAVIGATION,
-                      QUALIFICATION, HISTORICAL, EXPERIMENTS, STATUS, *API_PAGES):
+                      QUALIFICATION, HISTORICAL, EXPERIMENTS, STATUS, guide("mel-completeness"),
+                      guide("mel-completion-backlog"), guide("camera-integration-boundary"), *API_PAGES):
         if f"'../{guide_url}'" not in search_index:
             raise ValueError(f"Missing guide search result: {guide_url}")
 

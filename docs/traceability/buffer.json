@@ -299,6 +299,13 @@
           "result": "positive",
           "level": "SDK-free",
           "demonstrates": "Checks retained bytes, starvation, explicit release and resumed publication."
+        },
+        {
+          "path": "tests/native_qualification_consumer/main.cpp",
+          "scenario": "verify_sample",
+          "result": "positive",
+          "level": "simulated transport",
+          "demonstrates": "Requires each published destination to return Success from explicit release before reuse. QE-DEPLOY-005-R1-QUALIFICATION; held-buffer tests are separate."
         }
       ],
       "gap": null,

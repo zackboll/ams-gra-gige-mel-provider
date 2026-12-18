@@ -166,9 +166,10 @@ The second boundary is **not a stable binary plugin ABI**. A virtual C++ interfa
 The install rules in [CMakeLists.txt](../CMakeLists.txt) export
 `gige_mel::provider`, `gige_mel::backend` (synthetic implementation) and
 `gige_mel::mel_headers` in the `GigeMelProvider` CMake package. They install the
-pinned upstream headers and all four project headers in
+pinned upstream closure and project headers in
 [`include/gige_mel/`](../include/gige_mel/): `provider.hpp`, `backend.hpp`,
-`navigation.hpp` and `line_of_sight.hpp`.
+`navigation.hpp`, `line_of_sight.hpp`, `image_field_of_view.hpp`,
+`pixel_representation.hpp` and `task_execution.hpp`.
 
 The upstream factories/channels are the MEL consumer-facing interface.
 `provider.hpp` offers project source-level embedding and diagnostics;
@@ -183,6 +184,10 @@ explicit matched-build C++ calls after their versioned discovery entry point;
 they are not a stable cross-toolchain ABI. See
 [profile authoring](camera-profile-authoring.md) and
 [selection/loading](runtime-selection.md) for exact matching and lifetime rules.
+The [responsibility matrix](camera-integration-boundary.md) separates installed
+source-level embedding from the still-private profile SPI and maps proposed
+extension points. Standard deployments should prefer configuration; an external
+profile or backend supplies device behavior, never a second MEL facade.
 
 ## Native C++ factory ABI
 
@@ -530,15 +535,13 @@ dispatch (MFA_Status, Detailed, BIT_Status, SubsystemStatusResp) without
 rereading the runtime. It adds no worker, backend call, public ABI or
 factory change.
 
-Current development gates are:
-
-1. Keep native MEL loading, memory ownership, and synthetic lifecycle tests green.
-2. Close remaining required C2, Image, Health and mission-channel gaps with real sources and explicit semantics; existing bounded software/recording profiles do not close the full contract.
-3. Qualify production integration-start time, optics and physical lifecycle/failure behavior for a selected SDK/camera combination. Existing Aravis/Pleora source capture is not production MEL qualification. The [backend portability](backend-portability.md) suite remains synthetic plus an independent test-only fixture, not physical-camera proof.
-4. Extend shared scenarios and independent SDK/camera evidence without weakening lease, callback or configuration contracts. Two SDK adapters now exist; further implementation alone does not resolve qualification gates.
-5. Add format/time features and direct registered-storage acquisition only after their qualification criteria are satisfied.
-
-Detailed implementation gates are in [the roadmap](mel-surface-roadmap.md), and the adapter contract is in [backend authoring](backend-authoring.md).
+Current development gates and independent follow-ups are in
+[the roadmap](mel-surface-roadmap.md) and [backlog](mel-completion-backlog.md).
+Complete reusable MEL behavior and the installed camera integration boundary
+before detector-specific work. Preserve the lease, callback and configuration
+contracts. Controlled native fixtures and the separate DEPLOY-005 factory do
+not qualify reference-camera production time or native delivery. Consult
+[backend authoring](backend-authoring.md) for the existing adapter contract.
 
 [control]: https://github.com/open-arsenal/ams-gra-hello-world-sk-interfaces-ir-mel/blob/8d9224519f12b44e0b28815755c56a32a28d24a0/include/irmel/library/irmel-types/Control.h
 [buffer]: https://github.com/open-arsenal/ams-gra-hello-world-sk-interfaces-ir-mel/blob/8d9224519f12b44e0b28815755c56a32a28d24a0/include/irmel/library/irmel-types/Buffer.h

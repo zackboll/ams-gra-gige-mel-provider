@@ -1,0 +1,155 @@
+# Prioritized MEL implementation backlog
+
+The [dashboard](mel-completeness.md) and [joined inventory](traceability/README.md#implementation-completeness-overlay)
+give the exact row assignments. "Independent" means reviewable as a standalone
+change against main; a semantic or hardware gate still applies where stated.
+
+## A — Surface completion (highest)
+
+### GIGE-MEL-SURFACE-002 — Non-frame buffer contract
+
+**Next 1.** Covers `Channel.registerBuffer` and `Channel.unregisterBuffer`.
+Independent of hardware and other implementation tasks; confirm the inherited
+frame-only interpretation and error precedence with the profile owner. Keep
+Image/Stack Host behavior and define a consistent non-frame return for C2,
+Health and Scheduling (and future non-frame families); do not pretend to
+register or release a buffer. Acceptance: table-driven SDK-free cases for valid,
+null/foreign, enabled, detached and held buffers, plus retain/release, drain and
+existing sanitizer regressions. If upstream is silent, document local precedence
+and its limits rather than claiming conformance.
+
+### GIGE-MEL-SURFACE-003 — Correlated configuration responses
+
+**Next 2.** Covers `C2Channel.cb-CommandStatus` and Image
+`cb-CameraCommandResp` through both CameraCommand overloads and ConfigSet. Can
+proceed independently of buffer/task work. Compare configuration's current
+dispatch with the reserved C2 status path; wherever the chosen contract admits a
+response, reserve and drain it exactly once outside operation locks. Acceptance:
+deterministic SDK-free tests for detach-before/after-admission, future/typed
+response/error correlation, exceptions/reentry, actual readback and unchanged
+state on prevalidation failure. Preserve DEPLOY-005 and native configuration
+requirements; no schema, frame clock or acquisition rewrite.
+
+### GIGE-MEL-SURFACE-004 — Scheduling admission, unsupported and retirement
+
+**Next 3.** Covers `PrioritizedTrackListCmd`, `IRSTScanTask`, `IRSTTrackTask`,
+`AbortTask`, `IRSTStareTask`, their metadata and C2 `ModeCmd`. Independent for
+SDK-free error/ownership work. Record error priority and class/method predicate
+questions; add shared admission for unsupported requests without touching a
+source, preserve owned-current abort, no-queue replacement and admission ack. Do
+not implement fake task events or use an ambiguous Task enum. Acceptance:
+recording tests pin ready errors, no source action/state change, detached/reentry
+and concurrent retirement behavior. Physical execution, queued work and richer
+metadata require separately reviewed contracts and sources.
+
+### GIGE-MEL-SURFACE-HEALTH — Required Health/BIT disposition and real sources
+
+Separate wire-independent status/diagnostic mapping from source integration.
+Resolve missing discrete/security enumerators or obtain an explicit deployment
+disposition; keep required-unfulfilled and unadvertised until then. Define
+hardware BIT catalogue, state, fault and genuine event inputs while preserving
+software reports. Independent for semantic/evidence work; implementation of
+positive device delivery depends on approved inputs. Acceptance: distinguish
+unknown, observed and unsupported, test correlation, replay, no-I/O rejection,
+coherent snapshots and retirement; qualify actual hardware results only with an
+authorized source and a pinned camera/SDK.
+
+### GIGE-MEL-SURFACE-NAV — Navigation receipt and association
+
+Cover Image navigation send and response; define fixed-product/session
+association and the contract for receipt vs forwarding vs physical processing.
+Independent for SDK-free receipt work once the target association is agreed;
+external protocol/ack requires an integration source. Acceptance: tests for
+finite values, time ordering, session reset, sibling association, typed sink
+failure and no fabricated sensor state or frame time.
+
+### GIGE-MEL-SURFACE-OPTICS — Source-backed geometry and metadata
+
+Cover Image defect/ODM/LOS, Stack LOS3D and associated geometry; keep disabled
+registrations as stubs until provenance exists. Independent fixture work once
+units/coordinates, installation, state and timestamp association are specified;
+actual calibration/LOS depends on an external source. Acceptance: source-gated
+discovery, correct exact values and absence handling, rejection/retirement tests;
+only claim physical camera optics/pointing after calibration evidence.
+
+### GIGE-MEL-SURFACE-MISSION — Track and Stack scope and attachment
+
+Decide the required Stack/no-source boundary and generic mission attachment
+semantics. Track's seven declarations remain missing; start with a separate
+scope/closure review, then a Track façade with real no-source behavior and
+callbacks only for a defined source. Preserve source-formed Stack delivery;
+exercise Stack metadata and source-gated attachment separately from Track. Can
+proceed independently of physical qualification for semantics and recording
+tests; valid Track/TSI behavior depends on source and target Skill workflow.
+Acceptance: no false channel advertisement, owned source retirement, correct
+candidate routing and correlation; no invented tracker, stack or pointing data.
+
+### GIGE-MEL-SURFACE-INSTR — Instrumentation scope and minimum implementation
+
+Three missing declarations. Decide upstream level/report semantics and whether
+provider-side counters suffice; then own lifecycle and accepted report types in
+the provider, with honest no-source rejection. Independent of Track and camera
+work if a generic report contract can be established. Acceptance: measured,
+repeatable SDK-free data and typed error/registration tests, no SDK values or
+reserved enum reuse, and conditional advertisement only.
+
+### GIGE-MEL-SURFACE-OPTIONAL — Keep optional rejections correct
+
+Maintain calibration, protection, erase, LF and NUC rejection coverage now.
+Positive work gated on a selected user/device, exact contract, authorization
+where needed, and metadata enum resolution where applicable. Each source can
+be its own independent task. Acceptance: no retained unsupported callback,
+synthetic success, fake health, or state mutation; if enabled, verify genuine
+source outcomes/readback and scope qualification to that device.
+
+## B — External integration (highest)
+
+### GIGE-MEL-INTEGRATE-001 — Installed profile authoring contract
+
+**Top external-integration task.** Establish the smallest installable matched-C++
+GenICam profile SPI and reusable default policy, using current module pinning
+and typed feature boundaries without making provider-private interfaces public.
+Independent of hardware/time and A tasks; coordinate with documentation task.
+Acceptance: standalone external profile example builds against a relocated
+development prefix with no source/private include paths, uses explicit selection,
+shows accepted/rejected alias/configuration/readback, validates ABI mismatch and
+lifetime, and runs SDK-free or controlled integration using the intended factory
+binding. Keep source-level backend embedding supported and avoid a stable C ABI.
+
+## C — Reference camera (high)
+
+### GIGE-MEL-REF-TIME — Reference integration-start mapping and factory delivery
+
+**Top physical task.** First obtain authoritative event/domain/epoch facts for
+purchased Cognex CIC-5000R / firmware V3.7-1 with selected Aravis 0.8.36, and
+verify wrap/reset, monotonicity, invalidation and exposure timing independently.
+Where available, use documented evidence plus an authorized reference/timing
+measurement. Only then qualify normal installed exported factory Image delivery,
+held buffers, stop/restart and fault retirement on the physical camera without
+the qualification clock or module. Independent of A/B; requires access,
+authorization and evidence of the timestamp source. Acceptance: exact build,
+firmware, SDK and setup identities and reproducible thread/buffer/time results;
+if time provenance cannot be proven, remain fail-closed and report the blocker.
+
+## D — Integrator documentation (high)
+
+### GIGE-MEL-DOC-INTEGRATOR — Configuration-to-adapter guide
+
+**Top documentation task.** Start independently from the existing guides;
+installed external-profile build instructions depend on INTEGRATE-001. Show
+default camera configuration, a matched external profile, advanced backend
+embedding, and correct unsupported/physical-qualification expectations.
+Acceptance: clean-prefix SDK-free example and relocated package builds in CI,
+with explicit notes for any controlled/native portions. No instructions depend
+on detector-private materials or provider-private headers for the public path.
+
+## E — QA maintenance
+
+### GIGE-MEL-QA-LIFETIME — Focused manager and Buffer assertions
+
+Independent SDK-free coverage for manager-first/final close ordering, Buffer
+destruction with service-owned allocation, exact capacity and positive distinct
+unbound flag append. Acceptance: direct assertions distinguish wrapper and
+allocation lifetimes, track backend close exactly once, and detect early free,
+incorrect capacity or flag loss. Keep all existing assertions/sanitizers; do not
+launch repeated large campaigns absent an implementation or integration gap.

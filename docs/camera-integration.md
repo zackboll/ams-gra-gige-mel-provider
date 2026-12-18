@@ -10,6 +10,10 @@ transport needs a backend, not a camera-specific branch in the MEL provider.
 5. Check which [MEL capabilities](mel-capabilities.md) require extra sensor support, such as LOS or stacked imagery.
 6. Use the tutorial's [qualification checklist](camera-profile-tutorial.md#8-qualify-your-profile) to validate with fixtures before authorized hardware qualification.
 
+See the <!-- subpage --> [responsibility matrix](camera-integration-boundary.md) for what can be
+integrated against installed headers today and what still needs an installed
+profile authoring contract.
+
 ## Backend guides
 
 - <!-- subpage --> [Native Deployment](native-deployment.md) — install the alternative factory and configure named instances and profiles.

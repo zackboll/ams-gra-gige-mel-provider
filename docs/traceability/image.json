@@ -922,7 +922,7 @@
           "scenario": "delivery_standby_restart",
           "result": "positive",
           "level": "physical-camera observation",
-          "demonstrates": "Historical Cognex Mono8 MEL delivery, Standby and restart with virtual test timestamps; not native time qualification."
+          "demonstrates": "Historical Cognex Mono8 MEL delivery, Standby and restart with virtual test timestamps; QE-COGNEX-ARAVIS-2HZ is not native time qualification."
         },
         {
           "path": "tests/provider_tests.cpp",
@@ -965,6 +965,13 @@
           "result": "positive",
           "level": "native SDK fixture",
           "demonstrates": "Controlled SDK-memory build uses native Mono8/Mono12/Mono16/Mono32f copies; virtual clock permits callbacks, native invalid time produces zero callbacks."
+        },
+        {
+          "path": "tests/native_qualification_consumer/main.cpp",
+          "scenario": "run",
+          "result": "positive",
+          "level": "simulated transport",
+          "demonstrates": "Through the isolated Aravis factory, verifies plain and multipart MEL publication with exact fixture bytes, layout, frozen exposure, test time, release, restart and invalid-clock rejection. QE-DEPLOY-005-R1-QUALIFICATION, not native camera time."
         }
       ],
       "gap": "Qualify native integration-start mapping, real optics, physical Mono12/Mono16/Mono32f and live eBUS Float32 receive. No production time claim.",

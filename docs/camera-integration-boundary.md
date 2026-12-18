@@ -1,0 +1,30 @@
+# Camera integration responsibility matrix
+
+The [operation inventory](mel-traceability-evidence.md) assigns a boundary to
+every applicable operation. Combined labels describe different parts or
+admission branches of the same operation, not extra entries in the denominator.
+
+| Code | Target responsibility | Examples |
+| --- | --- | --- |
+| A | Entirely generic provider behavior | Factories, instance and handle affinity, listener admission/drain, command translation and correlation, host buffer state and release. |
+| B | Generic behavior using deployment/profile facts | Physical identity, feature aliases and units, layouts, installation/face data, calibrated optics when configuration suffices. |
+| C | Generic MEL behavior with execution or live data delegated | Open/configure/readback/receive/retire, qualified time and live metadata, optional navigation ingestion, hardware BIT, source-defined stacks and tasks. |
+| D | Explicit unsupported when the selected camera does not supply a capability | Unavailable actuation, telemetry and source-dependent requests: preserve state and omit advertisement. |
+
+## Integration routes today and next
+
+| Area | Existing boundary and limitations | Proposed next step |
+| --- | --- | --- |
+| Standard camera | Named [deployment binding](deployment-configuration.md), compiled Aravis/Pleora catalog, built-in `mono_free_running_v1`, exact device ID and camera readback. Adequate for selection/configuration within that known profile; not production Image time qualification. | Prefer configuration for standard GenICam feature aliases, ranges, units, static data and explicit publication policy; reject unproven facts. Do not require a module for data that configuration can express. |
+| Vendor-specific camera profile | `ICameraProfile`, `ICameraProfileState` and typed feature service are private headers. Versioned explicit matched-C++ modules with host lifetime pins work already, including the separately built Cognex profile, but authoring still needs the matching source tree, and reuse of monochrome policy reaches into private interfaces. Native catalog/backend changes still require provider-side composition for a new module type or SDK. | `GIGE-MEL-INTEGRATE-001`: smallest installed matched-C++ SPI with documented contracts, reusable GenICam defaults and an out-of-tree packaged profile. No stable cross-toolchain ABI or implicit discovery. |
+| Complex external device | Installed `ICameraBackend`, `ICameraDevice`, `IFrameStream` and `make_api_manager` already allow a source-level embedding consumer to compose an independent backend without implementing MEL. They do not register arbitrary external backend DSOs in the existing factory catalog. Keep vendor SDK/protocol in its adapter. | Qualify installed embedding separately; only propose a standard-factory composition path if a concrete deployment needs it. Do not expose `Runtime`, `ChannelCore`, provider test hooks or selection internals. |
+| Image products and time | Provider owns discovery, fixed product routing, copy, normalized `FrameHeader`, validation and buffer lifetime. Sources supply authoritative descriptors, pixels, readback exposure, `FrameTimestamp` and clock generation. Known policies include writable legacy Mono and explicit fixed plans, not arbitrary raw/spectral interpretation. Standard factory still fails closed without real time. | `GIGE-MEL-REF-TIME`: prove integration-start timing on the reference camera and verify exported-factory delivery. Optional raw16 or additional product mappings require a justified consumer, never a general dependency. |
+| Geometry, installation and sensor metadata | Profile/session and product-specific FOV companions exist. Attachment supplies location; provider maps normalized exposure and raster facts, and does not assert calibrated install transforms or sensor state from defaults. `ILineOfSightSource` supplies live independent LOS, recording-qualified; known-empty defect map is a capability bit, not an arbitrary map service. | `GIGE-MEL-SURFACE-OPTICS`: prefer qualified profile facts/static map inputs; add a narrow live source only for real live data. Never infer LOS, band meaning or navigation state from image layout. |
+| Navigation | Provider validates and stores latest legacy report, separately echoes receipt and can use the installed `INavigationSink`. Private profile navigation handler bridge lacks a production transport/acknowledgement path; no fixed-product association. | `GIGE-MEL-SURFACE-NAV`: define attachment/session association first; reuse sink and keep camera protocol, physical acceptance and time correlation outside common MEL. |
+| Health/BIT and protection | Common software observations, catalogue and correlation exist. No qualified detector health/BIT, protection, NUC, audit or authorization/erase seam. Diagnostics from `provider_statistics` are not detector or MEL instrumentation results. | `GIGE-MEL-SURFACE-HEALTH` then source-specific follow-ups; choose static profile data, backend observations or a narrowly justified optional interface only once semantics and advertisement are known. |
+| Scheduling, Stack, Track and Instrumentation | Generic admission/retirement/copy is reusable, with installed `ITaskExecutionSource`/`ITaskExecutionSession` and `IStackedImageSource` seams. Current positive sources are recordings. Track/Instrumentation have no provider facades, sources or install closure for their channel headers. | Agree family predicates and workflows, add source-gated façades where applicable, and test unsupported modes independently. No generic tracker, scanner, synthetic TSI or arbitrary matching of Image and track metadata. |
+
+The service owns consumer listener behavior, external allocation lifetime,
+explicit buffer release and coordinated DSO shutdown. The integrator implements
+camera facts and device work, not the service or MEL provider surface. These are
+source/matched-build contracts; this inventory adds no public interface.

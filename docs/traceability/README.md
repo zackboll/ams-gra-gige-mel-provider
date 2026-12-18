@@ -59,3 +59,49 @@ the exact declarations and annotations for nonvendored files. The census is a
 manual reconciliation, not a complete C++ parser. Static matching cannot prove
 the correctness of a status, applicability decision, test assertion or runtime
 capability; reviewers must inspect the linked sources and actual test results.
+
+## Implementation completeness overlay
+
+[`completeness.json`](completeness.json) extends this format by stable trace ID;
+the lock supplies the upstream revision, and family files retain the exact
+declaration, role/context, source symbols and test assertions. The old `status`
+is the traceability disposition (including evidence and advertisement gates),
+not the completeness classification. For example, `blocked` may have a correctly
+rejecting `STUBBED` endpoint, while `partial` solely due to missing positive
+tests can be `IMPLEMENTED_GENERIC` with a QA follow-up.
+
+Each `operations` value is `[state, boundary, follow-up or null, assessment]`.
+The assessment names limitations and data/execution dependencies; boundary
+letters are in the [camera matrix](../camera-integration-boundary.md). Excluded
+groups map their explicit IDs to `NOT_APPLICABLE` with a role and justification.
+One and only one scope disposition is required for each locked ID.
+
+| Completeness state | Meaning |
+| --- | --- |
+| `IMPLEMENTED_GENERIC` | Reusable behavior exists for its defined scope, possibly using admitted data. |
+| `IMPLEMENTED_DELEGATED` | Provider implements the operation and delegates part of execution/data delivery through a defined camera integration contract. |
+| `PARTIAL` | Applicable behavior absent or ambiguous on a route, or rejection lacks the applicable state/response handling. |
+| `STUBBED` | Callable, deliberately nonfunctional operation returns the actual unsupported result without advertising support or executing work. It can still leave a required functional obligation unmet. |
+| `UNIMPLEMENTED` | Applicable provider operation missing, including methods on absent scoped channel classes. |
+| `NOT_APPLICABLE` | Explicit architecture, consumer or type-seam exclusion, not inferred from missing code. |
+
+Qualification is derived independently: `SOURCE_INSPECTED` for applicable
+rows, plus `SDK_FREE_TESTED`, `CONTROLLED_NATIVE_TESTED` (native fixture or
+simulated transport) and/or `PHYSICAL_REFERENCE_TESTED` for direct assertions
+in the corresponding environment. Negative evidence qualifies only the tested
+rejection. Indirect evidence does not confer a tested level. `NONE` is used for
+excluded provider responsibilities, even when historical consumer evidence is
+retained. Inspect the scenario and evidence index before making stronger claims.
+
+```sh
+python3 -B scripts/check_mel_completeness.py --self-test
+python3 -B scripts/check_mel_completeness.py --json
+python3 -B scripts/check_mel_completeness.py --write-dashboard
+```
+
+The JSON command emits joined records plus pinned revision context; no duplicate
+source signatures or hand-maintained totals. The documentation build validates
+the generated dashboard, scans vendored declaration candidates and renders both
+dispositions in the operation report. Periodic full census checks can pass
+`--upstream-checkouts` as above. See the [audit design](../tasks/GIGE-MEL-SURFACE-001-design.md)
+for the limits of automated extraction and the remaining manual review.

@@ -11,6 +11,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 from check_docs import PAGES, REPOSITORY, check_status_source, project_sources, validate_site
 import check_mel_traceability as traceability
+import check_mel_completeness as completeness
 import check_qualification_evidence as evidence
 
 
@@ -26,6 +27,7 @@ GUIDES = {
         "camera-profile-examples", "backend-authoring",
         "camera-profile-portability", "backend-portability", "runtime-selection",
         "mel-surface-roadmap", "mel-traceability", "mel-traceability-evidence",
+        "mel-completeness", "mel-completion-backlog", "camera-integration-boundary",
         "upstream-provenance", "stacked-image-provider", "task-scheduling-provider",
         "image-los-metadata", "mono12-image-profile", "mode-command", "health-status",
         "software-bit", "subsystem-status", "navigation-reception",
@@ -131,6 +133,7 @@ def build(args):
     sha = git("rev-parse", "HEAD").strip()
     dirty = bool(git("status", "--porcelain", "--untracked-files=no"))
     tracked = set(git("ls-files", "-z").split("\0"))
+    coverage = completeness.check(lock, operations, tracked, self_test=True)
     evidence_ids = evidence.check(tracked, self_test=True)
     sources = project_sources(tracked)
     annotations = {p for p in tracked if p.startswith("cmake/doxygen/") and p.endswith(".dox")}
@@ -149,7 +152,7 @@ def build(args):
     for path in sorted(GUIDES):
         stage_guide(path, stage, tracked, sources, sha)
     (stage / "docs/mel-traceability-evidence.md").write_text(
-        traceability.report(lock, operations, sha), encoding="utf-8")
+        traceability.report(lock, operations, sha, coverage), encoding="utf-8")
 
     # Doxygen 1.14 requires complete class/file/etc. layouts, even when only
     # navindex is customized. Keep those sections exactly as Doxygen ships them.
