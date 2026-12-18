@@ -343,16 +343,17 @@ class ScenarioOrderAndCoverageTests(unittest.TestCase):
         registered = set(re.findall(r"add_test\(NAME (aravis_\w+)", cmake)) - {"aravis_physical_camera"}
         # GIGE-MEL-DEPLOY-003-R1: plus the native factory registration, made in
         # the file CTEST_SOURCES names and nowhere else.
-        self.assertEqual(lane.CTEST_SOURCES, {"native_deployment_image_agreements": "CMakeLists.txt"})
+        self.assertEqual(lane.CTEST_SOURCES, {"native_deployment_image_agreements": "CMakeLists.txt",
+                                             "native_qualification_image_delivery": "CMakeLists.txt"})
         top = (root / "CMakeLists.txt").read_text(encoding="utf-8")
         self.assertEqual(len(re.findall(r"add_test\(NAME native_deployment_image_agreements\b", top)), 1)
         self.assertNotIn("native_deployment_image_agreements", cmake)
         registered |= set(lane.CTEST_SOURCES)
         self.assertEqual(registered, set(lane.CTEST_EQUIVALENTS))
-        self.assertEqual(len(registered), 14)
+        self.assertEqual(len(registered), 15)
         targets = {c.name: c for c in lane.SOFTWARE_TARGETS}
         self.assertEqual(set(lane.CTEST_EQUIVALENTS.values()), set(targets))
-        self.assertEqual(len({c.executable for c in lane.SOFTWARE_TARGETS}), 10)
+        self.assertEqual(len({c.executable for c in lane.SOFTWARE_TARGETS}), 11)
         for name, contract in targets.items():
             self.assertIn(("GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE", "ON"), contract.required_options, name)
             self.assertFalse(contract.negative_control, name)
@@ -366,6 +367,19 @@ class ScenarioOrderAndCoverageTests(unittest.TestCase):
         # The accepted QA-002 focused target keeps its meaning.
         self.assertEqual(LOOPBACK.completion, lane.COMPLETION_LOOPBACK)
         self.assertNotIn("children", [k for k, v in vars(LOOPBACK).items() if v == "e3"])
+
+    def test_native_qualification_contract_rejects_completion_without_delivery(self):
+        contract = lane.CONTRACTS["native-qualification-image-delivery"]
+        self.assertEqual(contract.build_arguments, ("libgige_mel_provider_native_qualification.so", "controlled-profiles"))
+        self.assertEqual(contract.required_project_objects, (contract.build_arguments[0],
+                         "libcontrolled_two_gvsp_profile.so", "libcontrolled_mono16_gvsp_profile.so"))
+        self.assertTrue(contract.single_process and contract.udp_3956)
+        markers = [line for line, _ in contract.path_markers]
+        self.assertEqual(len(markers), 12)
+        lane.verify_output(0, "\n".join([*markers, contract.completion, ""]), contract)
+        for omitted in (1, 2, 5, 10, 11):
+            with self.assertRaises(lane.LaneError):
+                lane.verify_output(0, "\n".join([*markers[:omitted], *markers[omitted + 1:], contract.completion, ""]), contract)
 
     def test_native_factory_contract_requires_every_admission_scenario_in_order(self):
         """GIGE-MEL-DEPLOY-003-R1: the exported-factory target's fixed contract."""

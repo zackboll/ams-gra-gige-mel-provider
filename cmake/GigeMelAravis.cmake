@@ -32,16 +32,26 @@ endif()
 
 # Internal adapter. Not installed or exported; consumers of the installed
 # package never see Aravis, GLib or this target.
-add_library(gige_mel_aravis STATIC
+set(aravis_sources
   src/backends/aravis/aravis_backend.cpp
   src/backends/aravis/aravis_features.cpp
   src/backends/aravis/aravis_stream.cpp
   src/backends/aravis/aravis_capture.cpp
   src/backends/aravis/aravis_time_probe.cpp)
-target_include_directories(gige_mel_aravis PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/backends/aravis)
-target_compile_definitions(gige_mel_aravis PRIVATE GIGE_MEL_ARAVIS_PROVIDER_VERSION="${PROJECT_VERSION}")
-target_link_libraries(gige_mel_aravis PUBLIC gige_mel_backend gige_mel_camera_profiles PkgConfig::GIGE_MEL_ARAVIS
-  PRIVATE gige_mel_build_options)
+function(gige_mel_aravis_adapter target)
+  add_library(${target} STATIC ${aravis_sources})
+  target_include_directories(${target} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/backends/aravis)
+  target_compile_definitions(${target} PRIVATE GIGE_MEL_ARAVIS_PROVIDER_VERSION="${PROJECT_VERSION}")
+  target_link_libraries(${target} PUBLIC gige_mel_backend gige_mel_camera_profiles PkgConfig::GIGE_MEL_ARAVIS
+    PRIVATE gige_mel_build_options)
+endfunction()
+gige_mel_aravis_adapter(gige_mel_aravis)
+if(GIGE_MEL_BUILD_NATIVE_QUALIFICATION)
+  gige_mel_aravis_adapter(gige_mel_aravis_qualification)
+  set_target_properties(gige_mel_aravis_qualification PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_compile_definitions(gige_mel_aravis_qualification PRIVATE GIGE_MEL_NATIVE_QUALIFICATION_TIME)
+  target_include_directories(gige_mel_aravis_qualification PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/support)
+endif()
 
 # Uninstalled diagnostic tool. GigE interface only; no Fake fallback.
 add_executable(gige_mel_aravis_diagnostic tools/aravis_diagnostic.cpp)

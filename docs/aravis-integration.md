@@ -27,6 +27,17 @@ negative publication result, separate from positive pixel tests using an
 externally composed virtual test clock. It does not alter the stopped-only
 retirement refusal below.
 
+### Isolated native test time (DEPLOY-005)
+
+An explicitly built, uninstalled qualification DSO uses the same exported
+MEL factories and receives actual Aravis plain and multipart native buffers.
+Only that artifact can stamp validated leases with test-generated virtual
+integration-start time. Multipart siblings share one stamp and the original
+native owner. The ordinary factory remains fail closed. Raw SDK timestamps,
+wire ticks and host receive time are still observations, not clock mappings.
+See the [architecture and clock semantics](tasks/GIGE-MEL-DEPLOY-005-design.md)
+and [delivery evidence](tasks/GIGE-MEL-DEPLOY-005-validation.md).
+
 ## Fixed native GVSP transports (GIGE-MEL-MSTREAM-003)
 
 An explicit fixed profile can use independent `ArvStream` receivers on one

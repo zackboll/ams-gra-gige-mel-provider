@@ -343,7 +343,8 @@ scripts/provision_tsan_dependencies.sh "$PWD/build/tsan-deps/prefix" \
 PKG_CONFIG_PATH="$PWD/build/tsan-deps/prefix/lib/pkgconfig" cmake --preset tsan -B build/aravis-instrumented-tsan \
   -DGIGE_MEL_BUILD_ARAVIS=ON -DGIGE_MEL_BUILD_PLEORA=OFF \
   -DGIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE=ON -DGIGE_MEL_ARAVIS_HARDWARE_TESTS=OFF \
-  -DGIGE_MEL_BUILD_NATIVE_FACTORY=ON -DGIGE_MEL_INSTALL_NATIVE_FACTORY=OFF
+  -DGIGE_MEL_BUILD_NATIVE_FACTORY=ON -DGIGE_MEL_INSTALL_NATIVE_FACTORY=OFF \
+  -DGIGE_MEL_BUILD_NATIVE_QUALIFICATION=ON
 cmake --build build/aravis-instrumented-tsan --parallel 4
 # One complete matrix into a fresh directory, then re-check the evidence.
 python3 -B scripts/instrumented_tsan_matrix.py run --build build/aravis-instrumented-tsan \

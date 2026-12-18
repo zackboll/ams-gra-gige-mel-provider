@@ -8,6 +8,8 @@ the deliberately missing-runtime test uses that search with no overrides.
 By default no native device is opened. --agreement-admission (DEPLOY-003)
 additionally opens only the in-process controlled loopback wire fixture to
 qualify version 3 Float32 agreement admission; it never enables acquisition.
+With --timestamp-blocker it also exercises native acquisition and checks that
+the ordinary installed provider rejects unqualified time (DEPLOY-004).
 """
 
 from __future__ import annotations
@@ -31,6 +33,8 @@ GENAPI = "libGenApi_gcc48_v3_4.so"
 FACTORIES = {"getAPI_Manager", "getControl", "getBuffer"}
 PROVIDER_API = {"buffer_for", "control_for", "make_api_manager", "parse_camera_config", "provider_statistics"}
 SDK_NAME = re.compile(r"^lib(?:aravis|glib-|gobject-|gio-|gmodule-|Pv[A-Z]|GenApi|GCBase)")
+QUALIFICATION_NAME = "libgige_mel_provider_native_qualification.so"
+QUALIFICATION_SYMBOL = "gige_mel_select_qualification_time"
 
 
 def check(condition: bool, reason: str) -> None:
@@ -51,6 +55,19 @@ def run(*args: str | Path, env: dict[str, str], cwd: Path, failure: bool = False
 
 def inventory(prefix: Path) -> set[Path]:
     return {path.relative_to(prefix) for path in prefix.rglob("*") if path.is_file() or path.is_symlink()}
+
+
+def reject_qualification_leaks(prefix: Path) -> None:
+    forbidden = re.compile(rb"native_qualification|qualification_time|controlled_(?:two|mono16)_gvsp|controlled-profiles")
+    for relative in sorted(inventory(prefix)):
+        # Historical documentation may mention the test target. It is not a
+        # package export, executable, header, or example configuration.
+        if relative.is_relative_to("share/doc") and relative.suffix == ".md":
+            continue
+        path = prefix / relative
+        check(not forbidden.search(os.fsencode(relative)) and
+              (not path.is_symlink() or not forbidden.search(os.fsencode(path.readlink()))) and
+              not forbidden.search(path.read_bytes()), f"qualification leakage: {relative}")
 
 
 def exports(binary: Path, env: dict[str, str], cwd: Path) -> set[str]:
@@ -96,10 +113,14 @@ def qualify(args: argparse.Namespace, work: Path) -> None:
         run("cmake", "--install", build, "--prefix", stage, *options, env=clean, cwd=work)
 
     install()
+    reject_qualification_leaks(stage)
     common_files = inventory(stage)
     install("--component", "NativeFactory")
     install("--component", "CognexProfile")
     stage.rename(installed)
+    reject_qualification_leaks(installed)
+    for example in sorted((SOURCE / "examples").glob("deployment*.json")):
+        check(not re.search(r"qualification|test.clock", example.read_text()), f"qualification deployment example: {example}")
     libdir = Path(args.libdir)
     common = installed / libdir / "libgige_mel_provider.so"
     native = installed / libdir / "libgige_mel_provider_native.so"
@@ -136,6 +157,39 @@ def qualify(args: argparse.Namespace, work: Path) -> None:
     check(not any(SDK_NAME.match(name) for name in common_needs | runtime_entries(common_ldd).keys()),
           "common provider depends on camera SDK libraries")
     native_needs, native_ldd = provider_identity(native, runtime)
+    qualification = build / QUALIFICATION_NAME
+    if qualification.is_file():
+        check(exports(qualification, runtime, work) == exports(native, runtime, work) | {QUALIFICATION_SYMBOL},
+              "unexpected qualification exports")
+        elf = run("readelf", "-d", qualification, env=runtime, cwd=work, show=True)
+        check(f"Library soname: [{QUALIFICATION_NAME}.0]" in elf and f"Shared library: [{ARAVIS}]" in elf and
+              not re.search(r"Shared library: \[libgige_mel", elf), "incorrect qualification artifact identity")
+        ordinary = run("ninja", "-C", build, "-t", "commands", "gige_mel_provider_native", env=clean, cwd=work)
+        qualified = run("ninja", "-C", build, "-t", "commands", "gige_mel_provider_native_qualification", env=clean, cwd=work)
+        check("GIGE_MEL_NATIVE_QUALIFICATION_TIME" not in ordinary and "native_qualification_time.cpp" not in ordinary and
+              "GIGE_MEL_NATIVE_QUALIFICATION_TIME" in qualified and "native_qualification_time.cpp" in qualified,
+              "qualification source not confined to the qualification build graph")
+        # Inject even a renamed DSO, to prove that filename checks alone are
+        # not what rejects an accidental installation.
+        mutation = work / "isolation-negative"
+        mutation.mkdir()
+        shutil.copyfile(qualification, mutation / "ordinary-looking.so")
+        try:
+            reject_qualification_leaks(mutation)
+        except RuntimeError as error:
+            check(str(error) == "qualification leakage: ordinary-looking.so", str(error))
+        else:
+            raise RuntimeError("renamed qualification artifact escaped production isolation check")
+        (mutation / "ordinary-looking.so").unlink()
+        (mutation / "config.json").write_text('{"qualification_time": true}')
+        try:
+            reject_qualification_leaks(mutation)
+        except RuntimeError as error:
+            check(str(error) == "qualification leakage: config.json", str(error))
+        else:
+            raise RuntimeError("qualification configuration escaped production isolation check")
+        print(f"PASS: qualification ELF, build graph, normal installation, artifact/configuration negative controls; "
+              f"SHA-256 {hashlib.sha256(qualification.read_bytes()).hexdigest()}")
     for soname in (ARAVIS, PLEORA):
         check((soname in native_needs) == (soname in expected), f"unexpected compiled runtime: {soname}")
     resolved = runtime_entries(native_ldd)
@@ -258,6 +312,17 @@ def qualify(args: argparse.Namespace, work: Path) -> None:
               "unexpected loader identities for the agreement consumer")
         print("LD_DEBUG agreement consumer: " + ", ".join(sorted(str(path) for path in initialized
               if path == native.resolve() or path in expected.values() or path.is_relative_to(profiles))))
+        if args.timestamp_blocker:
+            repro_build = work / "blocker-build"
+            run("cmake", "-S", SOURCE / "tests/repro/native_factory_image_timestamp", "-B", repro_build, "-G", "Ninja",
+                f"-DCMAKE_PREFIX_PATH={installed}", env=clean, cwd=work)
+            run("cmake", "--build", repro_build, "--parallel", "2", env=clean, cwd=work)
+            traced = run(repro_build / "native_factory_image_timestamp_repro", native, profiles, expected[ARAVIS],
+                         env=dict(runtime, LD_DEBUG="libs"), cwd=work)
+            check(traced.count("BLOCKER OBSERVED") == 4 and "DEPLOY004_TIMESTAMP_BLOCKER_CONFIRMED" in traced and
+                  str(build) not in traced and QUALIFICATION_NAME not in traced,
+                  "relocated production publication did not reproduce DEPLOY-004")
+            print("\n".join(line for line in traced.splitlines() if line.startswith(("Provider:", "Aravis:", "BLOCKER", "DEPLOY004"))))
 
     # dlopen must fail, before factory lookup (even synthetic), without the
     # explicit SDK environment. A loader error is not a fallback path.
@@ -266,7 +331,8 @@ def qualify(args: argparse.Namespace, work: Path) -> None:
         args.pleora_root is not None and re.search(r"lib(?:Pv[A-Z]|GenApi|GCBase)\w*", missing))
     check("cannot open shared object file" in missing and bool(sdk_missing) and
           "Resolved all factories" not in missing, "expected missing SDK at dlopen, not a factory failure")
-    print("PASS: relocated native deployment and common isolation (offline native selection only)")
+    scope = "native admission and publication rejection" if args.timestamp_blocker else "offline native selection only"
+    print(f"PASS: relocated native deployment and common isolation ({scope})")
 
 
 def main() -> int:
@@ -278,7 +344,11 @@ def main() -> int:
     parser.add_argument("--agreement-admission", action="store_true",
                         help="also build matched test-only controlled modules and qualify version 3 "
                              "Float32 agreement admission through the relocated native factory (DEPLOY-003)")
+    parser.add_argument("--timestamp-blocker", action="store_true",
+                        help="also reproduce the relocated production DEPLOY-004 blocker using the loopback fixture")
     args = parser.parse_args()
+    if args.timestamp_blocker and not args.agreement_admission:
+        parser.error("--timestamp-blocker requires --agreement-admission")
     try:
         with tempfile.TemporaryDirectory(prefix="gige-mel-native-install-") as directory:
             qualify(args, Path(directory))

@@ -10,7 +10,7 @@ caller-selected command or target subset.
   run      check the build tree, run the matrix into a FRESH evidence
            directory, independently accept every record, then write
            matrix-summary.json/.md and MANIFEST.sha256; exit 0 only when every
-           required target passed (14/14 since GIGE-MEL-DEPLOY-003-R1)
+           required target passed (15/15 since GIGE-MEL-DEPLOY-005)
   verify   check a (downloaded) evidence directory against its manifest
   summary  print the Markdown job summary of an evidence directory
   list     print the fixed plan (target, CTest registration, executable, mode)
@@ -30,6 +30,7 @@ and the lane guard test fails. GIGE-MEL-DEPLOY-003-R1 adds one registration
 made in CMakeLists.txt (native_deployment_image_agreements, listed in
 lane.CTEST_SOURCES), so the qualified build also enables the test-only native
 factory (GIGE_MEL_BUILD_NATIVE_FACTORY=ON, never its installation).
+DEPLOY-005 adds the distinct native qualification factory and its delivery target.
 """
 
 from __future__ import annotations
@@ -68,7 +69,8 @@ REQUIRED_CACHE = (("BUILD_TESTING", True), ("GIGE_MEL_BUILD_ARAVIS", True), ("GI
                   ("GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE", True), ("GIGE_MEL_ARAVIS_HARDWARE_TESTS", False),
                   # GIGE-MEL-DEPLOY-003-R1: the test-only native factory build
                   # (never its installation with instrumented SDK libraries).
-                  ("GIGE_MEL_BUILD_NATIVE_FACTORY", True), ("GIGE_MEL_INSTALL_NATIVE_FACTORY", False))
+                  ("GIGE_MEL_BUILD_NATIVE_FACTORY", True), ("GIGE_MEL_INSTALL_NATIVE_FACTORY", False),
+                  ("GIGE_MEL_BUILD_NATIVE_QUALIFICATION", True))
 SUPPRESSION_UNITS = ("tsan_uninstrumented_sdk.cpp", "tsan_gige_loopback_sdk.cpp")
 E3_OBJECT = "CMakeFiles/aravis_gige_loopback_contract_tests.dir/tests/aravis_gige_loopback_contract.cpp.o"
 # The runner receives ONLY these inherited variables. Everything else is

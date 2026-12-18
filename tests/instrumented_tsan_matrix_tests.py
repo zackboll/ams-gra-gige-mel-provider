@@ -178,10 +178,12 @@ class Fixture(unittest.TestCase):
         entries = {"BUILD_TESTING:BOOL": "ON", "GIGE_MEL_BUILD_ARAVIS:BOOL": "ON", "GIGE_MEL_BUILD_PLEORA:BOOL": "OFF",
                    "GIGE_MEL_ARAVIS_UNSUPPRESSED_SOFTWARE:BOOL": "ON", "GIGE_MEL_ARAVIS_HARDWARE_TESTS:BOOL": "OFF",
                    "GIGE_MEL_BUILD_NATIVE_FACTORY:BOOL": "ON", "GIGE_MEL_INSTALL_NATIVE_FACTORY:BOOL": "OFF",
+                   "GIGE_MEL_BUILD_NATIVE_QUALIFICATION:BOOL": "ON",
                    "GIGE_MEL_SANITIZERS:STRING": "thread", "GIGE_MEL_ARAVIS_PREFIX:INTERNAL": str(self.prefix)}
         entries.update(cache or {})
         (self.build / "CMakeCache.txt").write_text("".join(f"{k}={v}\n" for k, v in entries.items()))
         (self.build / "libgige_mel_provider_native.so").write_bytes(b"\x7fELF")
+        (self.build / "libgige_mel_provider_native_qualification.so").write_bytes(b"\x7fELF")
         (self.build / "controlled-profiles").mkdir(exist_ok=True)
         rules = []
         for executable in sorted({c.executable for c in lane.SOFTWARE_TARGETS}):
@@ -217,11 +219,12 @@ class Fixture(unittest.TestCase):
 
 
 class SelectionTests(Fixture):
-    def test_all_fourteen_required_targets_are_selected_once_in_declared_order(self):
+    def test_all_fifteen_required_targets_are_selected_once_in_declared_order(self):
         planned = matrix.plan(self.build)
         self.assertEqual([t for t, _ in planned], [c.name for c in lane.SOFTWARE_TARGETS])
-        self.assertEqual(len(planned), 14)
-        self.assertEqual(planned[-1][0], "native-deployment-image-agreements")
+        self.assertEqual(len(planned), 15)
+        self.assertEqual([name for name, _ in planned[-2:]],
+                         ["native-deployment-image-agreements", "native-qualification-image-delivery"])
         self.assertEqual({t for t, _ in planned}, set(lane.CTEST_EQUIVALENTS.values()))
         for target, executable in planned:
             self.assertEqual(executable, self.build / lane.CONTRACTS[target].executable)
@@ -231,7 +234,7 @@ class SelectionTests(Fixture):
         results, summary = self.run_matrix()
         self.assertEqual(self.launched, list(matrix.TARGETS))
         self.assertEqual((summary["verdict"], summary["passed_targets"], summary["expected_targets"]),
-                         ("PASS", 14, 14))
+                         ("PASS", 15, 15))
         native = next(r for r in results if r["target"] == "native-deployment-image-agreements")
         self.assertEqual(set(native["project_objects"]), set(lane.NATIVE_ADMISSION_OBJECTS))
         self.assertEqual((summary["sanitizer_reports"], summary["e3_native_children"],
@@ -259,7 +262,7 @@ class SelectionTests(Fixture):
             tests.append({"name": "native_loader_named_sdk", "command": ["/b/loader_tests"], "backtrace": 1})
             return {"backtraceGraph": graph, "tests": tests}
         names = list(lane.CTEST_EQUIVALENTS)
-        self.assertEqual(len(names), 14)
+        self.assertEqual(len(names), 15)
         self.assertEqual(set(matrix.check_registrations(listing(names), build)), set(names))
         with self.assertRaisesRegex(matrix.MatrixError, r"without a fixed runner target \['aravis_new'\]"):
             matrix.check_registrations(listing(names + ["aravis_new"]), build)
@@ -289,15 +292,16 @@ class BuildConfigurationTests(Fixture):
         self.fake_build()
         checked = matrix.check_build(self.build, self.prefix, self.ctest())
         self.assertEqual((checked["suppression_units_linked"], checked["e3_child_suppression_file"]), (0, False))
-        self.assertEqual(len(checked["executables"]), 10)
-        self.assertEqual(len(checked["ctest_registrations"]), 14)
+        self.assertEqual(len(checked["executables"]), 11)
+        self.assertEqual(len(checked["ctest_registrations"]), 15)
         self.assertEqual((checked["options"]["GIGE_MEL_BUILD_NATIVE_FACTORY"],
                           checked["options"]["GIGE_MEL_INSTALL_NATIVE_FACTORY"]), ("ON", "OFF"))
 
     def test_native_factory_build_or_artifacts_absent_or_installation_enabled_is_refused(self):
         """GIGE-MEL-DEPLOY-003-R1: the qualified build is the test-only native factory build."""
         for key, value, pattern in (("GIGE_MEL_BUILD_NATIVE_FACTORY:BOOL", "OFF", "BUILD_NATIVE_FACTORY"),
-                                    ("GIGE_MEL_INSTALL_NATIVE_FACTORY:BOOL", "ON", "INSTALL_NATIVE_FACTORY")):
+                                    ("GIGE_MEL_INSTALL_NATIVE_FACTORY:BOOL", "ON", "INSTALL_NATIVE_FACTORY"),
+                                    ("GIGE_MEL_BUILD_NATIVE_QUALIFICATION:BOOL", "OFF", "BUILD_NATIVE_QUALIFICATION")):
             self.fake_build(cache={key: value})
             with self.assertRaisesRegex(matrix.MatrixError, pattern):
                 matrix.check_build(self.build, self.prefix, self.ctest())
