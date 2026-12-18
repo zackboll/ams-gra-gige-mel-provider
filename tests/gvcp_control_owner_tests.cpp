@@ -65,15 +65,15 @@ std::string context(gv::ControlOwner& c, Device& d) {
 // scheduler blocked (shutdown would otherwise wait on it forever).
 class SchedulerGate {
 public:
-    explicit SchedulerGate(gt::SchedulerPoint point, int occurrence = 1, std::function<bool()> eligible = {})
-        : point_(point), occurrence_(occurrence), eligible_(std::move(eligible)) {}
+    explicit SchedulerGate(gt::SchedulerPoint point, int occurrence = 1)
+        : point_(point), occurrence_(occurrence) {}
     ~SchedulerGate() { release(); }
     SchedulerGate(const SchedulerGate&) = delete;
     SchedulerGate& operator=(const SchedulerGate&) = delete;
     auto probe() {
         return [this](gt::SchedulerPoint p, std::stop_token stop) {
             std::unique_lock lock(mutex_);
-            if (p != point_ || (eligible_ && !eligible_()) || ++seen_ != occurrence_) return;
+            if (p != point_ || ++seen_ != occurrence_) return;
             held_ = true; changed_.notify_all();
             expired_ = !changed_.wait_for(lock, stop, 2s, [&] { return released_; }) && !stop.stop_requested();
             held_ = false;
@@ -88,7 +88,6 @@ public:
 private:
     std::mutex mutex_; std::condition_variable_any changed_;
     gt::SchedulerPoint point_; int occurrence_; int seen_{};
-    std::function<bool()> eligible_;
     bool held_{}, released_{}, expired_{};
 };
 // Gate storage outlives the owner; this guard, declared *after* the owner,
@@ -352,29 +351,7 @@ void scheduling() {
     CHECK_EVENTS(d, 5U);
     CHECK(d.value(0x100) == word(11));
     CHECK(d.losses == 1);
-    // Scheduler keeps an otherwise idle session alive through several device leases.
-    for (const auto policy : {gv::HeartbeatPolicy{180ms, 30ms, 25ms, 25ms}, gv::HeartbeatPolicy{}}) {
-        Scenario idle_scenario(policy.lease == 180ms ? "scheduling/idle-short-lease" : "scheduling/idle-default-policy");
-        Device idle({}, policy.lease);
-        const auto until = gv::Clock::now() + policy.command_budget + (policy.lease == 180ms ? 430ms : 1050ms);
-        SchedulerGate between(gt::SchedulerPoint::cycle_start, 1, [&] { return gv::Clock::now() >= until; });
-        auto a = owner(idle, policy);
-        ReleaseGate release_idle{between};
-        gt::OwnerProbe::install(*a, between.probe());
-        CHECK(a->acquire(budget()));
-        // A fixture receipt alone doesn't guarantee that the owner accepted
-        // the ACK. Park at the following cycle before requesting shutdown.
-        CHECK_THAT(idle.wait_until([&] {
-            return idle.refreshes >= 3 && !idle.events.empty() && idle.events.back().address == 0xffff0004 &&
-                gv::Clock::now() >= until;
-        }), "observe automatic heartbeat identity read past continuity window", idle.summary());
-        CHECK(between.wait_held());
-        CHECK_STATE(*a, idle, gv::OwnerState::Owned);
-        CHECK_OUTCOME(a->shutdown(), gv::CloseOutcome::released, *a, idle);
-        CHECK(!between.expired());
-        CHECK(idle.refreshes >= 3 && idle.losses == 0);
-    }
-    std::cout << "ordinary pending write consumed heartbeat budget: lease expired, side effect retained; idle scheduler continuity PASS\n";
+    std::cout << "ordinary pending write consumed heartbeat budget: lease expired, side effect retained PASS\n";
 }
 void concurrency() {
     Scenario scenario("concurrency/pending-write-admission-and-cancel");
@@ -513,6 +490,83 @@ TaskIds runtime_tasks() {
     return baseline;
 }
 
+// The idle scheduler keeps ownership across multiple leases. Observe the
+// post-refresh cycle boundary, not the fixture CV: after the worker parks
+// there may be no new packet or notification until the fixture loses control.
+void idle_continuity(const TaskIds& baseline, std::size_t fds, bool force_boundary_order) {
+    for (const auto policy : {gv::HeartbeatPolicy{180ms, 30ms, 25ms, 25ms}, gv::HeartbeatPolicy{}}) {
+        const bool short_lease = policy.lease == 180ms;
+        Scenario scenario(std::string(short_lease ? "scheduling/idle-short-lease" : "scheduling/idle-default-policy") +
+            (force_boundary_order ? "/receipt-before-boundary" : ""));
+        {
+            Device idle({}, policy.lease);
+            const auto minimum = gv::Clock::now() + policy.command_budget + (short_lease ? 430ms : 1050ms);
+            SchedulerGate between(gt::SchedulerPoint::cycle_start);
+            // Published by the gate mutex; read only after wait_held succeeds.
+            gv::Clock::time_point completed{}, boundary{}, arrived{};
+            std::size_t commands_at_completion{};
+            auto a = owner(idle, policy);
+            ReleaseGate release_idle{between};
+            gt::OwnerProbe::install(*a, [&, park = between.probe()](auto point, auto stop) {
+                if (point != gt::SchedulerPoint::cycle_start || completed != gv::Clock::time_point{}) return;
+                const auto now = gv::Clock::now();
+                if (now < minimum) return;
+                completed = now;
+                boundary = minimum;
+                if (force_boundary_order) {
+                    commands_at_completion = idle.snapshot().size();
+                    // Build the reviewed failure ordering without influencing
+                    // the real exchanges: the last ACK was accepted already,
+                    // but gate arrival is after a later observation deadline.
+                    // No packet is sent while crossing this boundary.
+                    boundary = completed + policy.interval;
+                    std::mutex mutex;
+                    std::condition_variable_any timer;
+                    std::unique_lock lock(mutex);
+                    timer.wait_until(lock, stop, boundary, [] { return false; });
+                    if (stop.stop_requested()) return;
+                }
+                arrived = gv::Clock::now();
+                park(point, stop);
+            });
+            CHECK(a->acquire(budget()));
+            CHECK_THAT(between.wait_held(), "scheduler reached post-heartbeat gate within 2 s", context(*a, idle));
+            const auto us = [&](gv::Clock::time_point t) {
+                return std::chrono::duration_cast<std::chrono::microseconds>(t - idle.created).count();
+            };
+            CHECK_THAT(completed >= minimum && arrived >= boundary, "continuity window elapsed at the gate",
+                "completed-us=" << us(completed) << " boundary-us=" << us(boundary) << " gate-us=" << us(arrived));
+            const auto events = idle.snapshot();
+            CHECK_THAT(idle.refreshes >= 3 && events.size() >= 6 && events.back().accepted &&
+                events.back().address == 0xffff0004 && events[events.size() - 2].address == 0xa00,
+                "at least three automatic refreshes and final privilege/identity pair", idle.summary());
+            if (force_boundary_order) {
+                CHECK_THAT(events.back().at_us <= us(completed) && completed < boundary &&
+                    events.size() == commands_at_completion,
+                    "final heartbeat completed before boundary, with no further packet at the gate", idle.summary());
+            }
+            // A failed scheduler refresh would fence the owner and not reach
+            // this cycle boundary. Still require both sides to attest ownership.
+            CHECK_STATE(*a, idle, gv::OwnerState::Owned);
+            CHECK_THAT(idle.retains_controller() && idle.losses == 0,
+                "fixture still owns the session for this controller with zero losses", idle.summary());
+            CHECK_OUTCOME(a->shutdown(), gv::CloseOutcome::released, *a, idle);
+            CHECK(!between.expired());
+            CHECK_THAT(idle.releases == 1 && idle.refreshes >= 3 && idle.losses == 0,
+                "exactly one release with no lease loss", idle.summary());
+            CHECK_EVENTS(idle, events.size() + 1);
+            retired(*a, idle);
+            std::cout << current_scenario << ": final-identity-us=" << events.back().at_us
+                      << " completed-us=" << us(completed) << " boundary-us=" << us(boundary)
+                      << " gate-us=" << us(arrived) << " refreshes=" << idle.refreshes
+                      << " owner=Owned at gate; released=1 losses=0\n";
+        }
+        require_retirement(baseline, fds, "idle scheduler and fixture destroyed", 0, gv::Clock::now());
+        CHECK(live_devices == 0);
+        std::cout << current_scenario << ": worker/fixture/socket retired PASS\n";
+    }
+}
+
 void scheduler_regressions(const TaskIds& baseline, std::size_t fds) {
     {
         Scenario scenario("scheduler/startup-held-manual-heartbeat-drop");
@@ -649,12 +703,18 @@ int main(int argc, char** argv) {
         const auto baseline = runtime_tasks();
         const auto fds = entries("/proc/self/fd");
         if (argc != 1) {
-            CHECK(argc == 2 && std::string_view(argv[1]) == "scheduler-regressions");
-            scheduler_regressions(baseline, fds);
+            CHECK(argc == 2);
+            const std::string_view mode = argv[1];
+            CHECK(mode == "scheduler-regressions" || mode == "idle-continuity-regression");
+            if (mode == "scheduler-regressions") scheduler_regressions(baseline, fds);
+            else idle_continuity(baseline, fds, true);
             return 0;
         }
         scheduler_regressions(baseline, fds);
-        success(); competition(); transitions(); heartbeat_faults(); negative_acknowledgements(); scheduling(); concurrency();
+        success(); competition(); transitions(); heartbeat_faults(); negative_acknowledgements(); scheduling();
+        idle_continuity(baseline, fds, false);
+        idle_continuity(baseline, fds, true);
+        concurrency();
         termination_and_hostile(); resources(baseline, fds); exhaustion(baseline, fds); return 0;
     } catch (const std::exception& e) {
         std::cerr << e.what() << "\nfixture cleanup: live devices after unwind=" << live_devices << '\n';

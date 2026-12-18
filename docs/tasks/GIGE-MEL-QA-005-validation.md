@@ -1,5 +1,9 @@
 # GIGE-MEL-QA-005 — GVCP qualification record
 
+Independent review subsequently found a distinct test-only idle observation
+defect. See [QA-005-R1](GIGE-MEL-QA-005-R1-validation.md) for the correction;
+the original campaign below does not close that finding.
+
 Starting `origin/main`: `9c67d674ae9b0ac8157777a0841c9c9762680293`, tree
 `e19c938f1f0657c0516297fb4cecf838614b1ee5` (PR #88, DEPLOY-003-R1).
 See the [design record](GIGE-MEL-QA-005-design.md). Local logs are retained in

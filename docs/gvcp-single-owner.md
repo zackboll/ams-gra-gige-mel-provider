@@ -25,6 +25,8 @@ no SDK adapter, MEL factory, navigation sink or profile module exposes it.
 For maintenance of `gvcp_single_owner`, see the [QA-005 design](tasks/GIGE-MEL-QA-005-design.md):
 keep exact wire-count and ownership-state cases separate from real lease and
 automatic scheduler tests; do not retry admission refusals to get a passing run.
+For idle continuity, use the [QA-005-R1 post-heartbeat gate](tasks/GIGE-MEL-QA-005-R1-design.md)
+as the observation boundary; do not wait for fixture traffic after the scheduler parks.
 
 Create validates a numeric 127/8 destination, nonzero port other than 3956, and
 finite positive policy durations. It constructs exactly one client/socket but
