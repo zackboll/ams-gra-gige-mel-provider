@@ -1,5 +1,6 @@
 #include "transport/controlled_gvcp.hpp"
 #include "transport/gvcp_wire.hpp"
+#include "gvcp_retirement.hpp"
 
 #include <algorithm>
 #include <array>
@@ -19,6 +20,7 @@
 
 namespace gv = gige_mel::controlled_gvcp;
 namespace wire = gv::wire;
+namespace retirement = gvcp_retirement;
 namespace gige_mel::controlled_gvcp::test {
 struct ClientBinding {
     static auto reuse(std::uint16_t remote, std::uint16_t local) {
@@ -68,6 +70,8 @@ struct Device {
     std::optional<Scheduled> withheld; // Under mutex; released only by the test barrier.
     sockaddr_in last_peer{};
     std::exception_ptr error;
+    std::atomic<pid_t> worker_tid{};
+    bool worker_returned{}; // Read only after join.
     std::jthread worker;
 
     static int socket_on_loopback(std::uint16_t& port_out) {
@@ -76,17 +80,34 @@ struct Device {
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         if (bind(s, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) { close(s); CHECK(false); }
         socklen_t size = sizeof(address);
-        CHECK(getsockname(s, reinterpret_cast<sockaddr*>(&address), &size) == 0);
-        CHECK(address.sin_addr.s_addr == htonl(INADDR_LOOPBACK));
+        if (getsockname(s, reinterpret_cast<sockaddr*>(&address), &size) != 0 ||
+            address.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) { close(s); CHECK(false); }
         port_out = ntohs(address.sin_port); return s;
     }
     explicit Device(std::vector<Mode> plan = {}) : modes(std::move(plan)) {
-        fd = socket_on_loopback(port); std::uint16_t ignored{}; rogue = socket_on_loopback(ignored);
-        worker = std::jthread([this](std::stop_token stop) {
-            try { run(stop); } catch (...) { std::lock_guard lock(mutex); error = std::current_exception(); changed.notify_all(); }
-        });
+        fd = socket_on_loopback(port);
+        try {
+            std::uint16_t ignored{};
+            rogue = socket_on_loopback(ignored);
+            worker = std::jthread([this](std::stop_token stop) {
+                worker_tid = gettid();
+                try { run(stop); } catch (...) { std::lock_guard lock(mutex); error = std::current_exception(); changed.notify_all(); }
+                worker_returned = true;
+            });
+        } catch (...) {
+            if (rogue >= 0) close(rogue);
+            close(fd);
+            throw;
+        }
     }
-    ~Device() { worker.request_stop(); worker.join(); close(rogue); close(fd); }
+    ~Device() { stop(); }
+    void stop() {
+        worker.request_stop();
+        if (worker.joinable()) worker.join();
+        if (rogue >= 0) { close(rogue); rogue = -1; }
+        if (fd >= 0) { close(fd); fd = -1; }
+    }
+    bool retired() const { return !worker.joinable() && worker.get_stop_token().stop_requested() && worker_returned; }
     void wait_commands(std::size_t n) {
         std::unique_lock lock(mutex);
         CHECK(changed.wait_for(lock, 1s, [&] { return commands.size() >= n || error; }));
@@ -344,9 +365,8 @@ void cancellation_and_late() {
               << std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()
               << " commands=1; late/duplicate ACKs cannot satisfy later IDs PASS\n";
 }
-std::size_t entries(const char* path) {
-    return static_cast<std::size_t>(std::distance(std::filesystem::directory_iterator(path), std::filesystem::directory_iterator{}));
-}
+using retirement::entries;
+using retirement::TaskIds;
 std::set<int> socket_fds() {
     std::set<int> result;
     for (const auto& entry : std::filesystem::directory_iterator("/proc/self/fd")) {
@@ -356,27 +376,52 @@ std::set<int> socket_fds() {
     }
     return result;
 }
-void concurrency_and_resources() {
+void concurrency_and_resources(const TaskIds& baseline, std::size_t baseline_fds) {
+    retirement::require_checked(baseline, baseline_fds, "concurrency before fixture", 0, gv::Clock::now());
     Device server({Mode::pending}); auto c = client(server); std::stop_source stop;
-    std::jthread first([&] { auto r = c->read_register(0, budget(1s, stop.get_token())); CHECK(!r); });
-    server.wait_commands(1);
-    std::vector<std::jthread> callers;
-    std::atomic<int> busy{};
-    for (int i = 0; i < 16; ++i) callers.emplace_back([&] {
-        auto r = c->read_register(4, budget(50ms)); if (!r && r.error().code == gv::ErrorCode::busy && !r.error().transmitted) ++busy;
+    auto live = baseline;
+    pid_t first_tid{};
+    gv::Result<std::uint32_t> first_result = gv::Failure{gv::ErrorCode::io};
+    std::jthread first([&](std::stop_token unwind) {
+        std::stop_callback cancel_on_unwind(unwind, [&] { stop.request_stop(); });
+        first_tid = gettid();
+        first_result = c->read_register(0, budget(1s, stop.get_token()));
     });
-    callers.clear(); CHECK(busy == 16); CHECK(server.count() == 1);
+    server.wait_commands(1);
+    const auto fixture_tid = server.worker_tid.load();
+    CHECK(fixture_tid > 0 && live.insert(fixture_tid).second);
+    std::array<pid_t, 16> caller_tids{};
+    std::atomic<int> busy{};
+    {
+        std::vector<std::jthread> callers;
+        for (auto& tid : caller_tids) callers.emplace_back([&, slot = &tid] {
+            *slot = gettid();
+            auto r = c->read_register(4, budget(50ms));
+            if (!r && r.error().code == gv::ErrorCode::busy && !r.error().transmitted) ++busy;
+        });
+        for (auto& caller : callers) caller.join();
+    }
+    CHECK(busy == 16); CHECK(server.count() == 1);
     stop.request_stop(); first.join();
+    const auto joined_at = gv::Clock::now();
+    CHECK(!first_result && first_result.error().code == gv::ErrorCode::cancelled && first_result.error().transmitted);
+    TaskIds joined(caller_tids.begin(), caller_tids.end());
+    joined.insert(first_tid);
+    CHECK(!joined.contains(0));
+    constexpr std::size_t fixture_and_client_fds = 3; // Two fixture UDP sockets and one client.
+    const auto fds = baseline_fds + fixture_and_client_fds;
+    retirement::require_checked(live, fds, "concurrent callers joined", 0, joined_at, joined, fixture_tid,
+                                stop.stop_requested() && !first.joinable());
     std::set<unsigned> ids;
     for (int i = 0; i < 20; ++i) CHECK(c->write_register(4, static_cast<std::uint32_t>(i), budget()));
     { std::lock_guard lock(server.mutex); for (const auto& b : server.commands) CHECK(ids.insert(get16(b, 6)).second); }
     CHECK(server.count() == 21);
-    // Observe /proc descriptors, local endpoint and thread count, not a public native handle.
-    auto fds = entries("/proc/self/fd"), threads = entries("/proc/self/task");
+    // Use the known fixture worker plus the pre-fixture runtime baseline.
+    // A threadless client creation has no join and gets no observation grace.
     for (int i = 0; i < 20; ++i) {
         auto existing = socket_fds();
-        auto created = client(server); CHECK(entries("/proc/self/fd") == fds + 1);
-        CHECK(entries("/proc/self/task") == threads);
+        auto created = client(server);
+        retirement::require_checked(live, fds + 1, "client created", i + 1, gv::Clock::now(), {}, fixture_tid);
         auto current = socket_fds(); std::vector<int> added;
         std::set_difference(current.begin(), current.end(), existing.begin(), existing.end(), std::back_inserter(added));
         CHECK(added.size() == 1); int descriptor = added[0];
@@ -388,19 +433,121 @@ void concurrency_and_resources() {
         CHECK(address.sin_port != 0); created.reset();
         CHECK(fcntl(descriptor, F_GETFD) == -1 && errno == EBADF);
     }
-    CHECK(entries("/proc/self/fd") == fds); CHECK(entries("/proc/self/task") == threads);
+    retirement::require_checked(live, fds, "20 client sockets closed", 20, gv::Clock::now(), {}, fixture_tid);
     std::uint16_t unused{}; int socket = Device::socket_on_loopback(unused); close(socket);
     auto absent = gv::Client::create("127.0.0.1", unused); CHECK(absent);
     auto start = gv::Clock::now(); auto r = absent.value()->read_register(0, budget(40ms));
     CHECK(!r && gv::Clock::now() - start < 250ms);
-    std::cout << "16 concurrent callers busy/no-send; 21 unique command IDs; 20 socket lifetimes fd delta=0 thread delta=0; absent server bounded PASS\n";
+    absent.value().reset();
+    c.reset();
+    const int fd = server.fd, rogue = server.rogue;
+    server.stop();
+    const auto retired_at = gv::Clock::now();
+    CHECK(fcntl(fd, F_GETFD) == -1 && errno == EBADF);
+    CHECK(fcntl(rogue, F_GETFD) == -1 && errno == EBADF);
+    retirement::require_checked(baseline, baseline_fds, "fixture sockets closed and worker joined", 0,
+                                retired_at, {fixture_tid}, fixture_tid, server.retired());
+    CHECK(server.count() == 21); // Also surface unexpected errors from the worker.
+    std::cout << "retired fixture-tid=" << fixture_tid << " sockets=" << fd << ',' << rogue
+              << " caller-tids=";
+    for (auto tid : joined) std::cout << tid << ',';
+    std::cout << " runtime-tids=";
+    for (auto tid : baseline) std::cout << tid << ',';
+    std::cout << " baseline-fds=" << baseline_fds << '\n';
+    std::cout << "16 concurrent callers busy/no-send; 21 unique command IDs; 20 socket lifetimes; absent server bounded; "
+                 "controlled GVCP exact TIDs and FDs restored PASS\n";
 }
+void retirement_controls(const TaskIds& baseline, std::size_t fds) {
+    using retirement::Mismatch;
+    const auto reject = [](Mismatch reason, auto check) {
+        try { check(); } catch (const retirement::RetirementError& e) {
+            CHECK(e.reason == reason);
+            std::cout << "negative control: " << e.what() << '\n';
+            return;
+        }
+        CHECK(false);
+    };
+
+    // Throw while real resources are held. The negative control must unwind
+    // the fixture instead of retiring it in the check or the catch block.
+    pid_t joined_tid{};
+    reject(Mismatch::worker, [&] {
+        Device held;
+        auto c = client(held);
+        CHECK(c->read_register(0, budget()));
+        joined_tid = held.worker_tid.load();
+        CHECK(joined_tid > 0 && held.worker.joinable());
+        retirement::require_checked(baseline, fds + 3, "held fixture worker", 0, gv::Clock::now(),
+                                    {}, joined_tid, held.retired());
+    });
+    retirement::require_checked(baseline, fds, "held worker failure unwound", 0, gv::Clock::now(), {joined_tid});
+
+    reject(Mismatch::descriptors, [&] {
+        Device d;
+        auto retained_client = client(d);
+        CHECK(retained_client->read_register(0, budget()));
+        joined_tid = d.worker_tid.load();
+        d.stop();
+        CHECK(d.retired());
+        retirement::require_checked(baseline, fds, "held client descriptor", 0, gv::Clock::now(), {joined_tid});
+    });
+    retirement::require_checked(baseline, fds, "descriptor failure unwound", 0, gv::Clock::now(), {joined_tid});
+
+    // Keep a real live TID but replace it in the expected set with an absent
+    // ID. Equal counts must not allow the unexpected worker into the baseline.
+    reject(Mismatch::identity, [&] {
+        Device d;
+        auto c = client(d);
+        CHECK(c->read_register(0, budget()));
+        joined_tid = d.worker_tid.load();
+        auto expected = baseline;
+        CHECK(expected.insert(0).second); // No user task has TID 0.
+        CHECK(retirement::task_ids().size() == expected.size());
+        retirement::require_checked(expected, fds + 3, "equal-count wrong identity", 0, gv::Clock::now());
+    });
+    retirement::require_checked(baseline, fds, "identity failure unwound", 0, gv::Clock::now(), {joined_tid});
+
+    // Deterministic samples for the same observation loop used against /proc.
+    // The extra identity is from the real joined fixture above, never a live
+    // worker. The fake clock exercises the exact deadline without host delays.
+    auto extra = baseline;
+    CHECK(extra.insert(joined_tid).second);
+    const auto boundary = gv::Clock::now();
+    auto now = boundary;
+    int samples = 0, sleeps = 0;
+    const auto may_wait = [&](const TaskIds& actual) {
+        return retirement::only_joined_extras(baseline, {joined_tid}, actual);
+    };
+    const auto clock = [&] { return now; };
+    const auto sleep = [&](auto at) { CHECK(at > now); now = at; ++sleeps; };
+    CHECK(retirement::observe(baseline, boundary, [&] { return ++samples == 1 ? extra : baseline; },
+                              may_wait, clock, sleep) == baseline);
+    CHECK(samples == 2 && sleeps == 1);
+    now = boundary;
+    CHECK(retirement::observe(baseline, boundary, [&] { return extra; }, may_wait, clock, sleep) == extra);
+    CHECK(now - boundary == retirement::observation_limit);
+    CHECK(!retirement::only_joined_extras(baseline, {}, extra)); // Cannot rebase on the extra task.
+    std::cout << "retirement controls: known post-join observation converges; persistent joined TID reaches 20 ms bound; "
+                 "live worker, descriptor, equal-count identity rejected and unwound PASS\n";
+}
+
 int main(int argc, char** argv) {
     try {
         CHECK(argc == 2);
         if (std::string(argv[1]) == "parser") parser();
         else if (std::string(argv[1]) == "stale_session") stale_session_ack();
-        else { success_and_validation(); deadlines(); cancellation_and_late(); concurrency_and_resources(); }
+        else {
+            CHECK(std::string_view(argv[1]) == "loopback" || std::string_view(argv[1]) == "retirement-controls");
+            const auto baseline = retirement::runtime_tasks();
+            const auto fds = entries("/proc/self/fd");
+            retirement_controls(baseline, fds);
+            if (std::string_view(argv[1]) == "loopback") {
+                // Run the explicit retirement boundary before the other
+                // scenarios can contribute any recently joined task entries.
+                concurrency_and_resources(baseline, fds);
+                success_and_validation(); deadlines(); cancellation_and_late();
+            }
+        }
         return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

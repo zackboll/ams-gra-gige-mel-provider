@@ -1,6 +1,7 @@
 #include "gvcp_control_owner.hpp"
 
 #include <algorithm>
+#include <condition_variable>
 
 namespace gige_mel::controlled_gvcp {
 namespace {
@@ -69,10 +70,9 @@ Status ControlOwner::acquire(TransactionOptions options) {
         if (!identity) return reject(identity.error(), true);
         if (identity.value() != 1) return reject(refusal(), true);
         lease_end_ = started + policy_.lease;
-        next_heartbeat_ = started + policy_.interval;
+        next_heartbeat_.store(started + policy_.interval); // Visible to the worker it starts.
         state_ = OwnerState::Owned;
         worker_ = std::jthread([this](std::stop_token stop) { scheduler(stop); });
-        changed_.notify_all();
         return claim;
     } catch (...) {
         state_ = OwnerState::OutcomeUnresolved; outcome_ = CloseOutcome::unresolved;
@@ -100,8 +100,7 @@ Status ControlOwner::refresh(TransactionOptions options) {
     }
     // A privilege bit alone cannot establish identity. This is fixture-only proof.
     lease_end_ = started + policy_.lease;
-    next_heartbeat_ = started + policy_.interval;
-    changed_.notify_all();
+    next_heartbeat_.store(started + policy_.interval);
     return Receipt{};
 }
 
@@ -159,20 +158,37 @@ Status ControlOwner::write_memory(std::uint32_t a, std::span<const std::byte> b,
     return operation(o, [&](TransactionOptions t) { return client_->write_memory(a, b, t); });
 }
 void ControlOwner::scheduler(std::stop_token stop) {
+    // QA-005: timing waits use a private lock and never hold the operation
+    // lock, so scheduler bookkeeping cannot make an uncontended call return
+    // busy. The operation lock is taken only for a due heartbeat, and every
+    // ownership decision is rechecked under it. Owned is never re-entered, so
+    // leaving Owned ends the scheduler (previously it idled until stop). The
+    // stop token wakes the timed wait; no notification can be lost.
+    // Test seam only: production never installs a probe. It runs without any lock.
+    auto probe = [&](test::SchedulerPoint point) { if (scheduler_probe_) scheduler_probe_(point, stop); };
     try {
-        std::unique_lock lock(mutex_);
+        std::mutex timing_mutex;
+        std::condition_variable_any timing;
         while (!stop.stop_requested()) {
-            if (state_ != OwnerState::Owned) {
-                changed_.wait(lock, [&] { return stop.stop_requested() || state_ == OwnerState::Owned; });
-                continue;
+            probe(test::SchedulerPoint::cycle_start);
+            const auto due = next_heartbeat_.load();
+            {
+                std::unique_lock timing_lock(timing_mutex);
+                timing.wait_until(timing_lock, stop, due, [] { return false; });
             }
-            if (changed_.wait_until(lock, next_heartbeat_, [&] { return stop.stop_requested(); })) break;
-            if (closing_) break;
-            if (state_ != OwnerState::Owned) continue;
+            if (stop.stop_requested()) break;
+            // next_heartbeat_ only moves forward; an explicit heartbeat may have deferred it.
+            if (due != next_heartbeat_.load()) continue;
+            probe(test::SchedulerPoint::due_reached);
+            std::unique_lock lock(mutex_);
+            if (stop.stop_requested() || closing_ || state_ != OwnerState::Owned) break;
             if (Clock::now() >= lease_end_) {
-                state_ = OwnerState::ControlLost; outcome_ = CloseOutcome::control_lost; continue;
+                state_ = OwnerState::ControlLost; outcome_ = CloseOutcome::control_lost; break;
             }
+            // A heartbeat completed while waiting already rescheduled; do not act on stale timing.
+            if (due != next_heartbeat_.load()) continue;
             refresh({std::min(lease_end_, Clock::now() + policy_.command_budget), cancel_.get_token()});
+            if (state_ != OwnerState::Owned) break;
         }
     } catch (...) {
         std::lock_guard lock(mutex_);
@@ -185,7 +201,7 @@ CloseOutcome ControlOwner::shutdown() noexcept {
     cancel_.request_stop();
     try {
         std::lock_guard close_lock(close_mutex_);
-        { std::lock_guard lock(mutex_); worker_.request_stop(); changed_.notify_all(); }
+        { std::lock_guard lock(mutex_); worker_.request_stop(); }
         if (worker_.joinable()) worker_.join();
         std::lock_guard lock(mutex_);
         if (state_ == OwnerState::Closed) return outcome_;
