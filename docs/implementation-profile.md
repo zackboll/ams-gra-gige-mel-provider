@@ -532,9 +532,28 @@ can interpret `FrameHeader::systemTime` across sensors or processes.
 ## Registered host memory and release
 
 Create buffers through this manager's `getBuffer`, initialize them with stable
-caller allocations, and register them on the disabled Image channel. The memory
+caller allocations, and register them on the disabled Image or source-admitted
+StackedImage channel. The memory
 belongs to the consumer throughout; a shared Buffer object does not own or pin
 the allocation supplied through `init`.
+
+C2, Health and Scheduling have no frame delivery pool. For both inherited
+buffer calls, apply the first matching rule:
+
+| Condition | Result |
+| --- | --- |
+| Provider callback reentry, Control unavailable, or channel detached | `Return::Fail`, even for a null argument |
+| Otherwise, attached C2, Health or Scheduling, enabled or disabled | `Return::NotSupported`, without inspecting or retaining the argument |
+| Otherwise, enabled Image or Stack | `Return::Fail` |
+| Disabled Image or Stack | Normal Host pool admission or removal; an outstanding delivery prevents removal |
+
+This is local provider precedence, not an upstream requirement for non-frame
+channels. C2/Scheduling formerly returned `BadPointer` for unregistration
+while disabled and `Fail` for both calls while enabled. A non-frame rejection
+does not change another channel's registration or release a held delivery.
+The consumer still owes explicit `Buffer::release()` before reuse, even after
+the frame channel stops or detaches. See the
+[before/after matrix](tasks/GIGE-MEL-SURFACE-002-design.md#beforeafter-matrix).
 
 Null, zero-size, too-small, overflowing-address-range, foreign-manager, duplicate,
 and overlapping registrations are rejected. Only exactly the Host flag is

@@ -14,6 +14,16 @@ See the <!-- subpage --> [responsibility matrix](camera-integration-boundary.md)
 integrated against installed headers today and what still needs an installed
 profile authoring contract.
 
+The common provider implements MEL buffer registration and unregistration.
+Only Image and source-admitted StackedImage accept consumer-owned Host frame
+destinations. C2, Health and Scheduling deliver commands/status/metadata, not
+frames; admitted handles return `Return::NotSupported` for both inherited
+calls, even if the buffer belongs to another channel. That does not move the
+registration or release a frame: the consumer must still call
+`Buffer::release()`. See [buffer results and precedence](implementation-profile.md#registered-host-memory-and-release).
+Supply real acquisition data and source leases through the backend; do not
+implement this generic pool or rejection logic in a camera adapter or profile.
+
 ## Backend guides
 
 - <!-- subpage --> [Native Deployment](native-deployment.md) — install the alternative factory and configure named instances and profiles.

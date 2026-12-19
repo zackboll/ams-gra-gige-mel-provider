@@ -17,7 +17,7 @@ management or buffer lifecycle. Track progress in the
 
 | Workstream | Priority | Outcome |
 | --- | --- | --- |
-| A — MEL surface completion | Highest | Complete generic validation, correlated responses, lifecycle and correctly behaving unsupported surfaces. Start with non-frame buffer semantics, configuration dispatch and Scheduling admission. |
+| A — MEL surface completion | Highest | Complete generic validation, correlated responses, lifecycle and correctly behaving unsupported surfaces. Non-frame buffer precedence is defined locally; continue with configuration dispatch and Scheduling admission. |
 | B — External camera integration | Highest | Document and qualify installed matched-C++ profile authoring, generic GenICam policy, an external profile example, and optional capabilities; keep private provider machinery private. |
 | C — Reference camera and production delivery | High | Resolve integration-start time and qualify ordinary exported-factory Image delivery on the purchased Cognex CIC-5000R first; justify any additional commercial camera. |
 | D — Documentation and examples | High | Develop and maintain an integrator guide; eventually compile and test its examples against the installed public package. |
@@ -30,6 +30,11 @@ large stress campaigns unrelated to changes. Existing capabilities and tests
 remain; no proprietary interface, ICD or implementation is on the critical path.
 
 ## Selected milestone history
+
+[SURFACE-002](tasks/GIGE-MEL-SURFACE-002-design.md) gives C2, Health and
+Scheduling the same no-buffer-pool rejection without changing Image/Stack Host
+ownership or acquisition. The upstream inherited scope and optional memory
+requirements remain open; this is not a MEL completeness classification upgrade.
 
 DEPLOY-004 records the standard native factory's fail-closed Image path without
 production integration-start time. Merged DEPLOY-005/R1 adds a separate uninstalled

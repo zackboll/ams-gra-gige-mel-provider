@@ -12,6 +12,10 @@ namespace gige_mel {
 namespace [[gnu::visibility("hidden")]] provider_detail {
 namespace {
 
+bool accepts_frame_buffers(ir::ChannelType type) {
+    return type == ir::ChannelType::IRSTImage || type == ir::ChannelType::StackedImage;
+}
+
 // Under the operations lock, after admission and before any source is opened.
 // Keep exception containment specific to the non-reentrant extension.
 backend::Result<backend::ImageFieldOfView> resolve_image_field_of_view(
@@ -112,9 +116,10 @@ ir::Return ChannelCore::registerBuffer(std::shared_ptr<ir::Buffer> buffer) {
     if (!control_pin) return ir::Return::Fail;
     std::lock_guard operation(runtime_->operations);
     if (is_detached()) return ir::Return::Fail;
-    if (type() == ir::ChannelType::HealthAndStatus) return ir::Return::NotSupported;
+    // Once the handle is admitted, a non-frame channel has no buffer pool
+    // regardless of enablement. Do not inspect or retain the argument.
+    if (!accepts_frame_buffers(type())) return ir::Return::NotSupported;
     if (enabled_) return ir::Return::Fail;
-    if (type() != ir::ChannelType::IRSTImage && type() != ir::ChannelType::StackedImage) return ir::Return::NotSupported;
     auto host = std::dynamic_pointer_cast<HostBuffer>(buffer);
     if (!host) return ir::Return::BadPointer;
     if (buffers_.size() >= runtime_->settings.maximum_registered_buffers) return ir::Return::Fail;
@@ -144,7 +149,7 @@ ir::Return ChannelCore::unregisterBuffer(std::shared_ptr<ir::Buffer> buffer) {
     if (!control_pin) return ir::Return::Fail;
     std::lock_guard operation(runtime_->operations);
     if (is_detached()) return ir::Return::Fail;
-    if (type() == ir::ChannelType::HealthAndStatus) return ir::Return::NotSupported;
+    if (!accepts_frame_buffers(type())) return ir::Return::NotSupported;
     if (enabled_) return ir::Return::Fail;
     const auto found = std::find(buffers_.begin(), buffers_.end(), buffer);
     if (found == buffers_.end()) return ir::Return::BadPointer;

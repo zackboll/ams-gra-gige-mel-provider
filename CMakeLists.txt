@@ -270,6 +270,13 @@ if(BUILD_TESTING)
   add_executable(provider_task_tests tests/provider_task_tests.cpp)
   target_link_libraries(provider_task_tests PRIVATE gige_mel_provider gige_mel_backend gige_mel_build_options Threads::Threads)
   add_test(NAME provider_task_scheduling COMMAND provider_task_tests)
+
+  add_executable(provider_buffer_contract_tests tests/provider_buffer_contract_tests.cpp)
+  target_link_libraries(provider_buffer_contract_tests PRIVATE gige_mel_provider gige_mel_backend
+    gige_mel_build_options Threads::Threads)
+  add_test(NAME provider_non_frame_buffers COMMAND provider_buffer_contract_tests matrix)
+  add_test(NAME provider_frame_buffer_isolation COMMAND provider_buffer_contract_tests isolation)
+  set_tests_properties(provider_non_frame_buffers provider_frame_buffer_isolation PROPERTIES TIMEOUT 30)
   set_tests_properties(provider_task_scheduling PROPERTIES TIMEOUT 30)
   add_executable(public_task_consumer tests/install_task_consumer/main.cpp tests/install_task_consumer/fixture.cpp)
   target_link_libraries(public_task_consumer PRIVATE gige_mel_provider gige_mel_backend gige_mel_build_options Threads::Threads)

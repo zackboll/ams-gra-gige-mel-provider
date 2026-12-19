@@ -58,15 +58,17 @@ public:
      * capacity, exactly the Host flag, and no owner or outstanding delivery.
      * @note Under operations, enforce the pool limit and reject overlapping
      * reserved ranges, even when the other buffer is no longer registered.
-     * @return Success after binding; Fail on lifecycle/context, capacity of the
-     * pool or overlap/in-use rejection, BadPointer for identity/size errors,
-     * NotSupported for unsupported flags or non-acquisition registration.
+     * @return Fail for reentry, unavailable Control or detach. For an attached
+     * non-frame channel, NotSupported without inspecting the buffer or enabled
+     * state. Otherwise Success after binding; Fail for enabled/full/overlapping
+     * or in-use, BadPointer for identity/size errors, NotSupported for flags.
      * Allocation failure during insertion unbinds the candidate and propagates.
      */
     ir::Return registerBuffer(std::shared_ptr<ir::Buffer> buffer) override;
     /// Under operations, remove a registered buffer only when disabled and
-    /// available. Fail for reentry/closing/detached/enabled or outstanding use;
-    /// BadPointer for a nonmember, NotSupported for Health. Does not release data.
+    /// available. Same handle and non-frame precedence as registerBuffer; for a
+    /// frame channel, Fail if enabled or outstanding, BadPointer for a nonmember.
+    /// Does not release data.
     ir::Return unregisterBuffer(std::shared_ptr<ir::Buffer> buffer) override;
     /** @brief Start the attachment, aligning worker state with the current configuration.
      * Image and Stack are mutually exclusive; different Images can share a
