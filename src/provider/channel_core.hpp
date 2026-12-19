@@ -129,7 +129,7 @@ protected:
      * submitting thread has not yet reached consumer code.
      */
     template <class T> void admit_callback(const Callback<T>& callback) {
-        if (callback) { std::lock_guard lock(callback_mutex_); ++active_metadata_callbacks_; }
+        if (callback) { std::lock_guard lock(callback_mutex_); admit_callback_locked(callback); }
     }
     /** @brief Dispatch inline with a thread-local guard and scoped reservation.
      * @param callback Borrowed stable callable (usually copied under callback_mutex_).
@@ -185,9 +185,8 @@ protected:
     ConfigurationOutcome configure_timing_locked(const backend::ImageTimingSnapshot& requested);
 
     /// Parse a complete schema-v1 snapshot, serialize configuration, then prepare
-    /// a ready Return or error future and attempt inline C2 status dispatch.
-    /// Reentry, closing and detached rejection send no status. Detach may suppress
-    /// a status not yet admitted; the future is authoritative.
+    /// a ready Return or error future and reserve any registered C2 status before
+    /// unlocking. Reentry, closing and detached rejection send no status.
     mel::RequestFor<ir::Return> config_set(const ir::ConfigSetCommand& command);
 
     /// Apply a complete staring command (zero stages), not a partial update.
@@ -195,17 +194,11 @@ protected:
     /// schedule execution. The typed reply echoes command ID, leaves size zero
     /// (no wire format), and uses a steady-clock nanosecond response timestamp.
     /// Returns a typed reply, possibly commandSuccess=false, or an error future.
-    /// After unlocking and preparing the result, attempt the Image response first
-    /// (even for a C2 submission), then submitting-channel status. Error-only
-    /// outcomes omit the Image reply; admission at dispatch may lose to detach.
+    /// Reserve applicable callbacks under operations after preparing the result.
+    /// After unlocking, deliver the Image response first (even for a C2 submission),
+    /// then submitting C2 status. Error-only outcomes omit the Image reply.
     mel::RequestFor<ir::CameraCommandResp> camera_command(const ir::CameraCommand& command);
 
-    /// Route a typed camera reply on the selected Image attachment. Default no-op;
-    /// called outside operation/state locks with recipient pinned.
-    virtual void on_camera_reply(const ir::CameraCommandResp&);
-    /// Route correlated C2 status outside operation/state locks. Default no-op;
-    /// hook may synchronously dispatch to the registered consumer.
-    virtual void on_command_status(const ir::CommandStatus&);
     /// Open acquisition-associated auxiliary work with operations held, before
     /// launching the frame worker. Default succeeds without work; false fails enable.
     virtual bool start_auxiliary_locked();
@@ -216,8 +209,21 @@ protected:
     std::shared_ptr<Runtime> runtime_;
     ir::Config config_;
     std::mutex callback_mutex_;
+    Callback<ir::CommandStatus> status_callback_; // Installed by C2 only.
+    Callback<ir::CameraCommandResp> camera_callback_; // Installed by legacy Image only.
 
 private:
+    template <class T> void admit_callback_locked(const Callback<T>& callback) noexcept {
+        if (callback) ++active_metadata_callbacks_;
+    }
+    struct ConfigurationCallbacks {
+        Callback<ir::CommandStatus> status;
+        Callback<ir::CameraCommandResp> camera;
+    };
+    // Under operations with attached participants pinned and all payloads and
+    // the future prepared. Snapshot both slots before reserving either, so a
+    // failing std::function copy cannot strand the other recipient's count.
+    ConfigurationCallbacks reserve_configuration_callbacks(ChannelCore* image);
     // Control coordinates device-wide Standby, with operations held.
     friend class ControlImpl;
     void close_image_admission_locked();

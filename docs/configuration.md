@@ -244,28 +244,63 @@ Upstream does not require status for these optional families. This is a
 implement calibration, camera protection, erase or tracking. See the
 [GIGE-MEL-042 design](tasks/GIGE-MEL-042-design.md).
 
-C2 CameraCommand delivers Image response metadata first (when there is a
-completed response object), then C2 status. Each dispatch follows its channel's
-admission rules. Futures are prepared before consumer code runs. Callbacks run
-on the submitting thread outside operation/state locks; exceptions are contained,
-increment callback-failure diagnostics, and cannot alter the determined result.
-Strong Control/channel references survive result preparation and dispatch.
+### Configuration response ordering
 
-The first valid registration succeeds, empty returns BadPointer, duplicate returns
-Fail, and registration from any provider callback or on a detached channel fails.
+The pinned overloads define the future types and separate callback registrations;
+the response routing, reservation and ordering below are provider policy.
+
+| Submission | Ready future with | With a registered C2 slot | With a registered legacy Image slot |
+| --- | --- | --- | --- |
+| C2 ConfigSet (either schema) | `Return` or mapped error | One terminal `CommandStatus` on the submitting C2 | None |
+| C2 CameraCommand | `CameraCommandResp` or mapped error | One terminal `CommandStatus` on the submitting C2 | Same typed response on the attached legacy Image, before C2 status; none for error-only results |
+| Image CameraCommand | `CameraCommandResp` or mapped error | None | Same typed response on the submitting legacy Image; none for error-only results |
+
+The table covers ordinary outcomes once the submitting attachment passes
+lifecycle admission. Schema, capability and acquisition/fence rejections can
+still yield a terminal C2 status. Callback reentry, unavailable Control or a
+detached submitter reject before admission and emit neither callback. An Image
+recipient detached before a C2 submission does not prevent the command itself.
+Echo the originating `uint32_t commandID` exactly; these requests and response
+types have no separate request ID. Callback arguments identify the receiving
+attachment; a ConfigSet future belongs to its originating invocation and has no
+ID field. The provider does not allocate IDs or deduplicate them.
+
+`lifecycle admission → validate → apply/read back if applicable → prepare future and reserve responses → unlock → deliver Image, then C2 (if reserved) → return future`
+
+Apply, readback and reservation are serialized with detach. Once the operation
+mutex is released, detach of each recipient closes new admission and drains that
+recipient's reservations, including callbacks not yet entered. It does not cancel
+the transaction or consume another channel's obligation. Disable does not close
+configuration response admission. Strong scoped pins keep the submitter, any
+reserved Image recipient, and Control alive for synchronous dispatch; releasing
+the last external Control reference does not cancel either response.
+
+Callbacks run on the submitting thread outside the dispatch path's locks.
+Independent submissions can publish concurrently; serialization of device work
+does not imply order across submissions. Callback arguments are borrowed for the
+duration of the call. Consumer exceptions are contained and counted once per
+throwing invocation; they cannot alter the result or suppress another reserved
+response. If result or callback-copy preparation itself throws, no response is
+reserved; the call may throw, and earlier device work is not rolled back. Legacy
+adapters are expected to report ordinary failures as `Result` values; a thrown
+legacy backend exception can escape before a result or readback is completed.
+
+The first valid registration on a supported attachment succeeds. Empty returns
+BadPointer, duplicate returns Fail, and registration from any provider callback or
+on a detached supported channel fails. There is no replacement, removal, initial
+publication or replay. A first registration present at reservation is eligible;
+registration after that point applies only to later reservations.
 Mutation from **any provider callback, including another provider instance**, is
 rejected before parsing or operation locking. The same applies to the five
 unsupported commands. Nested rejected sends emit no status, preventing recursive
 rejection callbacks. Ordinary commands work
 again after callbacks return or throw.
 
-Detach closes callback admission and drains already admitted callbacks. For the
-supported commands (ConfigSet, CameraCommand, BIT_Command, ModeCmd), a status
-not yet admitted may be suppressed by concurrent detach. No callback admission is
-reserved before acquiring the operation mutex. **For those commands the request
-future is authoritative across detach races; unconditional status delivery is not
-promised.** The five unsupported commands give the stronger guarantee described
-above.
+ModeCmd and the five unsupported C2 commands likewise reserve terminal status
+under the operation mutex. The separate software BIT profile retains its
+documented dispatch-time admission. A future, status publication and verified
+readback remain separate observations: notification alone is not proof of
+successful application, and rejected application is not evidence of rollback.
 
 ## Private parser and offline verification
 

@@ -521,18 +521,18 @@
           "symbol": "ImageChannelImpl::registerMetadataCallback(CameraCommandResp)"
         },
         {
-          "path": "src/provider/image_channel.cpp",
-          "symbol": "ImageChannelImpl::on_camera_reply"
+          "path": "src/provider/channel_core.cpp",
+          "symbol": "ChannelCore::camera_command"
         }
       ],
-      "behavior": "Single Image subscriber receives response, including acknowledged C2-origin reply when Image is attached.",
+      "behavior": "Single legacy Image subscriber receives the reserved typed reply from its own CameraCommand or a C2-originated CameraCommand routed to this attachment. Error-only outcomes emit no Image reply; detach drains reserved delivery.",
       "evidence": [
         {
           "path": "tests/provider_tests.cpp",
           "scenario": "metadata_callbacks_are_bounded_and_reentry_is_rejected",
           "result": "positive",
           "level": "SDK-free",
-          "demonstrates": "Checks exact request and command IDs, duplicate registration failure, and successful Image and C2 camera reply callback."
+          "demonstrates": "Checks communications request/command IDs, duplicate registration failure, and CameraCommand reply callbacks for both submission channels."
         },
         {
           "path": "tests/provider_backend_contract_tests.cpp",
@@ -540,6 +540,13 @@
           "result": "positive",
           "level": "SDK-free",
           "demonstrates": "Asserts successful future and correlated Image callback from each command channel, with exact backend readback."
+        },
+        {
+          "path": "tests/provider_configuration_response_tests.cpp",
+          "scenario": "detach_before_dispatch",
+          "result": "positive",
+          "level": "SDK-free",
+          "demonstrates": "For both submission channels, detach of the Image recipient drains a not-yet-entered correlated reply; later C2 requests do not publish to the retired Image."
         }
       ],
       "gap": null,

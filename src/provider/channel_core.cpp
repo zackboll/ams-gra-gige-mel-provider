@@ -523,6 +523,9 @@ void ChannelCore::detach_locked() {
     // drain. External detach must still wait for every admitted callback.
     if (!in_runtime_callback(runtime_.get())) {
         std::unique_lock lock(callback_mutex_);
+#if defined(GIGE_MEL_PROVIDER_TEST_SEAMS)
+        if (active_metadata_callbacks_ != 0) GIGE_MEL_CONFIGURATION_RESPONSE_SEAM(detach_waiting);
+#endif
         callback_cv_.wait(lock, [this] { return active_metadata_callbacks_ == 0; });
     }
     for (auto& buffer : buffers_) buffer->unbind();
@@ -672,6 +675,20 @@ ConfigurationOutcome ChannelCore::configure_timing_locked(const backend::ImageTi
     return outcome;
 }
 
+ChannelCore::ConfigurationCallbacks ChannelCore::reserve_configuration_callbacks(ChannelCore* image) {
+    ConfigurationCallbacks callbacks;
+    // Only this path takes two callback mutexes; always acquire the submitter
+    // first and only take the second mutex for the routed C2 -> Image reply.
+    std::lock_guard sender(callback_mutex_);
+    std::unique_lock<std::mutex> recipient;
+    if (image && image != this) recipient = std::unique_lock(image->callback_mutex_);
+    callbacks.status = status_callback_;
+    if (image) callbacks.camera = image->camera_callback_;
+    admit_callback_locked(callbacks.status);
+    if (image) image->admit_callback_locked(callbacks.camera);
+    return callbacks;
+}
+
 mel::RequestFor<ir::Return> ChannelCore::config_set(const ir::ConfigSetCommand& command) {
     // Must precede parsing, operation locks and callback admission, including
     // cross-provider callbacks: a rejection must not recursively send status.
@@ -680,10 +697,14 @@ mel::RequestFor<ir::Return> ChannelCore::config_set(const ir::ConfigSetCommand& 
     const auto control_pin = runtime_->control.load().lock();
     if (!control_pin) return failed<ir::Return>(mel::ErrorCode::InvalidState, "control is closing");
     const auto self = shared_from_this();
-    ConfigurationOutcome outcome;
+    GIGE_MEL_CONFIGURATION_RESPONSE_SEAM(before_admission);
+    mel::RequestFor<ir::Return> result;
+    ir::CommandStatus status;
+    ConfigurationCallbacks callbacks;
     {
         std::lock_guard operation(runtime_->operations);
         if (is_detached()) return failed<ir::Return>(mel::ErrorCode::InvalidState, "channel is detached");
+        ConfigurationOutcome outcome;
         if (runtime_->timing_device) {
             const auto parsed = parse_image_timing(command.getConfig());
             outcome = parsed ? configure_timing_locked(parsed.value()) : ConfigurationOutcome::failure(parsed.error());
@@ -692,10 +713,13 @@ mel::RequestFor<ir::Return> ChannelCore::config_set(const ir::ConfigSetCommand& 
             const auto parsed = parse_camera_config(command.getConfig());
             outcome = parsed ? configure_locked(parsed.value()) : ConfigurationOutcome::failure(parsed.error());
         }
+        result = outcome.error ? failed<ir::Return>(map_error(outcome.error->code), outcome.description)
+                               : ready(outcome.success ? ir::Return::Success : ir::Return::Fail);
+        status = outcome.status(command.getCommandID());
+        callbacks = reserve_configuration_callbacks(nullptr);
     }
-    auto result = outcome.error ? failed<ir::Return>(map_error(outcome.error->code), outcome.description)
-                                : ready(outcome.success ? ir::Return::Success : ir::Return::Fail);
-    on_command_status(outcome.status(command.getCommandID()));
+    GIGE_MEL_CONFIGURATION_RESPONSE_SEAM(before_dispatch);
+    invoke(callbacks.status, status, nullptr, true);
     return result;
 }
 
@@ -705,8 +729,11 @@ mel::RequestFor<ir::CameraCommandResp> ChannelCore::camera_command(const ir::Cam
     const auto control_pin = runtime_->control.load().lock();
     if (!control_pin) return failed<ir::CameraCommandResp>(mel::ErrorCode::InvalidState, "control is closing");
     const auto self = shared_from_this();
+    GIGE_MEL_CONFIGURATION_RESPONSE_SEAM(before_admission);
     std::shared_ptr<ChannelCore> image_recipient;
-    ConfigurationOutcome outcome;
+    mel::RequestFor<ir::CameraCommandResp> result;
+    ir::CommandStatus status;
+    ConfigurationCallbacks callbacks;
     ir::CameraCommandResp reply;
     reply.setCommandID(command.getCommandID());
     // size is left at zero: this C++ object has no specified serialized wire
@@ -714,8 +741,6 @@ mel::RequestFor<ir::CameraCommandResp> ChannelCore::camera_command(const ir::Cam
     {
         std::lock_guard operation(runtime_->operations);
         if (is_detached()) return failed<ir::CameraCommandResp>(mel::ErrorCode::InvalidState, "channel is detached");
-        if (runtime_->legacy_image)
-            image_recipient = product_ ? self : runtime_->legacy_image_channel.lock();
         backend::CameraConfiguration requested;
         requested.width = command.getWidth();
         requested.height = command.getHeight();
@@ -723,27 +748,28 @@ mel::RequestFor<ir::CameraCommandResp> ChannelCore::camera_command(const ir::Cam
         requested.offset_y = command.getRowOffset();
         requested.frame_rate_hz = command.getFrameRate();
         requested.exposure = command.getIntegrationTime();
-        outcome = configure_locked(requested,
+        const auto outcome = configure_locked(requested,
             command.getImageType() == ir::ImageType::Staring && command.getNumberOfStages() == 0);
+        if (outcome.error) result = failed<ir::CameraCommandResp>(map_error(outcome.error->code), outcome.description);
+        else {
+            reply.setCommandSuccess(outcome.success);
+            reply.setTimestamp(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()));
+            result = ready(reply);
+            if (runtime_->legacy_image) image_recipient = product_ ? self : runtime_->legacy_image_channel.lock();
+        }
+        if (!product_) status = outcome.status(command.getCommandID()); // C2 only.
+        callbacks = reserve_configuration_callbacks(image_recipient.get());
+        // With operations held, Control still owns the attached Image. Drop an
+        // unused pin here, without destroying any attachment before dispatch.
+        if (!callbacks.camera) image_recipient.reset();
     }
-    if (outcome.error) {
-        auto result = failed<ir::CameraCommandResp>(map_error(outcome.error->code), outcome.description);
-        on_command_status(outcome.status(command.getCommandID()));
-        return result;
-    }
-    reply.setCommandSuccess(outcome.success);
-    reply.setTimestamp(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()));
-    auto result = ready(reply);
-    // Camera responses are an Image callback even when C2 submitted the
-    // command. No operation/state locks are held across user code.
-    if (image_recipient) image_recipient->on_camera_reply(reply);
-    on_command_status(outcome.status(command.getCommandID()));
+    GIGE_MEL_CONFIGURATION_RESPONSE_SEAM(before_dispatch);
+    // Dispatch the reserved Image reply first, including on C2 submission.
+    if (image_recipient) image_recipient->invoke(callbacks.camera, reply, nullptr, true);
+    invoke(callbacks.status, status, nullptr, true);
     return result;
 }
-
-void ChannelCore::on_camera_reply(const ir::CameraCommandResp&) {}
-
-void ChannelCore::on_command_status(const ir::CommandStatus&) {}
 
 bool ChannelCore::start_auxiliary_locked() { return true; }
 

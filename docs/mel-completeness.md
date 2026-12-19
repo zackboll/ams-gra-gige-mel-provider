@@ -53,7 +53,7 @@ unmet; its count does not certify the overall profile.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | Alternate factory | 0 | 0 | 0 | 0 | 0 | 0 | 21 | 7 | — |
 | Buffer | 10 | 10 | 0 | 0 | 0 | 0 | 0 | 0 | SDK-free 9, controlled 1 |
-| C2 | 16 | 1 | 2 | 5 | 8 | 0 | 0 | 0 | SDK-free 16, controlled 2 |
+| C2 | 16 | 2 | 2 | 4 | 8 | 0 | 0 | 0 | SDK-free 16, controlled 2 |
 | Channel | 9 | 5 | 2 | 2 | 0 | 0 | 0 | 0 | SDK-free 9, controlled 4 |
 | Control | 6 | 4 | 1 | 1 | 0 | 0 | 0 | 0 | SDK-free 6, controlled 4 |
 | Factories | 4 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | SDK-free 3, controlled 3 |
@@ -63,10 +63,10 @@ unmet; its count does not certify the overall profile.
 | Scheduling | 12 | 2 | 0 | 5 | 5 | 0 | 0 | 0 | SDK-free 9 |
 | StackedImage | 3 | 1 | 1 | 0 | 1 | 0 | 2 | 0 | SDK-free 3 |
 | Track | 7 | 0 | 0 | 0 | 0 | 7 | 0 | 0 | — |
-| **Total** | 94 | 30 | 8 | 22 | 24 | 10 | 24 | 7 | SDK-free 76, controlled 15, physical 1 |
+| **Total** | 94 | 31 | 8 | 21 | 24 | 10 | 24 | 7 | SDK-free 76, controlled 15, physical 1 |
 
-- **Functional:** 38/94 = **40.4%**.
-- **Surface:** 62/94 = **66.0%**.
+- **Functional:** 39/94 = **41.5%**.
+- **Surface:** 63/94 = **67.0%**.
 
 Applicable rows with no cited contract test (16):
 

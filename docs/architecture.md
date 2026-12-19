@@ -461,8 +461,11 @@ Errors raised inside worker or consumer callbacks must not terminate the process
 C2 ConfigSet and both CameraCommand entry points reuse one internal typed,
 callback-free transaction; ConfigSet does not synthesize a public CameraCommand.
 Per-request outcomes supply futures and C2 terminal status independently of
-global last-error diagnostics. Results are prepared before dispatch; C2
-CameraCommand's Image response precedes C2 status. The private SAX parser and
+global last-error diagnostics. Prepare results and snapshot/reserve applicable
+slots before releasing the runtime operation mutex. Detach drains those
+reservations even before consumer entry. The submitting thread holds no provider
+lock during dispatch; C2 CameraCommand's Image response precedes C2 status.
+The private SAX parser and
 precise schema/status contract are documented in [configuration](configuration.md).
 
 `CameraCommand` is a complete camera request, not a patch object: it has no partial-update mask. Its width, height, offsets, integration time, frame rate, image type, and stage/direction fields must receive an explicit profile interpretation. An unsupported scanning request must not be accepted as if it were a staring request. See [CameraCommand][camera-command].

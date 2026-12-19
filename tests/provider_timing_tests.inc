@@ -364,7 +364,9 @@ void stopped_transaction() {
     auto h = health_detail(f);
     CHECK(h["gige_mel.image_timing_state"] == "current" && h["gige_mel.image_timing.200.exposure_ns"] == "3000000");
     const auto generation = std::stoull(h["gige_mel.configuration_generation"]);
+    const auto before_responses = f.status_count();
     CHECK(is(f.send(UINT32_MAX, payload(20, 1'000'000, 2'000'000)), ir::Return::Success));
+    CHECK(f.status_count() == before_responses + 1);
     const auto s = f.last_status();
     CHECK(s.getCommandID() == UINT32_MAX && s.getState() == ir::CommandState::Accepted && s.getReasonDescription().empty());
     const auto native = f.native();
@@ -394,8 +396,10 @@ void failures_and_recovery() {
         Fixture f;
         f.init();
         f.timing->fault = fault;
+        const auto before_responses = f.status_count();
         const auto outcome = f.send(7, payload(20, 1'005'000, 2'000'000));
         CHECK(outcome == expected);
+        CHECK(f.status_count() == before_responses + 1);
         const auto s = f.last_status();
         CHECK(s.getCommandID() == 7 && s.getState() == ir::CommandState::Rejected);
         CHECK(s.getReasonDescription().find(text) != std::string::npos);
@@ -622,8 +626,12 @@ void acquisition_integration(bool whole_group) {
     else batch->unresolved = true;
     CHECK(c->disable() == ir::Return::Success);
     const auto writes = f.writes();
+    const auto before_rejections = f.status_count();
     CHECK(is(f.send(44, payload(25, 1'000'000, 2'000'000)), mel::ErrorCode::InvalidState));
     CHECK(is(f.send(45, payload(25, 1'000'000, 2'000'000)), mel::ErrorCode::InvalidState));
+    CHECK(f.status_count() == before_rejections + 2);
+    CHECK(f.last_status().getCommandID() == 45 && f.last_status().getState() == ir::CommandState::Rejected &&
+          f.last_status().getReasonID() == ir::CannotComply::StateOrSettings);
     CHECK(f.writes() == writes && c->enable() == ir::Return::Fail);
     h = health_detail(f);
     CHECK(h["gige_mel.acquisition_state"] == "retirement_unresolved");

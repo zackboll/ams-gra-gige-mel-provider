@@ -28,6 +28,12 @@ using UnsupportedStatusHook = void (*)(UnsupportedStatusPoint, void* context) no
 /// is borrowed, not owned. Pass nullptr to clear.
 void set_unsupported_status_hook(UnsupportedStatusHook hook, void* context) noexcept;
 
+// Calling thread only. Submission points run outside provider locks. The drain
+// point runs under the callback mutex: signal an observer, never block or reenter.
+enum class ConfigurationResponsePoint { before_admission, before_dispatch, detach_waiting };
+using ConfigurationResponseHook = void (*)(ConfigurationResponsePoint, void*) noexcept;
+void set_configuration_response_hook(ConfigurationResponseHook hook, void* context) noexcept;
+
 /// Gates on either side of Stack callback admission, with no provider mutex held.
 enum class StackPoint { before_admission, after_reservation };
 using StackHook = void (*)(StackPoint, void*) noexcept;

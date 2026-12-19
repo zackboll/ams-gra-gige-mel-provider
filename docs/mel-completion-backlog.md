@@ -26,15 +26,11 @@ non-frame Track/Instrumentation façades; no current attachment is implied.
 
 ### GIGE-MEL-SURFACE-003 — Correlated configuration responses
 
-**Next.** Covers `C2Channel.cb-CommandStatus` and Image
-`cb-CameraCommandResp` through both CameraCommand overloads and ConfigSet. Can
-proceed independently of buffer/task work. Compare configuration's current
-dispatch with the reserved C2 status path; wherever the chosen contract admits a
-response, reserve and drain it exactly once outside operation locks. Acceptance:
-deterministic SDK-free tests for detach-before/after-admission, future/typed
-response/error correlation, exceptions/reentry, actual readback and unchanged
-state on prevalidation failure. Preserve DEPLOY-005 and native configuration
-requirements; no schema, frame clock or acquisition rewrite.
+**Implemented.** Both CameraCommand overloads and ConfigSet reserve applicable
+subscribed responses before allowing detach, preserving typed errors, actual
+readback, and the separate BIT publication policy. See the
+[contract](configuration.md#configuration-response-ordering) and
+[design and ordering regression](tasks/GIGE-MEL-SURFACE-003-design.md).
 
 ### GIGE-MEL-SURFACE-004 — Scheduling admission, unsupported and retirement
 

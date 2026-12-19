@@ -1743,30 +1743,9 @@ void status_reentry_throw_and_detach() {
     CHECK(waited && drained == 1);
 }
 
-void status_suppression_and_lifetime_pins() {
-    Fixture fixture;
-    CallbackGate gate;
-    unsigned statuses = 0, image_completed = 0;
-    CHECK(fixture.c2->registerMetadataCallback(StatusCallback{[&](auto&, auto*) { ++statuses; }}) == ir::Return::Success);
-    CHECK(fixture.image->registerMetadataCallback(ImageReplyCallback{[&](auto&, auto*) {
-        gate.enter_and_wait();
-        // No mutation/status recursion from an Image response callback either.
-        expect_error(fixture.c2->send(config_command()), mel::ErrorCode::InvalidState);
-        ++image_completed;
-    }}) == ir::Return::Success);
-    auto sent = std::async(std::launch::async, [&] { return response(fixture.c2->send(camera_command())); });
-    gate.wait_for_entry();
-    // The Image callback has been admitted, but the C2 status has not. Detach
-    // must not wait for a prematurely reserved status admission.
-    auto detached = std::async(std::launch::async, [&] { return fixture.control->detachChannel(fixture.c2); });
-    const bool ready = detached.wait_for(100ms) == std::future_status::ready;
-    gate.open();
-    CHECK(sent.wait_for(750ms) == std::future_status::ready);
-    CHECK(sent.get()->getCommandSuccess());
-    CHECK(detached.wait_for(750ms) == std::future_status::ready);
-    CHECK(detached.get() == ir::Return::Success);
-    CHECK(ready && statuses == 0 && image_completed == 1);
-
+void status_callback_lifetime_pins() {
+    // The separate deterministic response test covers C2 detach while Image
+    // dispatch is held. Keep the final-owner release from inside status here.
     Fixture pinned;
     unsigned pinned_completed = 0;
     std::weak_ptr<ir::Control> weak_control = pinned.control;
@@ -2845,7 +2824,7 @@ int main(int argc, char** argv) {
         {"ConfigSet shared transaction and status ordering", config_transaction_status_and_ordering},
         {"configuration failures, readback and reason mapping", config_failure_readback_and_error_mapping},
         {"status reentry, exceptions and detach drain", status_reentry_throw_and_detach},
-        {"status suppression race and lifetime pins", status_suppression_and_lifetime_pins},
+        {"status callback lifetime pins", status_callback_lifetime_pins},
         {"unexpected stream stop and explicit recovery", unexpected_stop_is_a_fault_and_explicit_disable_recovers},
         {"requested cancellation before stopped result", requested_cancellation_precedes_stopped_result},
         {"transient receive timeouts continue acquisition", transient_receive_timeouts_allow_delivery},

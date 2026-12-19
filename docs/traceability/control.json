@@ -354,7 +354,7 @@
           "symbol": "ControlImpl::detachChannel"
         }
       ],
-      "behavior": "Retires owned channel, stops/joins publishers and closes callback admission without reclaiming consumer-held bytes.",
+      "behavior": "Retires owned channel, stops/joins publishers, closes callback admission and drains reservations without reclaiming consumer-held bytes.",
       "evidence": [
         {
           "path": "tests/provider_tests.cpp",
@@ -369,6 +369,13 @@
           "result": "positive",
           "level": "SDK-free",
           "demonstrates": "Checks in-flight metadata drains and later sends/registration fail."
+        },
+        {
+          "path": "tests/provider_configuration_response_tests.cpp",
+          "scenario": "detach_during_first_response",
+          "result": "positive",
+          "level": "SDK-free",
+          "demonstrates": "C2 detach drains status already reserved while the earlier Image callback is blocked, even if the Image callback throws."
         },
         {
           "path": "tests/native_qualification_consumer/main.cpp",

@@ -343,6 +343,12 @@ if(BUILD_TESTING)
   target_link_libraries(provider_status_admission_tests PRIVATE gige_mel_provider_test_seams gige_mel_backend
     gige_mel_build_options Threads::Threads)
   add_test(NAME provider_status_admission COMMAND provider_status_admission_tests)
+  add_executable(provider_configuration_response_tests tests/provider_configuration_response_tests.cpp
+    tests/support/contract_fixture_camera.cpp)
+  target_link_libraries(provider_configuration_response_tests PRIVATE gige_mel_provider_test_seams gige_mel_backend
+    gige_mel_build_options Threads::Threads)
+  add_test(NAME provider_configuration_response COMMAND provider_configuration_response_tests)
+  set_tests_properties(provider_configuration_response PROPERTIES TIMEOUT 30)
   add_executable(provider_stack_admission_tests tests/provider_stack_tests.cpp tests/join_observer.cpp)
   target_link_libraries(provider_stack_admission_tests PRIVATE gige_mel_provider_test_seams gige_mel_backend
     gige_mel_build_options Threads::Threads ${CMAKE_DL_LIBS})

@@ -272,6 +272,7 @@ public:
     be::CameraCapabilities capabilities() const override { return fixture_capabilities(); }
 
     be::Result<be::CameraConfiguration> configuration() const override {
+        ++shared_->observation->readbacks;
         std::lock_guard lock(shared_->mutex);
         if (shared_->closed) return fail(be::ErrorCode::disconnected, "contract fixture camera is logically closed");
         return shared_->configuration;
@@ -280,6 +281,7 @@ public:
     // Writes ROI, then rate, then exposure. Each group is validated just before
     // it is written, so a later rejection leaves earlier groups applied.
     be::Result<be::CameraConfiguration> apply(const be::CameraConfiguration& c) override {
+        ++shared_->observation->applies;
         std::lock_guard lock(shared_->mutex);
         if (shared_->closed) return fail(be::ErrorCode::disconnected, "contract fixture camera is logically closed");
         if (shared_->running) return fail(be::ErrorCode::invalid_state, "stop the contract fixture stream before applying configuration");

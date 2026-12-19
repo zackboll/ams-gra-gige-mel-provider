@@ -12,9 +12,9 @@ namespace [[gnu::visibility("hidden")]] provider_detail {
 
 /** @brief Control-plane commands for configuration, software BIT and bounded mode changes.
  * These commands require attachment, not C2 enable. Replies and correlated
- * terminal status can be synchronous; configuration/BIT status is admitted at
- * dispatch, whereas ModeCmd and admitted unsupported requests reserve it under
- * operations. Calibration, protection, erase/zeroize and system track input are
+ * terminal status is synchronous. Configuration, ModeCmd and admitted
+ * unsupported requests reserve it under operations; BIT admits at dispatch.
+ * Calibration, protection, erase/zeroize and system track input are
  * unadvertised and unsupported, as are calibration/protection output callbacks.
  */
 class C2ChannelImpl final : public ChannelCore, public ir::C2Channel {
@@ -84,7 +84,10 @@ public:
             { std::lock_guard lock(callback_mutex_); callback = bit_callback_; }
             invoke(callback, *payload);
         }
-        on_command_status(outcome.status(command.getCommandID()));
+        const auto status = outcome.status(command.getCommandID());
+        Callback<ir::CommandStatus> callback;
+        { std::lock_guard lock(callback_mutex_); callback = status_callback_; }
+        invoke(callback, status);
         return result;
     }
     /// Reject calibration catalogue requests with a typed Unsupported error and
@@ -310,13 +313,6 @@ private:
         invoke(callback, *payload);
         return ir::Return::Success;
     }
-    /// Snapshot the C2 status slot and attempt admission without the operation lock.
-    void on_command_status(const ir::CommandStatus& status) override {
-        Callback<ir::CommandStatus> callback;
-        { std::lock_guard lock(callback_mutex_); callback = status_callback_; }
-        invoke(callback, status);
-    }
-    Callback<ir::CommandStatus> status_callback_;
     Callback<mel::BIT_Configuration> catalogue_callback_;
     Callback<mel::BIT_Status> bit_callback_;
 };

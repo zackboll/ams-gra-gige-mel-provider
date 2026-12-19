@@ -657,7 +657,7 @@
         "condition": "No capability predicate on declaration",
         "current": "applies"
       },
-      "status": "partial",
+      "status": "supported",
       "availability": "C2 attachable",
       "metadata": {
         "enumerator": "CommandStatus",
@@ -669,8 +669,15 @@
           "symbol": "C2ChannelImpl::registerMetadataCallback(CommandStatus)"
         }
       ],
-      "behavior": "Correlated status for C2 CameraCommand, ConfigSet, BIT, Standby and explicit unsupported rejections; only one subscriber.",
+      "behavior": "Correlated terminal status for C2 CameraCommand, ConfigSet, software BIT, supported ModeCmd and explicit unsupported rejections. Single subscriber; configuration, Mode and unsupported status is reserved before detach, with BIT retaining dispatch-time admission.",
       "evidence": [
+        {
+          "path": "tests/provider_configuration_response_tests.cpp",
+          "scenario": "detach_before_dispatch",
+          "result": "positive",
+          "level": "SDK-free",
+          "demonstrates": "ConfigSet and CameraCommand preserve exact terminal status through C2 detach; independent Image reservations and Image-before-status ordering are maintained."
+        },
         {
           "path": "tests/provider_tests.cpp",
           "scenario": "config_transaction_status_and_ordering",
@@ -700,11 +707,9 @@
           "demonstrates": "All five unsupported commands reserve one correlated rejection; detach drains that reservation. Not successful command execution."
         }
       ],
-      "gap": "Extend status semantics with actual command coverage; Rejected is not positive execution evidence.",
+      "gap": null,
       "responsibility": "provider",
-      "gap_groups": [
-        "required-incomplete"
-      ]
+      "gap_groups": []
     },
     {
       "id": "C2Channel.cb-CalibrationConfiguration",
