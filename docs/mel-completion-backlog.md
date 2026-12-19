@@ -8,19 +8,25 @@ change against main; a semantic or hardware gate still applies where stated.
 
 ### GIGE-MEL-SURFACE-002 — Non-frame buffer contract
 
-**Next 1.** Covers `Channel.registerBuffer` and `Channel.unregisterBuffer`.
-Independent of hardware and other implementation tasks; confirm the inherited
-frame-only interpretation and error precedence with the profile owner. Keep
-Image/Stack Host behavior and define a consistent non-frame return for C2,
-Health and Scheduling (and future non-frame families); do not pretend to
-register or release a buffer. Acceptance: table-driven SDK-free cases for valid,
-null/foreign, enabled, detached and held buffers, plus retain/release, drain and
-existing sanitizer regressions. If upstream is silent, document local precedence
-and its limits rather than claiming conformance.
+Local provider behavior is implemented and covered by the
+[buffer contract and validation](tasks/GIGE-MEL-SURFACE-002-design.md).
+Image/Stack Host behavior is unchanged. C2, Health and Scheduling reject
+without touching the buffer. Both operation rows remain partial pending the
+authority follow-up below; no camera integration work is needed for rejection.
+
+### GIGE-MEL-SURFACE-BUFFER-AUTHORITY — Inherited scope and memory types
+
+Confirm with upstream/profile owner how the required image-stream wording
+applies to non-frame families and whether any deployment requires GPU/RDMA or
+other external memory. Retain the local contract without claiming upstream
+conformance. Do not add non-frame registration without a defined delivery/use
+and ownership model, or broaden memory support without a separately qualified
+lifetime and representation contract. Reuse the local rejection for future
+non-frame Track/Instrumentation façades; no current attachment is implied.
 
 ### GIGE-MEL-SURFACE-003 — Correlated configuration responses
 
-**Next 2.** Covers `C2Channel.cb-CommandStatus` and Image
+**Next.** Covers `C2Channel.cb-CommandStatus` and Image
 `cb-CameraCommandResp` through both CameraCommand overloads and ConfigSet. Can
 proceed independently of buffer/task work. Compare configuration's current
 dispatch with the reserved C2 status path; wherever the chosen contract admits a
@@ -32,7 +38,7 @@ requirements; no schema, frame clock or acquisition rewrite.
 
 ### GIGE-MEL-SURFACE-004 — Scheduling admission, unsupported and retirement
 
-**Next 3.** Covers `PrioritizedTrackListCmd`, `IRSTScanTask`, `IRSTTrackTask`,
+**Then.** Covers `PrioritizedTrackListCmd`, `IRSTScanTask`, `IRSTTrackTask`,
 `AbortTask`, `IRSTStareTask`, their metadata and C2 `ModeCmd`. Independent for
 SDK-free error/ownership work. Record error priority and class/method predicate
 questions; add shared admission for unsupported requests without touching a

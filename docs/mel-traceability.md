@@ -68,8 +68,10 @@ Examples requiring explicit decisions:
 - **Commands and buffer registration:** several `@Optional` C2/Track command
   annotations say “must be provided … for all IR MEL implementations”; preserve
   them as unresolved. `Channel` buffer methods are required but describe frame
-  storage; Health rejects them and C2 cannot register. Confirm non-frame scope
-  rather than marking all inherited behaviors complete.
+  storage. C2, Health and Scheduling share a tested local rejection contract;
+  the pinned declarations do not establish non-frame results or precedence.
+  Keep both rows partial pending inherited scope and external-memory questions.
+  See [SURFACE-002](tasks/GIGE-MEL-SURFACE-002-design.md).
 
 An override makes a C++ entry point callable; it does not establish the
 contract or surface completeness. A ready future or a `Rejected` CommandStatus does not show

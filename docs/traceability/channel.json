@@ -200,8 +200,22 @@
           "symbol": "ChannelCore::registerBuffer"
         }
       ],
-      "behavior": "Disabled Image/Stack host pool only; validates affinity, size/ownership and lease state. C2 registration and Health buffer operations do not support frames.",
+      "behavior": "Fail for callback reentry, missing Control or detach. Otherwise C2, Health and Scheduling return NotSupported before inspecting enablement or the argument. Disabled Image and source-admitted Stack validate Host storage, capacity, manager affinity and ownership before binding.",
       "evidence": [
+        {
+          "path": "tests/provider_buffer_contract_tests.cpp",
+          "scenario": "non_frame_matrix",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Checks local rejection precedence across all three non-frame families, arguments, lifecycle states and callback reentry, without adding references, changing affinity or opening sources."
+        },
+        {
+          "path": "tests/provider_buffer_contract_tests.cpp",
+          "scenario": "frame_isolation",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Repeated non-frame calls do not rebind Image/Stack registered destinations or release delivered frames; original frame publication and explicit release/unregistration succeed."
+        },
         {
           "path": "tests/provider_tests.cpp",
           "scenario": "buffer_validation_affinity_and_mutation",
@@ -231,7 +245,7 @@
           "demonstrates": "Asserts registered host destinations are accepted for each admitted Image product while disabled. QE-DEPLOY-005-R1-QUALIFICATION; does not cover non-frame return precedence."
         }
       ],
-      "gap": "Confirm inherited required frame-buffer semantics for non-frame channels with upstream/profile owner; add source-specific pool tests for any new frame family.",
+      "gap": "SURFACE-002 resolves local non-frame precedence, not whether upstream Required permits rejection. Confirm that scope and optional GPU/RDMA/external-memory obligations before granting full contract credit; Track/Instrumentation do not attach today.",
       "responsibility": "provider",
       "gap_groups": [
         "required-incomplete",
@@ -276,8 +290,22 @@
           "symbol": "ChannelCore::unregisterBuffer"
         }
       ],
-      "behavior": "Disabled Image/Stack host pool only; validates affinity, size/ownership and lease state. C2 registration and Health buffer operations do not support frames.",
+      "behavior": "Fail for callback reentry, missing Control or detach. Otherwise C2, Health and Scheduling return NotSupported without examining a pool or the argument. Disabled Image and source-admitted Stack return BadPointer for nonmembers, Fail for an outstanding member and Success only on unbinding an available member; no implicit release.",
       "evidence": [
+        {
+          "path": "tests/provider_buffer_contract_tests.cpp",
+          "scenario": "non_frame_matrix",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Checks the three families reject even with null or foreign arguments and preserve detach/reentry admission. Regression catches C2/Scheduling returning BadPointer while disabled and Fail while enabled."
+        },
+        {
+          "path": "tests/provider_buffer_contract_tests.cpp",
+          "scenario": "frame_isolation",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Rejects attempts to remove idle registered and consumer-held Image/Stack destinations without retaining them, modifying held bytes, or bypassing explicit release and frame-side retirement."
+        },
         {
           "path": "tests/provider_tests.cpp",
           "scenario": "buffer_validation_affinity_and_mutation",
@@ -307,7 +335,7 @@
           "demonstrates": "Asserts Image host buffers unregister after explicit release and disable. QE-DEPLOY-005-R1-QUALIFICATION; does not cover non-frame return precedence."
         }
       ],
-      "gap": "Confirm inherited required frame-buffer semantics for non-frame channels with upstream/profile owner; add source-specific pool tests for any new frame family.",
+      "gap": "SURFACE-002 resolves local non-frame precedence, not whether upstream Required permits rejection. Confirm that scope and unregistration expectations for optional external memory; Track/Instrumentation do not attach today.",
       "responsibility": "provider",
       "gap_groups": [
         "required-incomplete",

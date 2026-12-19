@@ -106,10 +106,12 @@ delivery from the reference camera. See the
 
 ## Highest-impact findings
 
-- Most reusable lifetime paths already exist. The immediate gaps are non-frame
-  buffer return/precedence, correlated command publication and Scheduling
-  admission consistency. Add direct wrapper/manager lifetime and positive flag
-  assertions without treating those test gaps as missing code. The
+- Most reusable lifetime paths already exist. [SURFACE-002](tasks/GIGE-MEL-SURFACE-002-design.md)
+  resolves local non-frame return precedence; the two buffer rows remain partial
+  pending upstream scope/memory questions. The next gaps are correlated command
+  publication and Scheduling admission consistency. Add direct wrapper/manager
+  lifetime and positive flag assertions without treating those test gaps as
+  missing code. The
   [backlog](mel-completion-backlog.md) also separates controlled factory and
   physical timestamp qualification from those contract fixes.
 - The required Health discrete and audit registrations reject truthfully but
