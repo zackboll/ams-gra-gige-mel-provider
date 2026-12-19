@@ -159,3 +159,15 @@ unbound flag append. Acceptance: direct assertions distinguish wrapper and
 allocation lifetimes, track backend close exactly once, and detect early free,
 incorrect capacity or flag loss. Keep all existing assertions/sanitizers; do not
 launch repeated large campaigns absent an implementation or integration gap.
+
+### GIGE-MEL-QA-ARAVIS-ODD-FRAME — Fake stream rejection reliability
+
+Investigate the unresolved `aravis_stream_contract` line 1316 failure in the
+[SURFACE-002 validation record](tasks/GIGE-MEL-SURFACE-002-validation.md#retained-attempts-and-open-findings).
+Distinguish Fake frame delivery, the SDK pop/decode outcome and the observed
+rejection at the receive deadline. Capture the actual receive result and fixture
+progress in a focused comparison before deciding whether a fixture or adapter
+change is justified. The passing hosted-equivalent suite does not explain the
+original intermittent failure. Keep the assertion and timeout intact until
+there is evidence for a correction. This QA task is separate from MEL buffer
+scope and does not change any completeness row.

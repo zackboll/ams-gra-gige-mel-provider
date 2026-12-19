@@ -94,3 +94,25 @@ contract is needed; this provider will not invent one. Both rows remain
 but because the full applicable upstream contract is not established. No
 denominator or unrelated classification changes. See the
 [validation record](GIGE-MEL-SURFACE-002-validation.md) for boundary tests.
+
+## Qualification boundaries
+
+The hosted stock-library TSan configuration and the unsuppressed instrumented
+Aravis matrix are complementary, not interchangeable. The Aravis step in
+[`ci.yml`](../../.github/workflows/ci.yml) adds only `GIGE_MEL_BUILD_ARAVIS=ON`
+to the `tsan` preset. It uses stock Aravis and GLib and retains the existing
+test-scoped suppressions. The separate
+[`aravis-instrumented-tsan.yml`](../../.github/workflows/aravis-instrumented-tsan.yml)
+job instruments those libraries and enables the native and test-time factories;
+its matrix covers native agreement admission and controlled Image delivery
+without those suppressions. The test-time artifact is not installed or a
+substitute for production timestamp validation.
+
+The original local stock TSan build inadvertently included the native and
+test-time factories. A separate SDK-free GCC Debug build also lost its preset
+settings when CMake reset a reused cache. Neither configuration is accepted as
+the intended qualification lane. Fresh, separately recorded builds on the
+unchanged candidate passed both intended lanes without changing the code,
+tests, suppressions or workflows. The original results and the unresolved Fake
+stream timing/delivery finding remain in the
+[validation record](GIGE-MEL-SURFACE-002-validation.md#retained-attempts-and-open-findings).
