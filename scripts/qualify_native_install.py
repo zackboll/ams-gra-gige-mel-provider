@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,11 @@ PROVIDER_API = {"buffer_for", "control_for", "make_api_manager", "parse_camera_c
 SDK_NAME = re.compile(r"^lib(?:aravis|glib-|gobject-|gio-|gmodule-|Pv[A-Z]|GenApi|GCBase)")
 QUALIFICATION_NAME = "libgige_mel_provider_native_qualification.so"
 QUALIFICATION_SYMBOL = "gige_mel_select_qualification_time"
+TRACEABILITY_SOURCE = Path("docs/traceability")
+TRACEABILITY_INSTALL = Path("share/doc/ams-gra-gige-mel-provider") / TRACEABILITY_SOURCE
+TRACEABILITY_EVIDENCE_FILES = {"buffer.json", "channel.json", "control.json", "factories.json", "image.json"}
+QUALIFICATION_EVIDENCE = "tests/native_qualification_consumer/main.cpp"
+QUALIFICATION_EVIDENCE_JSON = json.dumps(QUALIFICATION_EVIDENCE).encode("ascii")
 
 
 def check(condition: bool, reason: str) -> None:
@@ -57,6 +63,28 @@ def inventory(prefix: Path) -> set[Path]:
     return {path.relative_to(prefix) for path in prefix.rglob("*") if path.is_file() or path.is_symlink()}
 
 
+def traceability_evidence_copy(prefix: Path, relative: Path, content: bytes) -> bool:
+    if relative.parent != TRACEABILITY_INSTALL or relative.name not in TRACEABILITY_EVIDENCE_FILES:
+        return False
+    path = prefix / relative
+    mode = path.lstat().st_mode
+    if not stat.S_ISREG(mode) or mode & 0o111 or path.resolve() != prefix.resolve() / relative:
+        return False
+    if content != (SOURCE / TRACEABILITY_SOURCE / relative.name).read_bytes():
+        return False
+    # The docs validators check the source inventory. Here, allow only the
+    # cited path value, and only if every literal occurrence is an evidence path.
+    try:
+        record = json.loads(content)
+        if record["schema"] != 1:
+            return False
+        citations = sum(evidence["path"] == QUALIFICATION_EVIDENCE
+                        for operation in record["operations"] for evidence in operation["evidence"])
+    except (ValueError, TypeError, KeyError):
+        return False
+    return citations > 0 and citations == content.count(QUALIFICATION_EVIDENCE_JSON)
+
+
 def reject_qualification_leaks(prefix: Path) -> None:
     forbidden = re.compile(rb"native_qualification|qualification_time|controlled_(?:two|mono16)_gvsp|controlled-profiles")
     for relative in sorted(inventory(prefix)):
@@ -66,8 +94,13 @@ def reject_qualification_leaks(prefix: Path) -> None:
             continue
         path = prefix / relative
         check(not forbidden.search(os.fsencode(relative)) and
-              (not path.is_symlink() or not forbidden.search(os.fsencode(path.readlink()))) and
-              not forbidden.search(path.read_bytes()), f"qualification leakage: {relative}")
+              (not path.is_symlink() or not forbidden.search(os.fsencode(path.readlink()))),
+              f"qualification leakage: {relative}")
+        content = path.read_bytes()
+        if forbidden.search(content):
+            if traceability_evidence_copy(prefix, relative, content):
+                content = content.replace(QUALIFICATION_EVIDENCE_JSON, b"")
+            check(not forbidden.search(content), f"qualification leakage: {relative}")
 
 
 def exports(binary: Path, env: dict[str, str], cwd: Path) -> set[str]:
