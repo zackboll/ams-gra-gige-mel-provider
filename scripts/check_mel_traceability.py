@@ -72,7 +72,7 @@ def blob_id(data):
 def load():
     rows = []
     for path in sorted(INVENTORY.glob("*.json")):
-        if path.name == "upstream-lock.json":
+        if path.name in ("upstream-lock.json", "completeness.json"):
             continue
         doc = read_json(path)
         keys(doc, "schema family operations", path)
@@ -273,7 +273,7 @@ def counts(rows):
     return "\n".join(lines)
 
 
-def report(lock, rows, sha):
+def report(lock, rows, sha, completeness=None):
     repository = f"https://github.com/zackboll/ams-gra-gige-mel-provider/blob/{sha}/"
     lines = ["# MEL Operations and Evidence", "", "[Requirements Traceability](mel-traceability.md) · "
              "[C++ Implementation](@ref api_core) · [Current qualification scope](status.md)", "",
@@ -281,6 +281,9 @@ def report(lock, rows, sha):
              "they are not a compliance measure.",
              "Positive evidence is limited to the stated assertion and environment. Native, simulated and hardware rows are",
              "references to existing evidence, not executions during the documentation build.", "", counts(rows), "", "## Gap report", ""]
+    if completeness is not None:
+        lines[2:2] = ["[Scoped implementation completeness dashboard](mel-completeness.md) · "
+                      "[Prioritized backlog](mel-completion-backlog.md)", ""]
     for group, title in GAPS.items():
         lines += [f"### {title}", ""]
         for o in rows:
@@ -313,6 +316,14 @@ def report(lock, rows, sha):
                       f"```cpp\n{u['signature']}\n```", "",
                       f"- **Obligation:** {o['obligation']}; **applicability:** {o['applicability']['current']}. {condition}.",
                       f"- **Status:** {o['status']}. {o['behavior']}", f"- **Availability:** {o['availability']}."]
+            if completeness is not None:
+                row = completeness[i]
+                lines.append(f"- **Completeness:** `{row['state']}`; integration `{row['boundary'] or '—'}`; "
+                             f"{', '.join(f'`{q}`' for q in row['qualification'])}. {row['assessment']}")
+                if row['unsupported']:
+                    lines.append(f"- **Unsupported contract:** {row['unsupported']}")
+                if row['task']:
+                    lines.append(f"- **Follow-up:** `{row['task']}`.")
             if o["metadata"]:
                 m = o["metadata"]
                 lines.append(f"- **Metadata:** `{m['enumerator'] or 'no enumerator'}` — {m['advertisement']}.")

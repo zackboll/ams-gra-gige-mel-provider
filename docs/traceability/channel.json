@@ -93,7 +93,7 @@
           "scenario": "factory_initialization_and_channel_identity",
           "result": "positive",
           "level": "SDK-free",
-          "demonstrates": "Checks pre-init discovery, stable Control handle, repeat init, attachment validation and attached image geometry."
+          "demonstrates": "Asserts Success in the ready keep-alive response on the attached C2 channel."
         },
         {
           "path": "tests/provider_los_tests.cpp",
@@ -222,6 +222,13 @@
           "result": "positive",
           "level": "SDK-free",
           "demonstrates": "Registers and successfully unregisters the Stack buffer after explicit release; validates retention after non-success callbacks."
+        },
+        {
+          "path": "tests/native_qualification_consumer/main.cpp",
+          "scenario": "run",
+          "result": "positive",
+          "level": "simulated transport",
+          "demonstrates": "Asserts registered host destinations are accepted for each admitted Image product while disabled. QE-DEPLOY-005-R1-QUALIFICATION; does not cover non-frame return precedence."
         }
       ],
       "gap": "Confirm inherited required frame-buffer semantics for non-frame channels with upstream/profile owner; add source-specific pool tests for any new frame family.",
@@ -291,6 +298,13 @@
           "result": "positive",
           "level": "SDK-free",
           "demonstrates": "Registers and successfully unregisters the Stack buffer after explicit release; validates retention after non-success callbacks."
+        },
+        {
+          "path": "tests/native_qualification_consumer/main.cpp",
+          "scenario": "run",
+          "result": "positive",
+          "level": "simulated transport",
+          "demonstrates": "Asserts Image host buffers unregister after explicit release and disable. QE-DEPLOY-005-R1-QUALIFICATION; does not cover non-frame return precedence."
         }
       ],
       "gap": "Confirm inherited required frame-buffer semantics for non-frame channels with upstream/profile owner; add source-specific pool tests for any new frame family.",
@@ -336,7 +350,7 @@
           "scenario": "factory_initialization_and_channel_identity",
           "result": "positive",
           "level": "SDK-free",
-          "demonstrates": "Checks pre-init discovery, stable Control handle, repeat init, attachment validation and attached image geometry."
+          "demonstrates": "Image cannot enable without a registered pool; C2 enables without a pool."
         },
         {
           "path": "tests/provider_tests.cpp",
@@ -358,6 +372,13 @@
           "result": "positive",
           "level": "SDK-free",
           "demonstrates": "Checks Health enable publishes and disable quiesces."
+        },
+        {
+          "path": "tests/native_qualification_consumer/main.cpp",
+          "scenario": "run",
+          "result": "positive",
+          "level": "simulated transport",
+          "demonstrates": "Checks selected Image route activation (including restart), native acquisition/destination state, inactive peer and failure when receiver activation is injected. QE-DEPLOY-005-R1-QUALIFICATION."
         }
       ],
       "gap": null,
@@ -400,7 +421,7 @@
           "scenario": "factory_initialization_and_channel_identity",
           "result": "positive",
           "level": "SDK-free",
-          "demonstrates": "Checks pre-init discovery, stable Control handle, repeat init, attachment validation and attached image geometry."
+          "demonstrates": "C2 disables successfully after enable; no acquisition claim for C2."
         },
         {
           "path": "tests/provider_tests.cpp",
@@ -422,6 +443,13 @@
           "result": "positive",
           "level": "SDK-free",
           "demonstrates": "Checks Health enable publishes and disable quiesces."
+        },
+        {
+          "path": "tests/native_qualification_consumer/main.cpp",
+          "scenario": "run",
+          "result": "positive",
+          "level": "simulated transport",
+          "demonstrates": "Asserts successful Image disable, verified receiver retirement and unchanged inactive peer. QE-DEPLOY-005-R1-QUALIFICATION."
         }
       ],
       "gap": null,

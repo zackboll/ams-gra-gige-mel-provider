@@ -81,7 +81,7 @@
           "scenario": "factory_initialization_and_channel_identity",
           "result": "positive",
           "level": "SDK-free",
-          "demonstrates": "Checks pre-init discovery, stable Control handle, repeat init, attachment validation and attached image geometry."
+          "demonstrates": "Rejects an unknown aperture, accepts mono8-bootstrap and succeeds on repeat init with the default aperture."
         },
         {
           "path": "tests/provider_backend_contract_tests.cpp",
@@ -103,6 +103,13 @@
           "result": "positive",
           "level": "SDK-free",
           "demonstrates": "Managers composed from structurally valid version 3 rows fail init with no capabilities, receivers or starts when a Float32 agreement is missing, extra, unknown, or names Mono8/Mono16; integer-only topologies with an empty list still initialize and deliver."
+        },
+        {
+          "path": "tests/native_qualification_consumer/main.cpp",
+          "scenario": "run",
+          "result": "positive",
+          "level": "simulated transport",
+          "demonstrates": "Asserts init succeeds for integer and agreed mixed products and rejects missing or incompatible agreements before discovery. QE-DEPLOY-005-R1-QUALIFICATION, isolated factory."
         }
       ],
       "gap": null,
@@ -169,7 +176,7 @@
           "scenario": "factory_initialization_and_channel_identity",
           "result": "positive",
           "level": "SDK-free",
-          "demonstrates": "Checks pre-init discovery, stable Control handle, repeat init, attachment validation and attached image geometry."
+          "demonstrates": "Discovery is empty before init and contains exactly three channels after the default profile initializes."
         },
         {
           "path": "tests/provider_tests.cpp",
@@ -191,6 +198,13 @@
           "result": "positive",
           "level": "SDK-free",
           "demonstrates": "Checks empty discovery after failure and exact ordered identities, attachability and snapshot stability after success for three- and five-channel profiles."
+        },
+        {
+          "path": "tests/native_qualification_consumer/main.cpp",
+          "scenario": "run",
+          "result": "positive",
+          "level": "simulated transport",
+          "demonstrates": "Asserts exact Image product count, identity, format, depth, dimensions, pitch and extent; verifies empty discovery for failed agreement admission. QE-DEPLOY-005-R1-QUALIFICATION, isolated factory."
         }
       ],
       "gap": null,
@@ -283,14 +297,14 @@
           "symbol": "ControlImpl::attachChannel"
         }
       ],
-      "behavior": "Matches advertised identity/type, checks listener, and permits one attachment of each available type.",
+      "behavior": "Matches advertised identity/type and checks listener. Allows one attachment per Image product identity and one per other available type. Stack and Scheduling are source-gated; Track and Instrumentation have no attachment route.",
       "evidence": [
         {
           "path": "tests/provider_tests.cpp",
           "scenario": "factory_initialization_and_channel_identity",
           "result": "positive",
           "level": "SDK-free",
-          "demonstrates": "Checks pre-init discovery, stable Control handle, repeat init, attachment validation and attached image geometry."
+          "demonstrates": "Rejects attachment before init, absent listener, mismatched ID/type and duplicate Image/C2 attachment."
         },
         {
           "path": "tests/provider_stack_tests.cpp",
@@ -298,6 +312,13 @@
           "result": "positive",
           "level": "SDK-free",
           "demonstrates": "Rejects absent/wrong listener and mismatched stack ID; attaches advertised stack."
+        },
+        {
+          "path": "tests/native_qualification_consumer/main.cpp",
+          "scenario": "run",
+          "result": "positive",
+          "level": "simulated transport",
+          "demonstrates": "Asserts attachment and registration succeed for each discovered Image product with its own listener and buffer. QE-DEPLOY-005-R1-QUALIFICATION, no new channel family."
         }
       ],
       "gap": null,
@@ -348,6 +369,13 @@
           "result": "positive",
           "level": "SDK-free",
           "demonstrates": "Checks in-flight metadata drains and later sends/registration fail."
+        },
+        {
+          "path": "tests/native_qualification_consumer/main.cpp",
+          "scenario": "run",
+          "result": "positive",
+          "level": "simulated transport",
+          "demonstrates": "Asserts detach success after disable and buffer unregistration, followed by verified source retirement. QE-DEPLOY-005-R1-QUALIFICATION; concurrent drain covered separately SDK-free."
         }
       ],
       "gap": null,

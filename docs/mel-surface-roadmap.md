@@ -1,9 +1,41 @@
 # MEL surface roadmap and implementation history
 
-Use [Requirements Traceability](mel-traceability.md) for the authoritative
-operation-by-operation status and evidence. This roadmap keeps milestone history
-and sequencing; see [current status](status.md) for audited backend boundaries
-and [Qualification Evidence](qualification-evidence.md) for original runs.
+Use the [completeness dashboard](mel-completeness.md) for measured scope and
+implementation counts and [Requirements Traceability](mel-traceability.md) for
+declarations, source and evidence. See [current status](status.md) for audited
+backend boundaries and [Qualification Evidence](qualification-evidence.md) for
+original runs.
+
+## Current priorities
+
+Build a reusable, open-source camera-to-MEL framework: standard cameras should
+primarily need configuration and a generic GenICam profile; unusual cameras
+should need a small external profile or adapter; complex devices should be
+implementable outside this repository without reimplementing MEL, channel
+management or buffer lifecycle. Track progress in the
+<!-- subpage --> [prioritized backlog](mel-completion-backlog.md), not the historical P0–P5 table.
+
+| Workstream | Priority | Outcome |
+| --- | --- | --- |
+| A — MEL surface completion | Highest | Complete generic validation, correlated responses, lifecycle and correctly behaving unsupported surfaces. Start with non-frame buffer semantics, configuration dispatch and Scheduling admission. |
+| B — External camera integration | Highest | Document and qualify installed matched-C++ profile authoring, generic GenICam policy, an external profile example, and optional capabilities; keep private provider machinery private. |
+| C — Reference camera and production delivery | High | Resolve integration-start time and qualify ordinary exported-factory Image delivery on the purchased Cognex CIC-5000R first; justify any additional commercial camera. |
+| D — Documentation and examples | High | Develop and maintain an integrator guide; eventually compile and test its examples against the installed public package. |
+| E — QA maintenance | Ongoing | Maintain deterministic regressions, unit/contract tests, sanitizer/CI and install gates, and traceability. Add infrastructure only for a concrete gap. |
+
+**Optional/deferred:** proprietary two-color detector implementation and its
+metadata interpretation, auxiliary raw16 publication, interleaved raw extraction,
+unjustified SDK generalization, optimizations without measurements, and repeated
+large stress campaigns unrelated to changes. Existing capabilities and tests
+remain; no proprietary interface, ICD or implementation is on the critical path.
+
+## Selected milestone history
+
+DEPLOY-004 records the standard native factory's fail-closed Image path without
+production integration-start time. Merged DEPLOY-005/R1 adds a separate uninstalled
+Aravis factory for controlled Image payload delivery under test-generated time,
+not production or physical-camera delivery. See the [corrected qualification
+record](tasks/GIGE-MEL-DEPLOY-005-R1-validation.md#corrected-source-qualification).
 
 GIGE-MEL-MSTREAM-007 adds [multi-image timing configuration](tasks/GIGE-MEL-MSTREAM-007-design.md)
 through the existing C2 ConfigSet with a provider-defined schema, explicit

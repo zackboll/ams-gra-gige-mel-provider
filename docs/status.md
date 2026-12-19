@@ -5,7 +5,9 @@ automatically track later revisions. See the
 [Qualification Evidence](qualification-evidence.md) index for historical runs,
 the [documentation index](index.md), the detailed
 [implementation profile](implementation-profile.md), and the
-[MEL requirements traceability inventory](mel-traceability.md).
+  [MEL requirements traceability inventory](mel-traceability.md). The
+  [completeness dashboard](mel-completeness.md) is the measured operation summary,
+  not a device qualification or overall completion percentage.
 
 **Experimental, partial MEL implementation; not full MEL 4.0 conformance or
 production camera/timestamp qualification.** Implemented C++ channel classes and
@@ -47,15 +49,20 @@ actual timing. Evidence is an SDK-free recording (mixed device/transport/product
 scopes) and one controlled Aravis wire profile with device-wide timing. No
 physical camera, production profile or Pleora fixed-plan timing is qualified.
 
-The intended dual-spectrum detector is **not supported**. Its
+The optional external dual-spectrum detector is **not supported**. Its
 [profile evidence audit](tasks/GIGE-MEL-PROFILE-001-design.md) is
 `BLOCKED_SENSOR_INTERFACE_EVIDENCE`; the controlled auxiliary fixture does not
 identify the detector or establish its payload, sequencing or timing contract.
+The public roadmap does not depend on this integration or auxiliary raw pixels.
 
 [Native deployment](native-deployment.md) explicitly installs a separate factory
 DSO and optional independently built Cognex profile. Named v2 selection supports
 the configured module only for a compatible compiled adapter. This is offline
 deployment evidence, not a change to physical support or MEL capabilities.
+Merged [DEPLOY-005/R1](tasks/GIGE-MEL-DEPLOY-005-R1-validation.md#corrected-source-qualification)
+separately verifies plain and multipart Image delivery through the uninstalled
+controlled Aravis factory with test-generated integration-start time. The
+production factory still fails closed without qualified integration-start time.
 
 ## Backend and camera-profile matrix
 

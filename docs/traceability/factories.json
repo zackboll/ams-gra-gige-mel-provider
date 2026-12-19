@@ -49,9 +49,9 @@
         {
           "path": "tests/provider_tests.cpp",
           "scenario": "destroying_control_detaches_retained_channels",
-          "result": "positive",
+          "result": "indirect",
           "level": "SDK-free",
-          "demonstrates": "Resets Control during an auto-release session; checks quiescence, detached handles and a failed second release."
+          "demonstrates": "Resets Control, not manager; checks downstream quiescence and detached handles."
         },
         {
           "path": "tests/provider_stack_tests.cpp",
@@ -104,7 +104,7 @@
           "symbol": "gige_mel::selection::make_session_manager"
         }
       ],
-      "behavior": "Exported C-linkage lookup with C++ ABI; reserved legacy synthetic or an exact deployment name. The installed provider supports the synthetic backend; the opt-in uninstalled native composition supports the compiled Aravis/Pleora backends. Independent sessions do not open a device until Control::init. Deployment schema v3 rows may list per-product Float32 publication agreements; both factories forward the selected row's own list through one composition function, and Control::init remains the authoritative admission.",
+      "behavior": "Exported C-linkage lookup with C++ ABI; reserved legacy synthetic or an exact deployment name. The common installed provider supports synthetic; the separate opt-in native factory supports compiled Aravis/Pleora and can be explicitly installed. The isolated Aravis time-qualification artifact is build-tree only. Independent sessions open a device at Control::init. Both deployment factories forward the selected version 3 row's own Float32 agreement list for Control::init admission.",
       "evidence": [
         {
           "path": "tests/loader_tests.cpp",
@@ -125,7 +125,7 @@
           "scenario": "factory_initialization_and_channel_identity",
           "result": "positive",
           "level": "SDK-free",
-          "demonstrates": "Checks pre-init discovery, stable Control handle, repeat init, attachment validation and attached image geometry."
+          "demonstrates": "Unknown factory instance returns null; the synthetic fixture constructs a manager."
         },
         {
           "path": "tests/deployment_agreement_tests.inc",
@@ -139,7 +139,14 @@
           "scenario": "admitted",
           "result": "positive",
           "level": "native SDK fixture",
-          "demonstrates": "A standalone dlopen consumer initializes the exported native factory from a version 3 file and matched test-only module over the controlled Aravis loopback wire fixture; Float32 100/200 and Mono16 300 are admitted, missing/extra/integer agreements and version 2 are rejected, and no acquisition is started."
+          "demonstrates": "A standalone dlopen consumer initializes the exported native factory from v3 and matched test-only modules; Float32 100/200 and Mono16 300 are admitted, missing/extra/integer agreements and Float32 v2 are rejected, and the integer-only plans admit v2/v3. No acquisition. QE-DEPLOY-003-NATIVE."
+        },
+        {
+          "path": "tests/native_qualification_consumer/main.cpp",
+          "scenario": "run",
+          "result": "positive",
+          "level": "simulated transport",
+          "demonstrates": "Resolves and uses the pinned factory symbols in the separate build-tree Aravis qualification DSO and checks named manager creation and selected profile module. QE-DEPLOY-005-R1-QUALIFICATION; not installed production delivery."
         }
       ],
       "gap": null,
@@ -191,7 +198,14 @@
           "scenario": "factory_initialization_and_channel_identity",
           "result": "positive",
           "level": "SDK-free",
-          "demonstrates": "Checks pre-init discovery, stable Control handle, repeat init, attachment validation and attached image geometry."
+          "demonstrates": "Null and mismatched manager/instance combinations reject; repeat getControl returns the live handle."
+        },
+        {
+          "path": "tests/native_qualification_consumer/main.cpp",
+          "scenario": "run",
+          "result": "positive",
+          "level": "simulated transport",
+          "demonstrates": "Asserts exported getControl returns a non-null handle for the selected manager and calls init. QE-DEPLOY-005-R1-QUALIFICATION, isolated factory."
         }
       ],
       "gap": null,
@@ -241,9 +255,16 @@
         {
           "path": "tests/provider_tests.cpp",
           "scenario": "factory_initialization_and_channel_identity",
-          "result": "positive",
+          "result": "negative",
           "level": "SDK-free",
-          "demonstrates": "Checks pre-init discovery, stable Control handle, repeat init, attachment validation and attached image geometry."
+          "demonstrates": "Mismatched instance is rejected by getBuffer."
+        },
+        {
+          "path": "tests/native_qualification_consumer/main.cpp",
+          "scenario": "run",
+          "result": "positive",
+          "level": "simulated transport",
+          "demonstrates": "Asserts exported getBuffer returns a wrapper for each selected Image destination, then initializes and registers it. QE-DEPLOY-005-R1-QUALIFICATION, isolated factory."
         }
       ],
       "gap": null,

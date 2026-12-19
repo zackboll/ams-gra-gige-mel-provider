@@ -373,6 +373,9 @@ if(BUILD_TESTING)
   add_test(NAME package_isolation_verifier
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/verify_package_isolation_tests.py)
   set_tests_properties(package_isolation_verifier PROPERTIES TIMEOUT 120)
+  add_test(NAME native_install_isolation_verifier
+    COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/qualify_native_install_tests.py)
+  set_tests_properties(native_install_isolation_verifier PROPERTIES TIMEOUT 30)
   add_test(NAME proprietary_guard_contract
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/proprietary_guard_tests.py)
   set_tests_properties(proprietary_guard_contract PROPERTIES TIMEOUT 30)

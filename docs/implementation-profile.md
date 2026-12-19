@@ -129,7 +129,8 @@ operation. See [exact conventions](task-scheduling-provider.md),
 This is not complete TaskSched/MEL conformance.
 
 For method-by-method obligations, implementation and evidence, start at
-[Requirements Traceability](mel-traceability.md). This profile describes
+[Requirements Traceability](mel-traceability.md) and the
+[completeness dashboard](mel-completeness.md). This profile describes
 behavior and limits alongside the milestone notes below, not a conformance
 determination. Use [Current Status](status.md) for the audited merged snapshot
 and [Qualification Evidence](qualification-evidence.md) for executed results.
@@ -378,7 +379,8 @@ The standard factory accepts reserved `synthetic` and exact
 [named deployment instances](deployment-configuration.md); unknown names return
 null. The common installed provider is SDK-free; the optional installed native
 factory can bind enabled Aravis or Pleora backends and explicitly configured v2
-modules without changing this Image profile or admitting Float32. See the
+modules. Version 3 adds exact per-product agreement admission for selected
+Float32 products; this does not qualify production native delivery. See the
 [deployment guide](native-deployment.md). The
 Aravis [GIGE-MEL-009](aravis-integration.md)
 source acquisition returns frames with an invalid `FrameTimestamp{}`, which the

@@ -9,6 +9,8 @@ The [reviewable JSON](traceability/README.md) is the status source of truth;
 the website report is generated from it. Use the [implementation profile](implementation-profile.md)
 for exact behavior, the [roadmap](mel-surface-roadmap.md) for sequencing and
 milestones, and [current qualification status](status.md) for backend and device limits.
+The <!-- subpage --> [completeness dashboard](mel-completeness.md) applies a separate scoped
+implementation classification to these same declarations and derives coverage.
 Identifiers such as `C2Channel.ModeCmd` are **project-local**, not AMS-GRA requirement IDs.
 
 ## Authority and coverage
@@ -69,8 +71,8 @@ Examples requiring explicit decisions:
   storage; Health rejects them and C2 cannot register. Confirm non-frame scope
   rather than marking all inherited behaviors complete.
 
-An override establishes **interface completeness** for a concrete C++ class,
-not behavior. A ready future or a `Rejected` CommandStatus does not show
+An override makes a C++ entry point callable; it does not establish the
+contract or surface completeness. A ready future or a `Rejected` CommandStatus does not show
 successful execution. **Supported** means the named behavior is implemented and
 positively evidenced within its stated profile; **partial** means a subset,
 source/semantic boundary or evidence gap remains. **Unsupported stub** rejects
@@ -104,7 +106,7 @@ add C2 operations or qualify a camera or transport.
 
 | Channel | Metadata in both capability views (in addition to common `ChannelCommsTestRep`) | Boundary or discrepancy |
 | --- | --- | --- |
-| `IRSTImage` | `CameraCommandResp`, `NavigationReportResp`; `BadPixelList` if explicitly known empty; `LineOfSightEuler` and `LineOfSightReport` independently from valid source declarations | Camera response is on Image even for C2-origin commands. Navigation advertises acknowledgement, not sensor acceptance. Three required metadata registrations are not generally available: defect map is synthetic-only among shipped backends, LOS Euler/Report have a recording source only. No fallback from navigation or optics. |
+| `IRSTImage` | Legacy route only: `CameraCommandResp`, `NavigationReportResp`; `BadPixelList` if explicitly known empty; `LineOfSightEuler` and `LineOfSightReport` independently from valid source declarations | Camera response is on Image even for C2-origin commands. Navigation advertises acknowledgement, not sensor acceptance. Three required metadata registrations are not generally available: defect map is synthetic-only among shipped backends, LOS Euler/Report have a recording source only. No fallback from navigation or optics. |
 | `CommandAndControl` | `CommandStatus`, `BITConfiguration`, `BITStatus` | Discovery also contains camera layout facts, but C2 is not a frame channel. Status includes typed rejections of five unsupported commands; BIT is software only. |
 | `HealthAndStatus` | `MFAStatus`, `MFAStatusDetailed`, `BITStatus`, `SubsystemStatusResp` | No image geometry; software observations, not physical health, reachability or hardware BIT. Required `DiscreteStatus` and `MFA_SecurityAuditRecord` cannot be represented in the pinned enum and remain `NotSupported`; audit events also lack a genuine source. |
 | `StackedImage` | None beyond communications | Discovery/attachment only with a valid pre-formed volume declaration; in-tree recording fixture only. Optional LOS3D is not delivered. |
@@ -130,6 +132,9 @@ hardware frame. See [Mono12](mono12-image-profile.md), [stacks](stacked-image-pr
 and [LOS](image-los-metadata.md).
 
 ## Detector integration responsibility matrix
+
+The [operation-level boundary and integration routes](camera-integration-boundary.md)
+give the current public/private split and link follow-up work.
 
 | Concern | Primary responsibility | Integration contract and remaining work |
 | --- | --- | --- |
@@ -164,7 +169,10 @@ uses the exact same installed MEL factory declarations. Native selection is
 offline; only synthetic Image delivery is tested by the external consumer.
 [DEPLOY-003](tasks/GIGE-MEL-DEPLOY-003-validation.md) adds version 3 Float32
 agreements through both factories: SDK-free lifecycle evidence, and native
-exported-factory **admission** over a controlled loopback fixture only.
+exported-factory **admission** over a controlled loopback fixture only. Merged
+[DEPLOY-005/R1](tasks/GIGE-MEL-DEPLOY-005-R1-validation.md#corrected-source-qualification)
+adds controlled native **delivery** in the uninstalled qualification DSO under
+test-generated time, not production exported-factory delivery.
 
 Read [factory exports](../src/factories.cpp), [manager/session construction](../src/provider.cpp),
 the [private provider component map](architecture.md#private-provider-source-organization)
