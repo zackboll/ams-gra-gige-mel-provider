@@ -131,7 +131,7 @@
       "implementation": [
         {
           "path": "src/provider/scheduling_channel.cpp",
-          "symbol": "GIGE_UNSUPPORTED_CALLBACK(ir::TaskExecutingRep)"
+          "symbol": "SchedulingChannelImpl::registerMetadataCallback(TaskExecutingRep)"
         }
       ],
       "behavior": "Registration returns NotSupported on a live attachment and Fail for reentry, closing Control or detach; no retention, advertisement or delivery.",
@@ -235,7 +235,7 @@
       "implementation": [
         {
           "path": "src/provider/scheduling_channel.cpp",
-          "symbol": "GIGE_UNSUPPORTED_CALLBACK(ir::SchedCreatedRep)"
+          "symbol": "SchedulingChannelImpl::registerMetadataCallback(SchedCreatedRep)"
         }
       ],
       "behavior": "Registration returns NotSupported on a live attachment and Fail for reentry, closing Control or detach; no retention, advertisement or delivery.",
@@ -288,7 +288,7 @@
       "implementation": [
         {
           "path": "src/provider/scheduling_channel.cpp",
-          "symbol": "GIGE_UNSUPPORTED_CALLBACK(ir::UpdateTrackListResponse)"
+          "symbol": "SchedulingChannelImpl::registerMetadataCallback(UpdateTrackListResponse)"
         }
       ],
       "behavior": "Registration returns NotSupported on a live attachment and Fail for reentry, closing Control or detach; no retention, advertisement or delivery.",
@@ -341,7 +341,7 @@
       "implementation": [
         {
           "path": "src/provider/scheduling_channel.cpp",
-          "symbol": "GIGE_UNSUPPORTED_CALLBACK(ir::TaskEvents)"
+          "symbol": "SchedulingChannelImpl::registerMetadataCallback(TaskEvents)"
         }
       ],
       "behavior": "Registration returns NotSupported on a live attachment and Fail for reentry, closing Control or detach; no retention, advertisement or delivery.",
@@ -394,7 +394,7 @@
       "implementation": [
         {
           "path": "src/provider/scheduling_channel.cpp",
-          "symbol": "GIGE_UNSUPPORTED_CALLBACK(ir::ScanPerformanceReport)"
+          "symbol": "SchedulingChannelImpl::registerMetadataCallback(ScanPerformanceReport)"
         }
       ],
       "behavior": "Registration returns NotSupported on a live attachment and Fail for reentry, closing Control or detach; no retention, advertisement or delivery.",

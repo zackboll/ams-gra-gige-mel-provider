@@ -92,3 +92,31 @@ in every full inventory, including the instrumented matrix build's inventory.
 All source execution here was synthetic, Fake/controlled loopback or recording
 only. The stock-library TSan run is a compatibility check, separate from the
 unsuppressed matrix. Hosted CI is separate from the local qualification result.
+
+## R1 — Scheduling implementation traceability
+
+Independent review of `1bb5dd78e1546025816c9e848b3bbb0b29a4940e` found five
+references to a macro removed from the Scheduling implementation. The
+[Scheduling inventory](../traceability/scheduling.json) now names the five
+typed `SchedulingChannelImpl::registerMetadataCallback` overloads for
+`TaskExecutingRep`, `SchedCreatedRep`, `UpdateTrackListResponse`, `TaskEvents`
+and `ScanPerformanceReport`. Each reference was matched to its concrete
+`Callback<ir::Payload>` definition; no obsolete macro references remain in
+the inventory. No other Scheduling references needed correction. Refreshed
+`origin/main` confirmed the same incorporated PR #94 merge listed above.
+
+| Focused check | Result |
+| --- | --- |
+| MEL traceability | Passed with pinned upstream checkouts: 125 declarations verified, 13 negative controls rejected. |
+| MEL completeness | Dashboard verified and 11 negative controls rejected. Unchanged: 94 applicable, 31 generic, 8 delegated, 19 partial, 26 stubbed, 10 unimplemented; functional 39/94 (41.5%), surface 65/94 (69.1%). |
+| Documentation | Doxygen 1.14.0/Graphviz generation and site verification passed: 1,203 HTML pages and 124 source browsers, with only the [existing GenTL warning](../documentation-warnings.md). |
+| Evidence index | 106 entries verified and 5 negative controls rejected. |
+| JSON and pinned dependencies | Scheduling JSON parses; all 120 pinned upstream files and both pinned nlohmann/json 3.12.0 files verified offline. |
+| Proprietary-content guard and Git whitespace | Passed. |
+
+Git comparisons against the reviewed HEAD and the qualified commit above
+show changes only to the Scheduling inventory and this validation record.
+Production sources, headers, tests, qualification scripts, build and CI
+configuration, dependency pins and completeness classifications are unchanged.
+The original 21-gate qualification evidence is preserved. No CTest, sanitizer,
+stress, native acquisition or relocation campaign was rerun for R1.
