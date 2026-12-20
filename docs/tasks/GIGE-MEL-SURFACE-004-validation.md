@@ -55,25 +55,40 @@ From PR #94's `39/94` functional (41.5%) and `63/94` surface (67.0%), only
 to the unresolved pinned result contract. Stare, abort and ModeCmd remain
 partial; acknowledgement and other metadata classifications do not change.
 
-## Qualification configuration and evidence
+## Local qualification — 21/21 gates passed
+
+Qualified commit: `8f6f9c7c648289f6cfc720064a5e1343b2c0e4ad`, tree
+`625ec485b57b2106152a012bb9f45b570f46c727`. The campaign and every gate
+recorded the same clean source identity before and after execution. Final
+refresh of `origin/main` confirmed the original incorporated baseline and the
+qualified commit's parent: `659a3f22f9e24ea249016b7b246b16ca5c7fa0b1`, tree
+`95bbc0059883d2e314ebd3d55062dd06028e1a01` (PR #94 merge). The delivery
+commit only updates this validation record; executable sources, tests, build
+configurations and the completeness inventory are unchanged.
 
 Full candidate logs are stored under the feature worktree's ignored
-`build/surface-004/candidate/`. Each lane records source commit/tree and
-working-tree status before and after execution. Full lanes use fresh binary
-directories, compare expected compiler, build type, feature and sanitizer
-settings to the effective cache, and retain the CTest inventory, test output,
-JUnit results and exits. The new `provider_scheduling_rejections` case and the
-existing task cases must be registered in all full lanes.
+`build/surface-004/candidate/`. `terminal.txt` records
+`TERMINAL_QUALIFICATION_EXIT=0`; all 21 gate exit files contain `0`. The full
+lanes used fresh binary directories and verified their effective compiler,
+build type, feature switches and sanitizer flags. CTest inventories, original
+logs, JUnit results and exit codes are retained. Every registered test in the
+ten full CTest runs passed; none was skipped. The new
+`provider_scheduling_rejections` case and the existing task cases were present
+in every full inventory, including the instrumented matrix build's inventory.
 
-SDK-free GCC Debug/Release, Clang Debug, GCC ASan/UBSan and GCC TSan keep the
-authority tests. Stock Aravis Debug/Release, Clang and ASan/UBSan include the
-native tests. Hosted-equivalent stock TSan leaves both native factory options
-off. The separate unsuppressed instrumented Aravis/GLib lane retains the
-existing 15-target matrix including native coverage; no target is added to it.
-Additional gates cover installed consumers and examples, common package
-isolation, relocated native installation, documentation, inventory/evidence,
-dependency, proprietary-content and whitespace verification. All source
-execution here is synthetic, Fake/controlled loopback or recording only.
+| Lane | Executed result |
+| --- | --- |
+| SDK-free GCC 14.2 Debug and Release, Clang 19.1.7 Debug | 85/85 each, with both Control authority tests |
+| SDK-free GCC ASan/UBSan and TSan | 85/85 each, with authority tests and no sanitizer diagnostics |
+| Stock Aravis 0.8.36/native GCC Debug and Release, Clang Debug | 100/100 each, including native agreement and qualification-delivery tests |
+| Stock Aravis/native GCC ASan/UBSan | 100/100; no sanitizer diagnostics |
+| Hosted-equivalent stock Aravis GCC TSan | 96/96; no sanitizer diagnostics. Both native factory options were off. |
+| Unsuppressed instrumented Aravis 0.8.36 / GLib 2.84.4 GCC TSan | Existing matrix 15/15 from 100 registered CTests, including 11 E3 native children; zero sanitizer reports; analyzer and 149-file evidence manifest verified |
+| Installed consumers and examples | All three SDK-free compiler/build lanes passed the MEL, Stack and task consumers and the default, deployment-selected, multi-image and mixed-format examples |
+| Package isolation | SDK-free Debug and the three non-sanitized stock builds passed |
+| Relocated native Release installation | Passed native admission/publication rejection and common isolation with a separate Aravis runtime. The expected timestamp blocker remained observable: rejected leases, zero Image callbacks and restored Start/Stop. This is not production image-delivery qualification. |
+| Documentation and integrity | Doxygen generation and verification passed (one existing warning in unchanged GenTL input). Completeness, traceability, evidence index, pinned upstream and JSON integrity, proprietary-content and whitespace checks passed. |
 
-`terminal.txt` and per-gate `.exit` files are the local completion indicators;
-running/configured gates are not pass evidence. Hosted CI is separate.
+All source execution here was synthetic, Fake/controlled loopback or recording
+only. The stock-library TSan run is a compatibility check, separate from the
+unsuppressed matrix. Hosted CI is separate from the local qualification result.
