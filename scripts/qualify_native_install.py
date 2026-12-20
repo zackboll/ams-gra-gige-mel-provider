@@ -192,7 +192,8 @@ cmake_language(DEFER CALL inspect_profile_import)
             f"-DCMAKE_CXX_FLAGS_{config.upper()}={cache.get('CMAKE_CXX_FLAGS_' + config.upper(), '')}",
             f"-DGIGE_MEL_SANITIZERS={cache['GIGE_MEL_SANITIZERS']}", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
             f"-DCMAKE_PROJECT_INCLUDE={probe}", env=clean, cwd=work, show=True)
-        output = run(*sandbox, "/usr/bin/cmake", "--build", out, "--parallel", "2", env=clean, cwd=work,
+        build_options = ("--verbose",) if expect_mismatch else ()
+        output = run(*sandbox, "/usr/bin/cmake", "--build", out, "--parallel", "2", *build_options, env=clean, cwd=work,
                      failure=expect_mismatch, show=True)
         imported = (out / "profile-import.txt").read_text()
         archive = Path((out / "profile-archive.txt").read_text().strip())
@@ -203,8 +204,9 @@ cmake_language(DEFER CALL inspect_profile_import)
               f"unexpected profile SDK imported target metadata:\n{imported}{archive}")
         module = out / "libdemo_mono_profile.so"
         if expect_mismatch:
-            check(re.search(r"undefined (?:reference|(?:hidden )?symbol)", output) and
-                  "require_matching_profile_archive" in output and not module.exists(),
+            undefined = re.findall(r"^.*undefined (?:reference|(?:hidden )?symbol).*$", output, re.MULTILINE)
+            check(re.search(r"^FAILED: (?:\[code=\d+\] )?libdemo_mono_profile\.so(?: |$)", output, re.MULTILINE) and
+                  undefined and all("require_matching_profile_archive" in line for line in undefined) and not module.exists(),
                   f"{label}: expected archive identity link failure, not an unrelated build error")
             print(f"PASS: {label} rejected at link before module admission: {archive}")
             return None
@@ -239,7 +241,17 @@ cmake_language(DEFER CALL inspect_profile_import)
           f"module SHA-256 {hashlib.sha256(module.read_bytes()).hexdigest()}")
     if not negatives:
         return module
-    compile_module(installed, "standalone-flags-mismatch", flag=" -fno-aligned-allocation", expect_mismatch=True)
+    # Use the identity CMake detected for the compiler that just built the
+    # matching module, not the compiler driver's name (which may be a symlink).
+    compiler_metadata, = (module.parent / "CMakeFiles").glob("*/CMakeCXXCompiler.cmake")
+    compiler_id = re.search(r'^set\(CMAKE_CXX_COMPILER_ID "([^"]+)"\)$', compiler_metadata.read_text(), re.MULTILINE)
+    check(compiler_id is not None, "CMake did not record the standalone C++ compiler ID")
+    mismatch_flags = {"GNU": "-fabi-version=11", "Clang": "-fno-aligned-allocation"}
+    compiler_name = compiler_id[1]
+    check(compiler_name in mismatch_flags, f"no archive mismatch control flag for CMake compiler ID {compiler_name}")
+    flag = mismatch_flags[compiler_name]
+    print(f"Standalone flag mismatch control: CMake compiler ID {compiler_name}, option {flag}", flush=True)
+    compile_module(installed, "standalone-flags-mismatch", flag=f" {flag}", expect_mismatch=True)
     compile_module(installed, "standalone-config-mismatch", config="Debug" if configuration != "Debug" else "Release",
                    expect_mismatch=True)
     changed = work / "changed-closure"
