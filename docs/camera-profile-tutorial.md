@@ -5,6 +5,8 @@ selection, standalone build, deployment and qualification. This walkthrough
 explains the [canonical standalone source](../examples/installed_camera_profile/profile.cpp),
 which admits a software fixture, not a physical device. Consult the
 <!-- subpage --> [authoring contract](camera-profile-authoring.md) before overriding shared behavior.
+Use the [camera extension C++ reference](index.md#camera-profile-c-interface)
+for the installed types and their source links.
 
 ## Read the example from open to discovery
 

@@ -20,6 +20,14 @@ Doxygen warning matches the [known baseline](../documentation-warnings.md).
 The original `docs.log`, `docs.exit`, `terminal.txt` and generated output are
 retained; the original verdict is not rewritten.
 
+The navigation correction (`75bb127c86b4363c0037f5f904057fd9038bc994`, tree
+`223e1239615657b4ea33d92fe5f310982da7e791`) passed links and integrity, including
+the cached Aravis source archive checksum against the pin, but failed the
+corrected site's documentation gate: `md_docs_2camera-profile-tutorial.html:
+no navigation to api_extensions.html`. The walkthrough restores the required
+C++ reference link. `build/doc-integrator/nav-correction/` retains this second
+attempt, including its terminal failure; neither validator was changed.
+
 ## Executable witnesses
 
 All rows below passed on the first attempt on the candidate above. GCC 14.2.0,
