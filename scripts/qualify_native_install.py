@@ -113,6 +113,104 @@ def runtime_entries(output: str) -> dict[str, Path]:
             re.findall(r"^\s*(\S+) => (/.+) \(0x[0-9a-f]+\)$", output, re.MULTILINE)}
 
 
+def cache_values(build: Path) -> dict[str, str]:
+    return dict(re.findall(r"^([A-Za-z_0-9]+):[A-Z]+=(.*)$", (build / "CMakeCache.txt").read_text(), re.MULTILINE))
+
+
+def profile_authoring(build: Path, installed: Path, work: Path, clean: dict[str, str],
+                      *, negatives: bool) -> list[Path]:
+    """Build a copied project against the SDK with checkout and build unmounted."""
+    cache = cache_values(build)
+    configuration = cache["CMAKE_BUILD_TYPE"]
+    compiler = cache["CMAKE_CXX_COMPILER"]
+    source = work / "standalone-source"
+    shutil.copytree(SOURCE / "examples/installed_camera_profile", source)
+    probe = work / "inspect-import.cmake"
+    probe.write_text('''function(inspect_profile_import)
+  foreach(prop TYPE IMPORTED_CONFIGURATIONS INTERFACE_INCLUDE_DIRECTORIES INTERFACE_COMPILE_FEATURES
+      INTERFACE_LINK_LIBRARIES INTERFACE_LINK_OPTIONS)
+    get_target_property(value gige_mel::profile_sdk ${prop})
+    file(APPEND "${CMAKE_BINARY_DIR}/profile-import.txt" "${prop}=${value}\\n")
+  endforeach()
+  file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/profile-archive.txt" CONTENT "$<TARGET_FILE:gige_mel::profile_sdk>\\n")
+endfunction()
+cmake_language(DEFER CALL inspect_profile_import)
+''')
+    # Only system tools, the copied project and installed package are visible.
+    # A fresh /tmp and /proc prevent references back to the outer workspace.
+    # The CI job provisions bwrap; local callers must also have user namespaces.
+    check(not any(work.is_relative_to(root) for root in (SOURCE, build)), "sandbox scratch must be external")
+    sandbox = ["bwrap", "--unshare-pid", "--unshare-net", "--die-with-parent",
+               "--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc",
+               "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+    for name in ("/bin", "/sbin", "/lib", "/lib64"):
+        path = Path(name)
+        if path.is_symlink():
+            sandbox += ["--symlink", str(path.readlink()), name]
+        elif path.exists():
+            sandbox += ["--ro-bind", name, name]
+    sandbox += ["--bind", str(work), str(work), "--chdir", str(work), "--clearenv",
+                "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp", "--setenv", "LC_ALL", "C"]
+    run(*sandbox, "/bin/sh", "-ec", 'for path; do test ! -e "$path"; done', "isolation", SOURCE, build,
+        env=clean, cwd=work)
+    print(f"PASS: source and build not visible in external configuration/compiler namespace: {SOURCE}, {build}")
+
+    def compile_module(prefix: Path, label: str, flag: str = "") -> tuple[Path, bytes]:
+        out = work / label
+        run(*sandbox, "cmake", "-S", source, "-B", out, "-G", "Ninja",
+            f"-DCMAKE_PREFIX_PATH={prefix}", f"-DCMAKE_CXX_COMPILER={compiler}",
+            f"-DCMAKE_BUILD_TYPE={configuration}", f"-DCMAKE_CXX_FLAGS={cache['CMAKE_CXX_FLAGS']}{flag}",
+            f"-DCMAKE_CXX_FLAGS_{configuration.upper()}={cache.get('CMAKE_CXX_FLAGS_' + configuration.upper(), '')}",
+            f"-DGIGE_MEL_SANITIZERS={cache['GIGE_MEL_SANITIZERS']}", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+            f"-DCMAKE_PROJECT_INCLUDE={probe}", env=clean, cwd=work, show=True)
+        run(*sandbox, "cmake", "--build", out, "--parallel", "2", env=clean, cwd=work, show=True)
+        imported = (out / "profile-import.txt").read_text()
+        archive = Path((out / "profile-archive.txt").read_text().strip())
+        include = Path(re.search(r"^INTERFACE_INCLUDE_DIRECTORIES=(.+)$", imported, re.MULTILINE)[1])
+        check("TYPE=STATIC_LIBRARY\n" in imported and "INTERFACE_COMPILE_FEATURES=cxx_std_20\n" in imported and
+              "INTERFACE_LINK_LIBRARIES=value-NOTFOUND\n" in imported and "INTERFACE_LINK_OPTIONS=value-NOTFOUND\n" in imported and
+              archive.resolve(strict=True).is_relative_to(prefix) and include.resolve(strict=True).is_relative_to(prefix),
+              f"unexpected profile SDK imported target metadata:\n{imported}{archive}")
+        db = json.loads((out / "compile_commands.json").read_text())
+        check([Path(entry["file"]) for entry in db] == [source / "profile.cpp"], "compiled non-example source")
+        deps = run("ninja", "-C", out, "-t", "deps", env=clean, cwd=work, show=(not flag and prefix == installed))
+        commands = run("ninja", "-C", out, "-t", "commands", "demo_mono_profile", env=clean, cwd=work, show=True)
+        allowed = (source, out, include / "gige_mel", Path("/usr"), Path("/lib"), Path("/lib64"))
+        dep_paths = [out / line.strip() for line in deps.splitlines() if line.startswith("    ")]
+        check(all(path == archive or any(path.is_relative_to(root) for root in allowed) for path in dep_paths) and
+              include / "gige_mel/profile/profile_module.hpp" in dep_paths and
+              out / "profile-identity/demo_mono_profile/profile_build_identity.hpp" in dep_paths and
+              str(archive) in commands and not any(str(path) in commands + imported for path in (SOURCE, build)),
+              "unexpected source/build/SDK/include or link dependency in standalone build")
+        module = out / "libdemo_mono_profile.so"
+        elf = run("readelf", "-d", module, env=clean, cwd=work, show=True)
+        needs = re.findall(r"Shared library: \[([^\]]+)\]", elf)
+        check(not re.search(r"\((RUNPATH|RPATH)\)", elf) and
+              not any("/" in name or name.startswith("libgige") or SDK_NAME.match(name) for name in needs) and
+              exports(module, clean, work) == {"gige_mel_camera_profile_module_v1"}, "unexpected module ELF contract")
+        print(f"PASS: {label} CMake imports, compiler/include evidence, link and ELF\n{imported}ARCHIVE={archive}")
+        identity = out / "profile-identity/demo_mono_profile/profile_build_identity.hpp"
+        return module, identity.read_bytes()
+
+    module, identity = compile_module(installed, "standalone-build")
+    check(identity == (build / "profile-include/profile_build_identity.hpp").read_bytes(),
+          "independently generated profile identity differs after relocation")
+    print(f"PASS: independently derived matching identity SHA-256 {hashlib.sha256(identity).hexdigest()}; "
+          f"module SHA-256 {hashlib.sha256(module.read_bytes()).hexdigest()}")
+    if not negatives:
+        return [module]
+    wrong_flags, flag_identity = compile_module(installed, "standalone-flags-mismatch", " -fabi-version=11"
+                                               if "clang" not in compiler else " -fno-aligned-allocation")
+    changed = work / "changed-closure"
+    shutil.copytree(installed, changed, symlinks=True)
+    header, = changed.glob("**/gige_mel/line_of_sight.hpp")
+    with header.open("a") as file:
+        file.write("\n// Qualification: different transitive interface header bytes.\n")
+    wrong_closure, changed_identity = compile_module(changed, "standalone-closure-mismatch")
+    check(len({identity, flag_identity, changed_identity}) == 3, "independent mismatch identities not distinct")
+    return [module, wrong_flags, wrong_closure]
+
+
 def qualify(args: argparse.Namespace, work: Path) -> None:
     build = args.build.resolve(strict=True)
     stage = work / "stage"
@@ -124,6 +222,12 @@ def qualify(args: argparse.Namespace, work: Path) -> None:
         "PKG_CONFIG_PATH", "PKG_CONFIG_LIBDIR", "GENICAM_ROOT_V3_4", "GENICAM_CACHE_V3_4",
         "GIGE_MEL_DEPLOYMENT_CONFIG", "LIBRARY_PATH", "CPATH", "CPLUS_INCLUDE_PATH",
     } and not key.startswith("LD_")}
+    if args.profile_sdk_only:
+        run("cmake", "--install", build, "--prefix", stage, env=clean, cwd=work)
+        stage.rename(installed)
+        reject_qualification_leaks(installed)
+        profile_authoring(build, installed, work, clean, negatives=False)
+        return
     runtime = clean.copy()
     sdk_paths = []
     expected = {}
@@ -315,7 +419,7 @@ def qualify(args: argparse.Namespace, work: Path) -> None:
         check(bool(args.aravis_library), "--agreement-admission requires --aravis-library")
         # Matched-C++ identity: configure the test-only modules with exactly the
         # provider build's compiler, configuration, flags and sanitizer setting.
-        cache = dict(re.findall(r"^([A-Za-z_0-9]+):[A-Z]+=(.*)$", (build / "CMakeCache.txt").read_text(), re.MULTILINE))
+        cache = cache_values(build)
         configuration = cache.get("CMAKE_BUILD_TYPE", "")
         profiles = work / "controlled-profiles"
         run("cmake", "-S", SOURCE / "tests/controlled_profile_module", "-B", profiles, "-G", "Ninja",
@@ -357,6 +461,38 @@ def qualify(args: argparse.Namespace, work: Path) -> None:
                   "relocated production publication did not reproduce DEPLOY-004")
             print("\n".join(line for line in traced.splitlines() if line.startswith(("Provider:", "Aravis:", "BLOCKER", "DEPLOY004"))))
 
+    if args.installed_profile:
+        modules = profile_authoring(build, installed, work, clean, negatives=True)
+        witness_source = work / "witness-source"
+        shutil.copytree(SOURCE / "tests/installed_profile_consumer", witness_source / "consumer")
+        (witness_source / "support").mkdir()
+        for name in ("aravis_multistream_wire.cpp", "aravis_multistream_wire.hpp", "deployment_fixture.hpp", "float32_bits.hpp"):
+            shutil.copyfile(SOURCE / "tests/support" / name, witness_source / "support" / name)
+        witness_build = work / "witness-build"
+        run("cmake", "-S", witness_source / "consumer", "-B", witness_build, "-G", "Ninja",
+            f"-DCMAKE_PREFIX_PATH={installed}", env=clean, cwd=work)
+        run("cmake", "--build", witness_build, "--parallel", "2", env=clean, cwd=work, show=True)
+        witness = witness_build / "installed_profile_consumer"
+        linkage = run("readelf", "-d", witness, env=clean, cwd=work)
+        check(not re.search(r"gige_mel_provider|libaravis|\((RUNPATH|RPATH)\)", linkage),
+              "profile witness depends on provider/SDK or embedded paths")
+        traced = run(witness, native, *modules, env=dict(runtime, LD_DEBUG="libs"), cwd=work)
+        print("\n".join(line for line in traced.splitlines() if re.match(r"^(PASS|INTEGRATE001|gige-mel)", line)))
+        initialized = {Path(path).resolve() for path in re.findall(r"calling init:\s*(/[^\n]+)", traced)}
+        required = {native.resolve(), *(path.resolve() for path in modules), *expected.values()}
+        foreign = initialized - required
+        check(required <= initialized and common.resolve() not in initialized and
+              not any(path.is_relative_to(root) for path in foreign for root in (build, SOURCE, stage)) and
+              QUALIFICATION_NAME not in traced,
+              f"unexpected installed profile loader identities: missing={required - initialized}, initialized={initialized}")
+        print("LD_DEBUG installed profile: " + ", ".join(map(str, sorted(required))))
+        check(traced.count("could not admit the selected deployment profile module") == 3 and
+              "deployment profile module ID does not match the selected profile" in traced and
+              "external deployment profiles cannot replace a built-in profile" in traced and
+              "Expected the InstalledProfileDemo model" in traced and "TriggerMode is 'On'" in traced and
+              "INTEGRATE001_INSTALLED_FACTORY_COMPLETE" in traced, "unexpected installed profile selection/admission result")
+        print(f"PASS: relocated native factory and independent modules (provider SHA-256 {hashlib.sha256(native.read_bytes()).hexdigest()})")
+
     # dlopen must fail, before factory lookup (even synthetic), without the
     # explicit SDK environment. A loader error is not a fallback path.
     missing = run(exe, native, "test", "capture-synthetic", env=clean, cwd=work, failure=True, show=True)
@@ -364,7 +500,8 @@ def qualify(args: argparse.Namespace, work: Path) -> None:
         args.pleora_root is not None and re.search(r"lib(?:Pv[A-Z]|GenApi|GCBase)\w*", missing))
     check("cannot open shared object file" in missing and bool(sdk_missing) and
           "Resolved all factories" not in missing, "expected missing SDK at dlopen, not a factory failure")
-    scope = "native admission and publication rejection" if args.timestamp_blocker else "offline native selection only"
+    scope = "native admission and publication rejection" if args.timestamp_blocker or args.installed_profile else \
+        "offline native selection only"
     print(f"PASS: relocated native deployment and common isolation ({scope})")
 
 
@@ -379,12 +516,23 @@ def main() -> int:
                              "Float32 agreement admission through the relocated native factory (DEPLOY-003)")
     parser.add_argument("--timestamp-blocker", action="store_true",
                         help="also reproduce the relocated production DEPLOY-004 blocker using the loopback fixture")
+    parser.add_argument("--installed-profile", action="store_true",
+                        help="qualify sandboxed installed-profile authoring and ordinary Aravis factory integration")
+    parser.add_argument("--profile-sdk-only", action="store_true",
+                        help="only build the standalone example against a relocated SDK-free install")
+    parser.add_argument("--work", type=Path, help="retain evidence and artifacts in this new external directory")
     args = parser.parse_args()
     if args.timestamp_blocker and not args.agreement_admission:
         parser.error("--timestamp-blocker requires --agreement-admission")
+    if args.installed_profile and (not args.aravis_library or args.profile_sdk_only):
+        parser.error("--installed-profile requires --aravis-library and native installation")
     try:
-        with tempfile.TemporaryDirectory(prefix="gige-mel-native-install-") as directory:
-            qualify(args, Path(directory))
+        if args.work:
+            args.work.mkdir()
+            qualify(args, args.work.resolve())
+        else:
+            with tempfile.TemporaryDirectory(prefix="gige-mel-native-install-") as directory:
+                qualify(args, Path(directory))
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         print(f"FAIL: {error}", file=sys.stderr)
         return 1

@@ -1,7 +1,7 @@
 #pragma once
 
-#include "profiles/camera_profile.hpp"
-#include "profiles/navigation_handler.hpp"
+#include <gige_mel/profile/camera_profile.hpp>
+#include <gige_mel/profile/navigation_handler.hpp>
 
 #include <array>
 #include <atomic>

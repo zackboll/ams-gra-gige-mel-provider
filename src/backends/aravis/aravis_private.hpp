@@ -5,7 +5,7 @@
 // Fake selection and native test arrangements live under tests/support and tests.
 
 #include "aravis_backend.hpp"
-#include "profiles/frame_policy.hpp"
+#include <gige_mel/profile/frame_policy.hpp>
 
 #include <arv.h>
 

@@ -1,3 +1,4 @@
+#include "profiles/native_frame_policy.hpp"
 #include "aravis_stream.hpp"
 #include "acquisition_policy.hpp"
 #include "aravis_features.hpp"

@@ -1,8 +1,8 @@
 #include "profile_loader.hpp"
-#include "profiles/profile_module.hpp"
-#include "profiles/navigation_handler.hpp"
-#include "profiles/image_timing.hpp"
-#include "profiles/image_field_of_view.hpp"
+#include <gige_mel/profile/profile_module.hpp>
+#include <gige_mel/profile/navigation_handler.hpp>
+#include <gige_mel/profile/image_timing.hpp>
+#include <gige_mel/profile/image_field_of_view.hpp>
 
 #include <cstring>
 #include <dlfcn.h>

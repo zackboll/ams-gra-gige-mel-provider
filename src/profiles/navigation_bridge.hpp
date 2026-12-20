@@ -4,7 +4,7 @@
 // optional profile navigation handler to an explicitly provided backend-owned
 // submission port. Not part of the profile-module boundary, not a transport and
 // not a production control grant. No MEL, SDK, socket or register access.
-#include "navigation_handler.hpp"
+#include <gige_mel/profile/navigation_handler.hpp>
 
 #include <condition_variable>
 #include <memory>

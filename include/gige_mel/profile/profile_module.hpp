@@ -1,6 +1,6 @@
 #pragma once
 
-#include "camera_profile.hpp"
+#include <gige_mel/profile/camera_profile.hpp>
 #include "profile_build_identity.hpp"
 #include <exception>
 

@@ -49,7 +49,7 @@ See also <!-- subpage --> [profile portability](camera-profile-portability.md).
 
 ## 2. Implement the profile and open-time admission
 
-Implement [`ICameraProfile`](../src/profiles/camera_profile.hpp). Apart from
+Implement [`ICameraProfile`](../include/gige_mel/profile/camera_profile.hpp). Apart from
 destruction it has exactly two operations:
 
 - `std::string_view id() const noexcept`: use an exact, stable selection ID.
@@ -93,7 +93,7 @@ rule. Neither a matching ID nor a successful selection admits a physical device.
 
 ## 3. Map typed native features
 
-Use [`IDeviceFeatures`](../src/device_features.hpp) for typed scalar reads,
+Use [`IDeviceFeatures`](../include/gige_mel/profile/device_features.hpp) for typed scalar reads,
 implementation and enum-entry queries, numeric values with bounds/increments
 and declared units where supplied, and checked integer/float writes. There are
 no Aravis, Pleora or GenTL types in the profile. A `read_write` numeric query
@@ -141,8 +141,8 @@ reader to be exactly the two `Abs` names above.
 
 ## 4. Implement the per-device state
 
-Implement the required operations of [`ICameraProfileState`](../src/profiles/camera_profile.hpp)
-or inherit them from [`MonoFreeRunningProfileState`](../src/profiles/mono_free_running_profile.hpp)
+Implement the required operations of [`ICameraProfileState`](../include/gige_mel/profile/camera_profile.hpp)
+or inherit them from [`MonoFreeRunningProfileState`](../include/gige_mel/profile/mono_free_running_profile.hpp)
 when the camera shares the default monochrome assumptions. Cognex inherits
 capabilities and truthful readback, overriding diagnostics, request admission,
 run admission and the Mono8-only frame gate. The rate-limited teaching module
@@ -169,8 +169,8 @@ previous request or the capability envelope. In the shared monochrome policy,
 the connection check brackets the snapshot read; the conversion checks units
 and representability, converts native microseconds to nanoseconds, and reports
 a nonrepresentable fractional rate rather than silently rounding it to an
-integer Hz. See [`read_configuration`](../src/profiles/mono_free_running_device.hpp)
-and [`configuration_from`](../src/profiles/mono_free_running.hpp). Cognex can
+integer Hz. See [`read_configuration`](../include/gige_mel/profile/mono_free_running_device.hpp)
+and [`configuration_from`](../include/gige_mel/profile/mono_free_running.hpp). Cognex can
 read back a representable native 16 Hz even though it will not apply or run at
 that rate. Report actual native state (or why it cannot be read/represented).
 
@@ -210,12 +210,12 @@ timing and pixel representation are valid for this run. Cognex checks
 constraints, and its discrete rate policy. Its `preflight` returns the checked
 configuration without changing it. The backend freezes it and the selected
 format for frame validation and separately checks `PayloadSize` and its pool
-budget (see [`plan_pool`](../src/profiles/frame_policy.hpp)). If the expected
+budget (see the adapter's private [`plan_pool`](../src/profiles/native_frame_policy.hpp)). If the expected
 representation changed since open, reject it rather than silently switching.
 
 ### `validate_frame(facts, frozen, format)`
 
-Make a decision from [`NativeFrameFacts`](../src/profiles/frame_policy.hpp),
+Make a decision from [`NativeFrameFacts`](../include/gige_mel/profile/frame_policy.hpp),
 the frozen configuration and selected format. No SDK calls or mutable device
 reads in the receive path. Use immutable data or thread-safe instrumentation;
 the method must support concurrent receive. The backend owns the buffer and its
@@ -260,7 +260,7 @@ parity rule is instrumentation, not a practice to copy for a real camera.
 ## 5. Build a matched-C++ module
 
 Start with the [Cognex entry point](../camera_profiles/cognex_cic_5000r/module.cpp)
-and [`profile_module.hpp`](../src/profiles/profile_module.hpp). In the teaching
+and [`profile_module.hpp`](../include/gige_mel/profile/profile_module.hpp). In the teaching
 module, the [rate-limited policy](../examples/profile_module/rate_limited_policy.hpp)
 owns a delegated monochrome state and atomically counts calls. It caps the
 advertised maximum at 20 Hz, rejects requests and preflight above that cap,
@@ -283,9 +283,9 @@ with `MODULE_VARIANT=0`; the other variants exist only for negative tests.
    never deletes the raw module profile itself. No camera I/O in these callbacks.
 3. Compile only policy code and SDK-free helpers into the module. The
    [standalone Cognex CMake project](../camera_profiles/cognex_cic_5000r/CMakeLists.txt)
-   compiles the default base definitions and helpers directly; the
-   [teaching CMake project](../examples/profile_module/CMakeLists.txt)
-   puts them in a private PIC archive. Both use C++20, hidden visibility,
+   links the installed `gige_mel::profile_sdk` static archive; the
+   [teaching CMake project](../examples/profile_module/CMakeLists.txt) is a
+   source-tree contract fixture, not the supported external workflow. Both use C++20, hidden visibility,
    an ELF version script to localize everything except discovery, and
    `-Wl,-z,defs` to catch unresolved dependencies. GCC builds also disable
    GNU unique symbols so they do not cause the loader to retain the module.
@@ -301,31 +301,23 @@ target. Never edit the generated identity to get a mismatch past the loader.
 Only discovery is C linkage: virtual calls, objects and `shared_ptr` ownership
 cross a matched-C++ boundary, not a stable cross-toolchain C ABI.
 
-From the matching repository root, for a host built with `/usr/bin/c++` in
-Debug with default flags and no sanitizers (adjust both builds together):
+Use the [installed profile guide](installed-profile-authoring.md) for the full
+standalone workflow. For a matching `/usr/bin/c++` Debug installation with
+default flags and no sanitizers (adjust both builds together):
 
 ```sh
-root="$PWD"
-cmake -S "$root/examples/profile_module" -B "$root/build/rate-limited-standalone" -G Ninja \
-  -DGIGE_MEL_SOURCE_ROOT="$root" -DCMAKE_CXX_COMPILER=/usr/bin/c++ -DCMAKE_BUILD_TYPE=Debug
-cmake --build "$root/build/rate-limited-standalone" --parallel 2
-
-cmake -S "$root/camera_profiles/cognex_cic_5000r" -B "$root/build/cognex-standalone" -G Ninja \
-  -DGIGE_MEL_SOURCE_ROOT="$root" -DCMAKE_CXX_COMPILER=/usr/bin/c++ -DCMAKE_BUILD_TYPE=Debug
-cmake --build "$root/build/cognex-standalone" --parallel 2
-
-for module in "$root/build/rate-limited-standalone/librate_limited_profile.so" \
-              "$root/build/cognex-standalone/libcognex_cic_5000r.so"; do
-  nm -D --defined-only "$module"
-  readelf -h -d "$module"
-done
+cmake -S /absolute/profile-source -B /absolute/profile-build -G Ninja \
+  -DCMAKE_PREFIX_PATH=/absolute/provider-prefix -DCMAKE_CXX_COMPILER=/usr/bin/c++ -DCMAKE_BUILD_TYPE=Debug
+cmake --build /absolute/profile-build --parallel 2
+nm -D --defined-only /absolute/profile-build/libdemo_mono_profile.so
+readelf -h -d /absolute/profile-build/libdemo_mono_profile.so
 ```
 
 Expect just the discovery symbol among defined dynamic exports, an x86-64
 ELF shared object (`DYN`), no provider or camera SDK in `DT_NEEDED`, and no
 `NODELETE` flag. Standard C++ and system-runtime dependencies are expected.
-These checks do not replace loading and lifetime tests. Neither build needs
-SDK headers/libraries or camera access.
+These checks do not replace loading and lifetime tests. The module build needs
+no camera SDK headers/libraries or device access.
 
 [`load_profile_module`](../src/selection/profile_loader.hpp) takes an explicit
 absolute `.so` path. It opens with `RTLD_NOW | RTLD_LOCAL`, checks symbol and

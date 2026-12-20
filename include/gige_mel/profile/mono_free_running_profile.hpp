@@ -1,7 +1,7 @@
 #pragma once
 
-#include "camera_profile.hpp"
-#include "mono_free_running.hpp"
+#include <gige_mel/profile/camera_profile.hpp>
+#include <gige_mel/profile/mono_free_running.hpp>
 
 namespace gige_mel::backend::profiles {
 
@@ -12,7 +12,7 @@ namespace gige_mel::backend::profiles {
 /// implement optional capability interfaces. Override individual operations
 /// to specialize these assumptions, or implement ICameraProfileState directly
 /// when the native representation or sequencing differs substantially.
-/// @note Internal and uninstalled; use matching sources and build identity.
+/// @note Link gige_mel::profile_sdk from the matching development package.
 class MonoFreeRunningProfileState : public ICameraProfileState {
 public:
     /// @brief Own the validated native admission facts and advertised capabilities by value.
@@ -56,7 +56,7 @@ private:
 };
 
 /// @brief Default monochrome free-running profile, constructible without I/O.
-/// Internal and SDK-/MEL-free. A derived model profile can reuse the state
+/// SDK-/MEL-free. A derived model profile can reuse the state
 /// implementation but must override open() to construct its own derived state.
 class MonoFreeRunningProfile : public ICameraProfile {
 public:

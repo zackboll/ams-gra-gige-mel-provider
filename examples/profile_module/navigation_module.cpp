@@ -1,4 +1,4 @@
-#include "profiles/profile_module.hpp"
+#include <gige_mel/profile/profile_module.hpp>
 #include "navigation_record_policy.hpp"
 #include <cstdio>
 #include <cstdlib>

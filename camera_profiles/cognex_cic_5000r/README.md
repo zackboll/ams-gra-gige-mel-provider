@@ -18,13 +18,13 @@ Use the **same compiler, configuration, ABI flags, interface revision and
 sanitizers as the host** (including `CMAKE_CXX_FLAGS_<CONFIG>` when customized):
 
 ```sh
-cmake -S /absolute/checkout/camera_profiles/cognex_cic_5000r \
-  -B /absolute/checkout/build/cognex-standalone -G Ninja \
-  -DGIGE_MEL_SOURCE_ROOT=/absolute/checkout \
+cmake -S /absolute/cognex-profile-source \
+  -B /absolute/cognex-standalone -G Ninja \
+  -DCMAKE_PREFIX_PATH=/absolute/provider-prefix \
   -DCMAKE_CXX_COMPILER=/usr/bin/c++ -DCMAKE_BUILD_TYPE=Debug
-cmake --build /absolute/checkout/build/cognex-standalone --parallel 2
-nm -D --defined-only /absolute/checkout/build/cognex-standalone/libcognex_cic_5000r.so
-readelf -d /absolute/checkout/build/cognex-standalone/libcognex_cic_5000r.so
+cmake --build /absolute/cognex-standalone --parallel 2
+nm -D --defined-only /absolute/cognex-standalone/libcognex_cic_5000r.so
+readelf -d /absolute/cognex-standalone/libcognex_cic_5000r.so
 
 gige_mel_select \
   --profile-module /absolute/path/libcognex_cic_5000r.so \

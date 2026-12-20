@@ -6,11 +6,11 @@ project(gige_mel_controlled_profile_modules LANGUAGES CXX)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(GIGE_MEL_SOURCE_ROOT "" CACHE PATH "Matching provider source/header revision")
 set(GIGE_MEL_SANITIZERS "" CACHE STRING "Match host sanitizer configuration")
-if(NOT EXISTS "${GIGE_MEL_SOURCE_ROOT}/src/profiles/profile_module.hpp")
+if(NOT EXISTS "${GIGE_MEL_SOURCE_ROOT}/include/gige_mel/profile/profile_module.hpp")
   message(FATAL_ERROR "Set GIGE_MEL_SOURCE_ROOT to the matching provider checkout")
 endif()
 include("${GIGE_MEL_SOURCE_ROOT}/cmake/ProfileBuildIdentity.cmake")
-gige_mel_profile_identity("${GIGE_MEL_SOURCE_ROOT}" "${CMAKE_CURRENT_BINARY_DIR}/generated")
+gige_mel_profile_identity("${GIGE_MEL_SOURCE_ROOT}/include" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 function(controlled_options target)
   target_compile_features(${target} PRIVATE cxx_std_20)
   target_include_directories(${target} PRIVATE "${GIGE_MEL_SOURCE_ROOT}/include" "${GIGE_MEL_SOURCE_ROOT}/src"
@@ -26,7 +26,6 @@ function(controlled_options target)
 endfunction()
 add_library(controlled_representation STATIC
   "${GIGE_MEL_SOURCE_ROOT}/src/profiles/camera_profile.cpp"
-  "${GIGE_MEL_SOURCE_ROOT}/src/profiles/frame_policy.cpp"
   "${GIGE_MEL_SOURCE_ROOT}/src/profiles/mono_free_running.cpp"
   "${GIGE_MEL_SOURCE_ROOT}/src/profiles/mono_free_running_device.cpp")
 set_target_properties(controlled_representation PROPERTIES POSITION_INDEPENDENT_CODE ON)

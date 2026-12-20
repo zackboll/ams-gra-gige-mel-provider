@@ -1,5 +1,5 @@
 #include "profile.hpp"
-#include "profiles/profile_module.hpp"
+#include <gige_mel/profile/profile_module.hpp>
 
 namespace p = gige_mel::backend::profiles;
 namespace m = p::module;

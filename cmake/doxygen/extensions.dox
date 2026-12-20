@@ -1,7 +1,7 @@
-/** @page api_extensions Camera extension interfaces (internal, uninstalled)
+/** @page api_extensions Camera extension interfaces
 
-These are **internal, uninstalled extension interfaces**. They are for authors
-working with the provider source tree, not for installed MEL consumers. Follow
+The matched-C++ profile SPI is installed. Internal host composition remains
+uninstalled. Start with @ref md_docs_2installed-profile-authoring "installed profile authoring". Follow
 @ref md_docs_2camera-profile-tutorial "Create a Camera Profile" from admission
 to qualification, then compare the @ref md_docs_2camera-profile-examples
 "Camera Profile Examples" (reference implementations with source browsers).
@@ -36,7 +36,7 @@ For acquisition, @ref gige_mel::backend::profiles::plan_pool checks capacity
 separately from @ref gige_mel::backend::profiles::ICameraProfileState::validate_frame,
 which admits @ref gige_mel::backend::profiles::NativeFrameFacts with a checked
 source span. Neither a pool size nor a retained owner proves arbitrary pointer
-provenance. See @ref src/profiles/frame_policy.hpp "frame facts and layout source".
+provenance. See @ref include/gige_mel/profile/frame_policy.hpp "frame facts and layout source".
 
 @subsection extension_monochrome Reusing the default monochrome policy
 

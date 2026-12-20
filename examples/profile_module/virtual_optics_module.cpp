@@ -1,7 +1,7 @@
-#include "profiles/profile_module.hpp"
-#include "profiles/image_field_of_view.hpp"
-#include "profiles/mono_free_running_device.hpp"
-#include "profiles/mono_free_running_profile.hpp"
+#include <gige_mel/profile/profile_module.hpp>
+#include <gige_mel/profile/image_field_of_view.hpp>
+#include <gige_mel/profile/mono_free_running_device.hpp>
+#include <gige_mel/profile/mono_free_running_profile.hpp>
 #include "virtual_optics_model.hpp"
 #if VIRTUAL_OPTICS_WITH_NAVIGATION
 #include "navigation_record_policy.hpp"

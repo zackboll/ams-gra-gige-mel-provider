@@ -8,7 +8,7 @@
 // the common MEL provider rejects them; see docs/aravis-integration.md.
 
 #include <gige_mel/backend.hpp>
-#include "profiles/camera_profile.hpp"
+#include <gige_mel/profile/camera_profile.hpp>
 
 #include <chrono>
 #include <cstdint>

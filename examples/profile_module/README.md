@@ -1,5 +1,8 @@
 # Independently built matched-C++ profile module
 
+This directory is the source-tree **contract-test fixture**. For a supported
+standalone build, copy the [installed-profile example](../installed_camera_profile/README.md) instead.
+
 This separate CMake project builds `librate_limited_profile.so`, not a provider
 or SDK library. It implements the actual `ICameraProfile` and independently owned
 `ICameraProfileState` interfaces. Its policy caps capabilities/configuration at

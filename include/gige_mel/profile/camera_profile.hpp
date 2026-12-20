@@ -1,9 +1,9 @@
 #pragma once
 
-// Internal C++20 extension seam, not a stable binary ABI. Matched-toolchain
+// Installed C++20 profile SPI, not a stable binary ABI. Matched-toolchain
 // module use requires profile_module.hpp validation and independent state pins.
-#include "device_features.hpp"
-#include "frame_policy.hpp"
+#include <gige_mel/profile/device_features.hpp>
+#include <gige_mel/profile/frame_policy.hpp>
 #include <functional>
 
 namespace gige_mel::backend::profiles {
@@ -83,7 +83,7 @@ public:
     /// Use the borrowed feature service under adapter serialization.
     /// @return Configuration to freeze for receive-time checks, or the native or
     /// policy error. Read only: do not repair incompatible mode or format.
-    /// @see plan_pool for the separate host resource check.
+    /// The adapter performs a separate host resource check.
     virtual Result<CameraConfiguration> preflight(device_features::IDeviceFeatures&) const = 0;
 
     /// @brief Admit or reject a native frame against the frozen run configuration.
@@ -108,7 +108,7 @@ public:
     }
 };
 
-/// @brief Internal camera-model policy, constructed without opening a device.
+/// @brief Camera-model policy, constructed without opening a device.
 /// Catalog registration and selection do not perform device admission. The
 /// adapter opens the exact selected device and invokes the profile on that
 /// device; the profile checks the identity/features required by its policy.

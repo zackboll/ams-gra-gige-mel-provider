@@ -11,8 +11,8 @@ optional Aravis and Pleora paths. See [Aravis experiments](qualification-evidenc
 For a new camera
 model on Aravis or Pleora, start instead with
 [camera-profile authoring](camera-profile-authoring.md), implement
-[`ICameraProfile` and its owned state](../src/profiles/camera_profile.hpp), and
-use the [independent module example](../examples/profile_module/README.md).
+[`ICameraProfile` and its owned state](../include/gige_mel/profile/camera_profile.hpp), and
+use the [standalone installed-profile example](../examples/installed_camera_profile/README.md).
 The [documentation index](index.md) and [current status](status.md) separate
 implementation from fixture and physical evidence. Complete MEL requirements
 are in the [requirements traceability](mel-traceability.md) and pinned upstream
@@ -384,11 +384,11 @@ The optional `src/backends/aravis/` adapter (GIGE-MEL-008, Aravis 0.8.36) is the
 first code that follows this guide against a real SDK. It writes GenICam nodes
 directly instead of using the `ArvCamera` convenience setters described above.
 It consumes the SDK-free `gige_mel_camera_profiles` target from
-`src/profiles/mono_free_running.hpp/.cpp` (GIGE-MEL-024). Profile conversion,
+`include/gige_mel/profile/mono_free_running.hpp/.cpp` (GIGE-MEL-024). Profile conversion,
 constraints, ordering and frame-validation tests run in the default
 `camera_profile_contract` suite. GIGE-MEL-025 adds `IDeviceFeatures` in
-`src/device_features.hpp` and shared snapshot/configuration orchestration in
-`src/profiles/mono_free_running_device.hpp/.cpp`. The default
+`include/gige_mel/profile/device_features.hpp` and shared snapshot/configuration orchestration in
+`include/gige_mel/profile/mono_free_running_device.hpp/.cpp`. The default
 `device_feature_contract` uses a recording service to verify aliases, optional
 query errors, ordering, fresh constraints and truthful readback.
 

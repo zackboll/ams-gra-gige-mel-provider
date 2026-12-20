@@ -92,7 +92,8 @@ buffers. The Pleora production factory still refuses fixed native plans; no
 native eBUS multi-stream reception or live receiver retirement is advertised.
 
 The [reusable monochrome defaults](camera-profile-authoring.md#reusing-the-monochrome-defaults)
-are internal and uninstalled. Cognex inherits capabilities and actual readback
+are available via the [matched installed profile SPI](installed-profile-authoring.md).
+Cognex inherits capabilities and actual readback
 while retaining model-specific admission. [QE-SDKFREE-PROFILE-POLICY](qualification-evidence.md#sdk-free-provider-and-profiles)
 records the audited source and the new SDK-free C2 distinction: the same 6 Hz
 command is accepted by the default profile and rejected by Cognex without a

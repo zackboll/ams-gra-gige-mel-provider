@@ -75,18 +75,18 @@ profile; SDK calls, native streams and buffer ownership belong to the backend.
 The common MEL provider keeps its channel, callback, buffer and lifecycle rules.
 
 GIGE-MEL-024 establishes the first part of that boundary. The existing
-SDK-free monochrome/free-running profile is compiled in the internal
-`gige_mel_camera_profiles` target from
-[`src/profiles/mono_free_running.hpp`](../src/profiles/mono_free_running.hpp)
-and its implementation. The Aravis adapter consumes that target. Profile-only
+SDK-free monochrome/free-running profile is compiled in the installed
+`gige_mel::profile_sdk` archive from
+[`include/gige_mel/profile/mono_free_running.hpp`](../include/gige_mel/profile/mono_free_running.hpp)
+and its implementation. The Aravis adapter consumes the same code. Profile-only
 conversion, constraint, ordering, preflight and frame-validation tests run in
 the default `camera_profile_contract` test without Aravis, cameras or networking.
 
 GIGE-MEL-025 adds the internal typed feature service in
-[`src/device_features.hpp`](../src/device_features.hpp). The shared profile now
+[`include/gige_mel/profile/device_features.hpp`](../include/gige_mel/profile/device_features.hpp). The shared profile now
 selects feature aliases, builds snapshots, executes configuration write plans
 and obtains truthful final readback through that service. The orchestration is
-in [`mono_free_running_device.hpp`](../src/profiles/mono_free_running_device.hpp)
+in [`mono_free_running_device.hpp`](../include/gige_mel/profile/mono_free_running_device.hpp)
 and its implementation. A recording service exercises these operations in the
 default `device_feature_contract` test without an SDK.
 
@@ -117,8 +117,8 @@ buffer and 256 MiB per run. These are adapter policy, declared in
 and passed explicitly to the common checked pool planner. They are not fixed
 requirements for every camera profile or future backend.
 
-The new target and profile headers are internal and are not installed or
-exported. No MEL declaration, factory selection, advertised capability,
+The [profile SPI and support archive](installed-profile-authoring.md) are installed;
+the native pool/receive policy stays private. No MEL declaration, factory selection, advertised capability,
 navigation transport, timestamp mapping or stable cross-toolchain binary ABI is added.
 Existing real-Aravis integration tests remain enabled in the optional build.
 Relocating a pure test into the default suite does not replace native SDK

@@ -9,6 +9,10 @@ is provided.
 
 ## Build and package layout
 
+The base development install also provides the SDK-free [camera profile authoring package](installed-profile-authoring.md).
+Installing or rebuilding the native provider is not required to add a compatible
+module to a deployment that already has the matching ordinary native provider.
+
 - `GIGE_MEL_BUILD_NATIVE_FACTORY=ON` requires at least one of
   `GIGE_MEL_BUILD_ARAVIS=ON` and `GIGE_MEL_BUILD_PLEORA=ON`. By itself it builds
   a local DSO and **does not install** it.

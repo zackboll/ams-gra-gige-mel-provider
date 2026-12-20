@@ -22,7 +22,7 @@ inline constexpr std::uint32_t bank = 0x1100, bank_stride = 0x40;
 inline constexpr std::uint32_t port(unsigned ch) { return 0xd00 + ch * 0x40; }
 inline constexpr std::uint32_t destination(unsigned ch) { return port(ch) + 0x18; }
 inline constexpr std::uint32_t idle_destination(unsigned ch) { return 0x7f00000a + ch; }
-inline constexpr std::uint32_t mono16 = 0x01100007, float32 = 0x0120012f;
+inline constexpr std::uint32_t mono8 = 0x01080001, mono16 = 0x01100007, float32 = 0x0120012f;
 
 struct Image {
     std::uint32_t width{13}, height{3}, format{float32}, payload{156}, endian{0};
@@ -38,12 +38,14 @@ public:
     enum class Fault { none, ignore_select_one, ignore_restore_zero, ignore_port_one, ignore_clear_one, reject_stop, drop_stop_ack,
                        reject_exposure, quantize_exposure };
     enum class Traffic { normal, paused, wrong_format, short_payload, incomplete, duplicate_purpose, wrong_purpose };
+    enum class ProfileNodes { multistream, installed_demo, installed_demo_triggered };
     struct Timing {
         std::array<std::uint16_t, 2> initial_block{101, 1001};
         std::uint64_t (*leader_ticks)(unsigned channel, std::uint16_t block){};
     };
     explicit Camera(std::array<Image, 2> images = {Image{}, Image{9, 5, mono16, 90, 0}}, bool multipart = false);
-    Camera(std::array<Image, 2> images, bool multipart, Timing timing, Sequencing sequencing = Sequencing::live);
+    Camera(std::array<Image, 2> images, bool multipart, Timing timing, Sequencing sequencing = Sequencing::live,
+           ProfileNodes nodes = ProfileNodes::multistream);
     ~Camera();
     Camera(const Camera&) = delete;
     Camera& operator=(const Camera&) = delete;
@@ -72,6 +74,7 @@ private:
     const bool multipart_;
     const Timing timing_;
     const Sequencing sequencing_;
+    const ProfileNodes nodes_;
     mutable std::mutex mutex_;
     std::vector<std::byte> memory_;
     std::vector<Write> writes_;

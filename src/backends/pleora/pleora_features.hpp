@@ -1,7 +1,7 @@
 #pragma once
 
 // Private adapter implementation, never installed.
-#include "device_features.hpp"
+#include <gige_mel/profile/device_features.hpp>
 #include <PvGenParameterArray.h>
 #include <PvResult.h>
 #include <GenApi/GenApi.h>

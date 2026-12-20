@@ -145,19 +145,32 @@ target_include_directories(gige_mel_backend PUBLIC
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_link_libraries(gige_mel_backend PUBLIC Threads::Threads PRIVATE $<BUILD_INTERFACE:gige_mel_build_options>)
 
-# Internal camera-profile policy, compiled and tested without any camera SDK.
-# No MEL declarations, SDK handles, installed headers or plugin ABI are added.
-add_library(gige_mel_camera_profiles STATIC
+# Matched profile authoring support. Statically linked into the host and into
+# independent modules; no adapter, provider, MEL or SDK linkage.
+add_library(gige_mel_profile_sdk STATIC
   src/profiles/camera_profile.cpp
-  src/profiles/frame_policy.cpp
   src/profiles/mono_free_running.cpp
   src/profiles/mono_free_running_device.cpp)
+set_target_properties(gige_mel_profile_sdk PROPERTIES EXPORT_NAME profile_sdk
+  POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+target_compile_features(gige_mel_profile_sdk PUBLIC cxx_std_20)
+target_include_directories(gige_mel_profile_sdk PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+# Compile options only; the archive has no transitive link dependencies in
+# either export. The module helper adds sanitizer compile/link flags itself.
+target_compile_options(gige_mel_profile_sdk PRIVATE
+  $<TARGET_PROPERTY:gige_mel_build_options,INTERFACE_COMPILE_OPTIONS>)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  # Otherwise a GNU-unique symbol pulled from the archive can prevent dlclose.
+  target_compile_options(gige_mel_profile_sdk PRIVATE -fno-gnu-unique)
+endif()
+
+# Pool planning and multipart receive-side helpers are not authoring interfaces.
+add_library(gige_mel_camera_profiles STATIC src/profiles/frame_policy.cpp)
 set_target_properties(gige_mel_camera_profiles PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_compile_features(gige_mel_camera_profiles PUBLIC cxx_std_20)
-target_include_directories(gige_mel_camera_profiles PUBLIC
-  ${CMAKE_CURRENT_SOURCE_DIR}/include
-  ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(gige_mel_camera_profiles PRIVATE gige_mel_build_options)
+target_include_directories(gige_mel_camera_profiles PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(gige_mel_camera_profiles PUBLIC gige_mel_profile_sdk PRIVATE gige_mel_build_options)
 
 # GIGE-MEL-047 host-side bridge from INavigationSink to an optional profile
 # navigation handler. Uninstalled and linked by no production adapter or the
@@ -451,7 +464,7 @@ endif()
 # Selection contracts are uninstalled. Only SDK-free selection code is linked
 # into the common provider; the opt-in native DSO also uses the native builtins.
 include(cmake/ProfileBuildIdentity.cmake)
-gige_mel_profile_identity(${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/profile-include)
+gige_mel_profile_identity("${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/profile-include")
 add_library(gige_mel_selection STATIC
   src/selection/backend_catalog.cpp src/selection/session_selection.cpp src/selection/profile_loader.cpp)
 set_target_properties(gige_mel_selection PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -479,7 +492,7 @@ target_link_libraries(gige_mel_selection_builtins PRIVATE gige_mel_deployment)
 
 function(gige_mel_attach_deployment target)
   target_link_libraries(${target} PRIVATE gige_mel_deployment)
-  target_link_options(${target} PRIVATE "LINKER:--exclude-libs,libgige_mel_deployment.a:libgige_mel_selection.a:libgige_mel_camera_profiles.a")
+  target_link_options(${target} PRIVATE "LINKER:--exclude-libs,libgige_mel_deployment.a:libgige_mel_selection.a:libgige_mel_camera_profiles.a:libgige_mel_profile_sdk.a")
 endfunction()
 gige_mel_attach_deployment(gige_mel_provider)
 if(BUILD_TESTING)
@@ -534,15 +547,31 @@ if(GIGE_MEL_BUILD_NATIVE_QUALIFICATION)
     "${CMAKE_CURRENT_BINARY_DIR}/qualification_exports.map")
   target_sources(gige_mel_provider_native_qualification PRIVATE tests/support/native_qualification_time.cpp)
 endif()
+set(profile_package_dir "${CMAKE_INSTALL_LIBDIR}/cmake/GigeMelProfileSDK")
+set(profile_sdk_files cmake/GigeMelProfileSDKConfig.cmake cmake/ProfileBuildIdentity.cmake
+  cmake/profile_build_identity.hpp.in)
+install(TARGETS gige_mel_profile_sdk EXPORT GigeMelProfileSDKTargets
+  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(EXPORT GigeMelProfileSDKTargets NAMESPACE gige_mel:: DESTINATION "${profile_package_dir}")
+install(FILES ${profile_sdk_files} DESTINATION "${profile_package_dir}")
+
 if(BUILD_TESTING OR GIGE_MEL_INSTALL_COGNEX_PROFILE)
   # Use the independent authoring build in production as well as in tests.
   # Compute the identity independently from the actual compiler, flags and
   # interface headers. Never pass a host-generated identity to the child.
   include(ExternalProject)
+  set(profile_package_build_dir "${CMAKE_CURRENT_BINARY_DIR}/profile-package")
+  export(EXPORT GigeMelProfileSDKTargets NAMESPACE gige_mel::
+    FILE "${profile_package_build_dir}/GigeMelProfileSDKTargets.cmake")
+  foreach(file IN LISTS profile_sdk_files)
+    get_filename_component(name "${file}" NAME)
+    configure_file("${file}" "${profile_package_build_dir}/${name}" COPYONLY)
+  endforeach()
   ExternalProject_Add(gige_mel_cognex_profile
     SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/camera_profiles/cognex_cic_5000r
     BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/cognex-profile
-    CMAKE_ARGS -DGIGE_MEL_SOURCE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}
+    DEPENDS gige_mel_profile_sdk
+    CMAKE_ARGS -DGigeMelProfileSDK_DIR=${profile_package_build_dir}
       -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER} -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
       -DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS}
       -DCMAKE_CXX_FLAGS_DEBUG=${CMAKE_CXX_FLAGS_DEBUG}

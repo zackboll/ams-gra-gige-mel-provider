@@ -2,7 +2,7 @@
 #include "aravis_native.hpp"
 #include "aravis_selected_time_probe.hpp"
 #include "aravis_virtual_clock.hpp"
-#include "profiles/mono_free_running.hpp"
+#include <gige_mel/profile/mono_free_running.hpp>
 #include "support/aravis_multistream_wire.hpp"
 #include "support/native_image_test_profile.hpp"
 #include "support/native_optics_oracle.hpp"

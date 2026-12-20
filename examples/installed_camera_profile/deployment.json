@@ -1,0 +1,13 @@
+{
+  "schema": "gige-mel.deployment",
+  "version": 2,
+  "instances": [
+    {
+      "instance": "demo-camera",
+      "backend": "aravis",
+      "device_id": "ProjectFixture-InstalledProfileDemo-MSTREAM003",
+      "profile": "demo_mono_profile_v1",
+      "profile_module": "/absolute/module-prefix/lib/gige-mel/profiles/libdemo_mono_profile.so"
+    }
+  ]
+}

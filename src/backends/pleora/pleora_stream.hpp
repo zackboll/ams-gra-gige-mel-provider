@@ -3,7 +3,7 @@
 // Private native boundary, also used by tests with real, locally allocated
 // PvBuffers. Test sources are not a GigE transport or a camera simulator.
 #include "pleora_backend.hpp"
-#include "profiles/frame_policy.hpp"
+#include <gige_mel/profile/frame_policy.hpp>
 #include <PvBuffer.h>
 #include <PvResult.h>
 #include <array>

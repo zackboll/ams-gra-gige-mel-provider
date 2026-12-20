@@ -6,7 +6,7 @@
 //     stream 1 Float32 product 200.
 //   CONTROLLED_VARIANT 1: controlled_mono16_gvsp_v1 on the TwoGvsp fixture:
 //     integer-only Mono16 products 100 and 200.
-#include "profiles/profile_module.hpp"
+#include <gige_mel/profile/profile_module.hpp>
 #include "native_image_test_profile.hpp" // tests/support
 
 #include <cstdio>

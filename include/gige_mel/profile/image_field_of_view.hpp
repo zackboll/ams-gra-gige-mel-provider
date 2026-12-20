@@ -1,11 +1,11 @@
 #pragma once
 
-#include "camera_profile.hpp"
+#include <gige_mel/profile/camera_profile.hpp>
 #include <gige_mel/image_field_of_view.hpp>
 
 namespace gige_mel::backend::profiles {
 
-/// @brief Optional, internal profile-state companion for Image optics.
+/// @brief Optional matched-C++ profile-state companion for Image optics.
 /// Implement only when the state owns an immutable model supplied for the
 /// selected deployment. Absence is different from explicit support failing
 /// for a configuration. Base interfaces and the module descriptor are unchanged.

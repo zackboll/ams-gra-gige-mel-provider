@@ -81,7 +81,7 @@ SECTIONS = {
         "ITaskExecutionSource", "ITaskExecutionSession", "ImageFieldOfView", "IImageFieldOfViewSource",
         "IProductImageFieldOfViewSource",
     )),
-    "api_extensions.html": ("Internal, uninstalled extension interfaces", (
+    "api_extensions.html": ("The matched-C++ profile SPI is installed", (
         "ICameraProfile", "ICameraProfileState", "IDeviceFeatures", "BackendCatalog",
         "Descriptor", "load_profile_module", "select_session", "validate_frame", "apply_configuration",
         "IProfileNavigationHandler", "navigation_handler", "ProfileNavigationBridge",
@@ -201,7 +201,7 @@ EXTENSION_METHODS = tuple(f"gige_mel::{scope}::{name}" for scope, names in {
 HIERARCHY = {
     HOME: (GETTING_STARTED, CAMERA, MEL, API, ENGINEERING),
     GETTING_STARTED: (QUICK_START[0], CONSUMER_GUIDE, DEPLOYMENT_GUIDE, STATUS),
-    CAMERA: (guide("backend-selection"), PROFILE_TUTORIAL, guide("native-deployment"), guide("genicam-sdk-guide"),
+    CAMERA: (guide("installed-profile-authoring"), guide("backend-selection"), PROFILE_TUTORIAL, guide("native-deployment"), guide("genicam-sdk-guide"),
              guide("pleora-guide"), guide("gentl-status"), guide("camera-integration-boundary")),
     guide("backend-selection"): (guide("runtime-selection"), BACKEND_AUTHORING),
     BACKEND_AUTHORING: (guide("backend-portability"),),

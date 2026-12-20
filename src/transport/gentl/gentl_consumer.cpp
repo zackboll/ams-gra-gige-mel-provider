@@ -1,6 +1,6 @@
 #include "gentl_consumer.hpp"
 #include "gentl_api.hpp"
-#include "profiles/frame_policy.hpp"
+#include <gige_mel/profile/frame_policy.hpp>
 
 #include <dlfcn.h>
 

@@ -163,7 +163,8 @@ It checks the exact canonical profile ID and declared adapter bit before
 composing a local catalog. The common factory never loads modules. No module
 state, catalog or file snapshot becomes global. `Control::init` still owns open.
 
-`selection::load_profile_module(absolute_path)` in `src/selection/profile_loader.*`
+Author modules against the [installed profile SDK](installed-profile-authoring.md).
+The private `selection::load_profile_module(absolute_path)` in `src/selection/profile_loader.*`
 uses dlopen with `RTLD_NOW | RTLD_LOCAL`, dlsym of exactly
 `gige_mel_camera_profile_module_v1`, dlerror diagnostics and RAII dlclose.
 Relative, empty and embedded-NUL paths fail. Missing files/symbols, malformed or
@@ -191,8 +192,8 @@ auto session = gige_mel::selection::select_session(catalog.value(), {
 **Optional capabilities survive wrapping.** The host wraps each module state
 with exactly the companions it implements, in any of the eight combinations of
 navigation, legacy Image FOV and product-aware Image FOV. See
-[`IProfileNavigationHandler`](../src/profiles/navigation_handler.hpp) and the
-[Image FOV companions](../src/profiles/image_field_of_view.hpp).
+[`IProfileNavigationHandler`](../include/gige_mel/profile/navigation_handler.hpp) and the
+[Image FOV companions](../include/gige_mel/profile/image_field_of_view.hpp).
 The forwarders borrow from the retained module state; the module-side state,
 control block and deleter retire before the final module pin. A returned FOV
 value has no module dependency. The descriptor, discovery symbol and interface

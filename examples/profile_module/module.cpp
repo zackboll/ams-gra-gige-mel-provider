@@ -1,4 +1,4 @@
-#include "profiles/profile_module.hpp"
+#include <gige_mel/profile/profile_module.hpp>
 #include "rate_limited_policy.hpp"
 #include <cstdio>
 #include <cstdlib>

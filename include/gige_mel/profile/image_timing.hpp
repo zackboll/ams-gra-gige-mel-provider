@@ -1,8 +1,8 @@
 #pragma once
 
-// Internal, uninstalled matched-C++ companion (GIGE-MEL-MSTREAM-007). Part of
+// Optional matched-C++ companion (GIGE-MEL-MSTREAM-007). Part of
 // the profile build-identity closure; not a stable binary ABI.
-#include "camera_profile.hpp"
+#include <gige_mel/profile/camera_profile.hpp>
 
 namespace gige_mel::backend::profiles {
 

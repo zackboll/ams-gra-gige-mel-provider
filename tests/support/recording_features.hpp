@@ -1,6 +1,6 @@
 #pragma once
 
-#include "device_features.hpp"
+#include <gige_mel/profile/device_features.hpp>
 
 #include <algorithm>
 #include <cstdint>

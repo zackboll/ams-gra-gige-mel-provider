@@ -5,7 +5,7 @@
 #include "pleora_features.hpp"
 #include "pleora_private.hpp"
 #include "pleora_node_map.hpp"
-#include "profiles/mono_free_running_device.hpp"
+#include <gige_mel/profile/mono_free_running_device.hpp>
 #include "backends/pleora/pleora_backend.hpp"
 #include "backends/pleora/pleora_registers.hpp"
 #include "selection/session_selection.hpp"

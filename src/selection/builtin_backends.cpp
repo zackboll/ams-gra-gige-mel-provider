@@ -1,5 +1,5 @@
 #include "builtin_backends.hpp"
-#include "profiles/profile_module.hpp"
+#include <gige_mel/profile/profile_module.hpp>
 
 #ifdef GIGE_MEL_SELECT_ARAVIS
 #include "backends/aravis/aravis_backend.hpp"

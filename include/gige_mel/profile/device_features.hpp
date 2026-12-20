@@ -1,7 +1,6 @@
 #pragma once
 
-// Internal, SDK-free device feature access for camera profiles. This is a
-// C++ seam, not an installed API or a stable cross-toolchain plugin ABI.
+// SDK-free typed feature access in the matched-C++ profile SPI.
 
 #include <gige_mel/backend.hpp>
 

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "image_field_of_view.hpp"
+#include <gige_mel/profile/image_field_of_view.hpp>
 #include <tuple>
 
 namespace gige_mel::backend::profiles {

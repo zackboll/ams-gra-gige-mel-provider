@@ -1,4 +1,4 @@
-#include "profiles/mono_free_running.hpp"
+#include <gige_mel/profile/mono_free_running.hpp>
 // GIGE-MEL-011 GigE Vision LOOPBACK transport contract. The server is the
 // pinned Aravis 0.8.36 network camera simulator ArvGvFakeCamera bound to
 // 127.0.0.1 in this process (tests/support/aravis_gv_loopback.*). The client
@@ -25,7 +25,7 @@
 #include "acquisition_policy.hpp"
 #include "aravis_virtual_clock.hpp"
 #include "support/float32_bits.hpp"
-#include "profiles/frame_policy.hpp"
+#include <gige_mel/profile/frame_policy.hpp>
 #include "device_registers.hpp"
 
 #include <arv.h>

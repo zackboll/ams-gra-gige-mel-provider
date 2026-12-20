@@ -1,4 +1,4 @@
-#include "profiles/mono_free_running.hpp"
+#include <gige_mel/profile/mono_free_running.hpp>
 
 #include <algorithm>
 #include <array>

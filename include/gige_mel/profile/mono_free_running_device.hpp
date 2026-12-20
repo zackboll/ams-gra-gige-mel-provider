@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mono_free_running.hpp"
+#include <gige_mel/profile/mono_free_running.hpp>
 
 #include <functional>
 #include <string_view>

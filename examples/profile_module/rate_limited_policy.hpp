@@ -1,6 +1,6 @@
 #pragma once
 
-#include "profiles/camera_profile.hpp"
+#include <gige_mel/profile/camera_profile.hpp>
 #include <algorithm>
 #include <atomic>
 
