@@ -16,6 +16,13 @@ namespace [[gnu::visibility("hidden")]] provider_detail {
 extern constinit thread_local test_seams::UnsupportedStatusHook unsupported_status_hook;
 /// Borrowed context paired with the C2 hook on this thread.
 extern constinit thread_local void* unsupported_status_hook_context;
+extern constinit thread_local test_seams::ConfigurationResponseHook configuration_response_hook;
+extern constinit thread_local void* configuration_response_hook_context;
+#define GIGE_MEL_CONFIGURATION_RESPONSE_SEAM(point) \
+    do { \
+        if (configuration_response_hook) \
+            configuration_response_hook(test_seams::ConfigurationResponsePoint::point, configuration_response_hook_context); \
+    } while (false)
 /// Per-thread task seam with the same constant-initialization contract.
 extern constinit thread_local test_seams::TaskHook task_hook;
 /// Borrowed context paired with the task hook on this thread.
@@ -52,6 +59,7 @@ extern std::atomic<void*> image_admission_context;
 #define GIGE_MEL_TASK_SEAM() do {} while (false)
 #define GIGE_MEL_DISCOVERY_SEAM(point) do {} while (false)
 #define GIGE_MEL_UNSUPPORTED_STATUS_SEAM(point) do {} while (false)
+#define GIGE_MEL_CONFIGURATION_RESPONSE_SEAM(point) do {} while (false)
 #define GIGE_MEL_STACK_SEAM(point) do {} while (false)
 #define GIGE_MEL_IMAGE_STARTUP_SEAM(point) do {} while (false)
 #define GIGE_MEL_IMAGE_ADMISSION_SEAM() do {} while (false)

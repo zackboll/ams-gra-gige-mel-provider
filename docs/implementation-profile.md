@@ -623,7 +623,9 @@ retained even after a partial failure. Failed readback prevents re-enable. The
 synthetic adapter validates atomically, so rejected synthetic requests preserve
 the previous configuration.
 
-Responses are immediately ready futures. Registered Image
+Configuration futures are ready when returned, after any inline callbacks.
+Eligible callbacks are reserved during result preparation under the operation
+mutex and detach drains each recipient's reservation. Registered Image
 `CameraCommandResp` metadata is emitted for completed response objects submitted
 through **either** C2 or Image. Error-only results do not fabricate a response.
 `CameraCommandResp::size` remains zero because no portable wire encoding is

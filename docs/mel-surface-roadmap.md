@@ -409,7 +409,7 @@ The tests and hardware evidence for each claimed milestone should cover these be
 | Bounded resources | Exhaust the destination/source pools; verify bounded behavior and recovery after release |
 | Lifecycle | Repeated enable/disable, held images across stop, invalid registration/unregistration, and detached/foreign objects |
 | Commands | Valid full snapshots, invalid ROI/exposure/rate, unchanged state on prevalidation failure, and shared C2/Image state |
-| Callback behavior | Duplicate registration, unsupported registration, reentry policy, callback failure, and no user callback under internal locks |
+| Callback behavior | Duplicate/unsupported registration, reentry, callback failure and dispatch outside provider locks; [configuration response correlation and detach drain](configuration.md#configuration-response-ordering) qualified SDK-free |
 | Metadata | Correct dimensions/stride/time/configuration generation; incomplete or stale frames are not delivered as valid |
 | Real SDK | Device unavailable/busy/disconnected, interrupted receive, late callbacks, packet loss, timestamp reset/wrap, and reconnection policy |
 | Second backend | Same shared MEL-provider portability scenarios and MEL client; no new vendor types in common headers. The scenarios already pass for the synthetic backend and a test-only fixture backend ([backend portability](backend-portability.md)); that does not complete P2 or P3 |

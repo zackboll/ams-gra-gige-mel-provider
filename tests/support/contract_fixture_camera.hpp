@@ -66,6 +66,7 @@ struct Options {
 // Observation counters only. Fixture objects hold this; it holds nothing of
 // theirs, so observing never keeps a supposedly released resource alive.
 struct Observation {
+    std::atomic<unsigned> applies{0}, readbacks{0};
     std::atomic<unsigned> pools_created{0};
     std::atomic<unsigned> pools_retired{0};
     std::atomic<unsigned> shared_states_retired{0};

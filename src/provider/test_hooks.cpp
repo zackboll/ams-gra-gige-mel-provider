@@ -6,6 +6,8 @@ namespace [[gnu::visibility("hidden")]] provider_detail {
 
 constinit thread_local test_seams::UnsupportedStatusHook unsupported_status_hook = nullptr;
 constinit thread_local void* unsupported_status_hook_context = nullptr;
+constinit thread_local test_seams::ConfigurationResponseHook configuration_response_hook = nullptr;
+constinit thread_local void* configuration_response_hook_context = nullptr;
 constinit thread_local test_seams::TaskHook task_hook = nullptr;
 constinit thread_local void* task_hook_context = nullptr;
 constinit thread_local test_seams::DiscoveryHook discovery_hook = nullptr;
@@ -24,6 +26,10 @@ using namespace provider_detail;
 void set_unsupported_status_hook(UnsupportedStatusHook hook, void* context) noexcept {
     unsupported_status_hook = hook;
     unsupported_status_hook_context = context;
+}
+void set_configuration_response_hook(ConfigurationResponseHook hook, void* context) noexcept {
+    configuration_response_hook = hook;
+    configuration_response_hook_context = context;
 }
 void set_stack_hook(StackHook hook, void* context) noexcept {
     stack_hook_context = context;

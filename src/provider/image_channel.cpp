@@ -277,13 +277,6 @@ private:
     Callback<ir::LineOfSightReport> report_callback_;
     std::shared_ptr<LosPublisher> los_publisher_; // operations only
     std::thread los_worker_;
-    /// Snapshot the Image response slot, then attempt inline admission and delivery.
-    void on_camera_reply(const ir::CameraCommandResp& reply) override {
-        Callback<ir::CameraCommandResp> callback;
-        { std::lock_guard lock(callback_mutex_); callback = camera_callback_; }
-        invoke(callback, reply);
-    }
-    Callback<ir::CameraCommandResp> camera_callback_;
     Callback<ir::NavigationReportResp> navigation_callback_;
     Callback<ir::BadPixelList> bad_pixel_callback_;
     // One private, attachment-local report; never read by frame publication.
