@@ -35,6 +35,31 @@ evidence. The walkthrough restores both required evidence-tier links. The
 failed documentation log and passing link/integrity logs are retained under
 `build/doc-integrator/qualified/` (the attempt's label, not a passing verdict).
 
+## Qualified candidate and delivery
+
+Qualified candidate: commit `abb452b8731aaf3df40cc78f9af3a3d87f9d6696`, tree
+`858ed2f775822bd8a968945ef8b3b7a5f81a9901`. The corrected documentation scope
+passed Doxygen 1.14.0 (`cmake --build … --target docs`), site validation, and
+522 edited Markdown relative path/fragment checks. The integrity lane passed
+MEL completeness/traceability (including the pinned upstream checkouts and
+negative controls), evidence index, upstream and JSON files, cached Aravis
+source archive checksum, proprietary history and whitespace checks. Logs and
+`TERMINAL_QUALIFICATION_EXIT=0` are under `build/doc-integrator/corrected-site/`.
+
+The executable witnesses below carry forward unchanged. The explicit
+`build/doc-integrator/affected-input-audit.log` compares each candidate to the
+tested executable inputs, and compares the installed traceability report byte
+for byte. No validation or sanitizer configuration was altered. The guide
+replaces the internal-selector workflow with installed SDK/factory instructions,
+the tutorial walks the existing demo and Cognex policy, and the README,
+generated navigation and reference pages point to those canonical documents.
+
+The delivery commit adds this result and marks the documentation backlog item
+complete. Its exact commit/tree (which cannot be recorded inside that same Git
+tree) are recorded with the PR and in `build/doc-integrator/delivered-source.txt`;
+the exact-HEAD docs and integrity logs are under `build/doc-integrator/delivery/`.
+Hosted CI is a separate PR check, not local qualification evidence.
+
 ## Executable witnesses
 
 All rows below passed on the first attempt on the candidate above. GCC 14.2.0,

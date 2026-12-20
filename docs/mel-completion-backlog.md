@@ -144,7 +144,7 @@ if time provenance cannot be proven, remain fail-closed and report the blocker.
 
 ### GIGE-MEL-DOC-INTEGRATOR — Configuration-to-adapter guide
 
-The [external integration guide](installed-profile-authoring.md) covers
+**Complete (local acceptance).** The [external integration guide](installed-profile-authoring.md) covers
 configuration-only binding, matched external profiles and when backend
 embedding is necessary. See the [design](tasks/GIGE-MEL-DOC-INTEGRATOR-design.md)
 and [validation](tasks/GIGE-MEL-DOC-INTEGRATOR-validation.md) for acceptance and
