@@ -1,8 +1,8 @@
 # Camera-profile authoring (GIGE-MEL-034/035)
 
-This is the **interface contract**. Start with [installed profile authoring](installed-profile-authoring.md)
-for the supported standalone build. See [Create a Camera Profile](camera-profile-tutorial.md)
-for the implementation sequence and qualification checklist.
+This is the **interface contract**. Start with the [external integration guide](installed-profile-authoring.md)
+for the standalone build, selection and qualification checklist. See the
+[minimal profile walkthrough](camera-profile-tutorial.md) for the example's code.
 Use the [C++ interface reference](index.md#camera-profile-c-interface) and the
 [Camera Profile Examples](camera-profile-examples.md) alongside this contract.
 A new SDK/transport belongs in [backend authoring](backend-authoring.md) instead. See the
@@ -123,6 +123,11 @@ interface deliberately excludes generic register transport, enum setters and
 new payloads. Add operations only with a concrete reviewed use case.
 
 ## Register and select
+
+For an installed module use `profile_module` in
+[named deployment](installed-profile-authoring.md#4-select-the-profile-through-the-native-factory).
+The ordinary native factory performs registration; the catalog and the code
+below are internal composition references, not installed interfaces.
 
 `BackendCatalog` is explicitly owned. It contains a default monochrome profile
 factory; `register_profile(id, factory)` adds independently implemented profiles.
@@ -342,8 +347,6 @@ MEL provider cannot enable a complete batch at once. See the
 [Aravis audit](tasks/GIGE-MEL-MSTREAM-003-design.md) and
 [Pleora audit](tasks/GIGE-MEL-MSTREAM-004-design.md).
 
-## Matched-C++ dynamic modules, v1 (GIGE-MEL-035)
-
 ## Optional image timing policy (GIGE-MEL-MSTREAM-007)
 
 A fixed-plan state may also implement
@@ -373,7 +376,7 @@ example, not a camera fact.
 ## Matched-C++ dynamic modules, v1 (GIGE-MEL-035)
 
 The [native deployment](native-deployment.md) factory can select one explicitly
-configured trusted module per named instance in deployment schema v2. This
+configured trusted module per named instance in deployment schema v2 or v3. This
 does not change the module's v1 discovery descriptor or interface revision.
 The Cognex production module has an optional install component; the normal
 development package provides the canonical authoring headers and static policy.

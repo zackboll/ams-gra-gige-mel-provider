@@ -9,7 +9,9 @@ is provided.
 
 ## Build and package layout
 
-The base development install also provides the SDK-free [camera profile authoring package](installed-profile-authoring.md).
+The base development install also provides the SDK-free `GigeMelProfileSDK`.
+The [external integration guide](installed-profile-authoring.md) covers
+matching it to the native provider and building a separate module.
 Installing or rebuilding the native provider is not required to add a compatible
 module to a deployment that already has the matching ordinary native provider.
 

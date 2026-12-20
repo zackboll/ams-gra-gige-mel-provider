@@ -5,9 +5,11 @@
 [Named deployment instances](deployment-configuration.md) use this same catalog
 and session binding from the standard MEL manager factory. The common DSO uses
 the SDK-free synthetic catalog; the opt-in [native DSO](native-deployment.md)
-uses the compiled builtins. Version 2 can select an external profile for an
-available native backend. No deployment file installs a module or enables an
-uncompiled backend.
+uses the compiled builtins. Versions 2 and 3 can select an external profile for
+an available native backend. For the installed route, follow the
+[external integration guide](installed-profile-authoring.md); the catalog and
+selector below are internal references. No deployment file installs a module
+or enables an uncompiled backend.
 
 This is build-local C++20 composition, not a new MEL consumer interface, public
 provider ABI or stable cross-toolchain binary plugin contract. The opt-in

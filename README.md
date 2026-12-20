@@ -17,6 +17,10 @@ Start with the **[documentation index](docs/index.md)**, the
 [capability and evidence status](docs/status.md), and the
 [implementation profile](docs/implementation-profile.md).
 
+**Adding a camera from a separate repository?** Follow the
+[external GenICam/GigE camera integration guide](docs/installed-profile-authoring.md)
+to choose a zero-code profile or build and qualify a small matched module.
+
 The [pixel representation reference](docs/pixel-representation.md) describes
 per-product layouts, native evidence and the backend/module rebuild boundary.
 
@@ -150,7 +154,7 @@ configured names without consumer-side composition. Optional adapters are only
 available from the separate native artifact, with CMake target `gige_mel::provider_native`
 in `GigeMelProviderNative` when installed. See [native deployment](docs/native-deployment.md),
 [internal runtime selection](docs/runtime-selection.md)
-and [matched-C++ profile authoring](docs/camera-profile-authoring.md).
+and the [installed profile SDK workflow](docs/installed-profile-authoring.md).
 
 ## Backend and profile capabilities
 

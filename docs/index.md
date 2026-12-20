@@ -7,6 +7,8 @@ camera images and metadata through the MFA Encapsulation Layer (MEL).
 [Integrating a MEL Consumer](consumer-integration.md) ·
 [Current Capabilities and Limitations](status.md)
 
+**Adding a camera?** [Integrate an External GenICam/GigE Camera](installed-profile-authoring.md).
+
 <!-- Legacy landing-page fragments now point to the task list. -->
 <span id="getting-started"></span>
 <span id="use-and-integrate"></span>

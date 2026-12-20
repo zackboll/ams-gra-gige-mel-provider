@@ -18,9 +18,9 @@ management or buffer lifecycle. Track progress in the
 | Workstream | Priority | Outcome |
 | --- | --- | --- |
 | A — MEL surface completion | Highest | Complete generic validation, correlated responses, lifecycle and correctly behaving unsupported surfaces. Non-frame buffer precedence is defined locally; continue with configuration dispatch and Scheduling admission. |
-| B — External camera integration | Highest | Document and qualify installed matched-C++ profile authoring, generic GenICam policy, an external profile example, and optional capabilities; keep private provider machinery private. |
+| B — External camera integration | Highest | INTEGRATE-001 supplies the installed matched-C++ SDK, generic GenICam policy and standalone example. Keep private provider machinery private and qualify each real deployment separately. |
 | C — Reference camera and production delivery | High | Resolve integration-start time and qualify ordinary exported-factory Image delivery on the purchased Cognex CIC-5000R first; justify any additional commercial camera. |
-| D — Documentation and examples | High | Develop and maintain an integrator guide; eventually compile and test its examples against the installed public package. |
+| D — Documentation and examples | High | Maintain the [external integration guide](installed-profile-authoring.md) and verify its examples against relocated packages. Camera time and physical qualification remain in workstream C. |
 | E — QA maintenance | Ongoing | Maintain deterministic regressions, unit/contract tests, sanitizer/CI and install gates, and traceability. Add infrastructure only for a concrete gap. |
 
 **Optional/deferred:** proprietary two-color detector implementation and its
