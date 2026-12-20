@@ -147,16 +147,22 @@ target_link_libraries(gige_mel_backend PUBLIC Threads::Threads PRIVATE $<BUILD_I
 
 # Matched profile authoring support. Statically linked into the host and into
 # independent modules; no adapter, provider, MEL or SDK linkage.
+include(cmake/ProfileBuildIdentity.cmake)
+gige_mel_profile_identity("${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/profile-archive-include")
 add_library(gige_mel_profile_sdk STATIC
+  cmake/profile_archive_match.cpp
   src/profiles/camera_profile.cpp
   src/profiles/mono_free_running.cpp
   src/profiles/mono_free_running_device.cpp)
 set_target_properties(gige_mel_profile_sdk PROPERTIES EXPORT_NAME profile_sdk
+  CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
   POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 target_compile_features(gige_mel_profile_sdk PUBLIC cxx_std_20)
 target_include_directories(gige_mel_profile_sdk PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+  PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/profile-archive-include")
+target_compile_definitions(gige_mel_profile_sdk PRIVATE GIGE_MEL_DEFINE_PROFILE_ARCHIVE_ID)
 # Compile options only; the archive has no transitive link dependencies in
 # either export. The module helper adds sanitizer compile/link flags itself.
 target_compile_options(gige_mel_profile_sdk PRIVATE
@@ -463,7 +469,6 @@ endif()
 
 # Selection contracts are uninstalled. Only SDK-free selection code is linked
 # into the common provider; the opt-in native DSO also uses the native builtins.
-include(cmake/ProfileBuildIdentity.cmake)
 gige_mel_profile_identity("${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/profile-include")
 add_library(gige_mel_selection STATIC
   src/selection/backend_catalog.cpp src/selection/session_selection.cpp src/selection/profile_loader.cpp)
@@ -549,7 +554,7 @@ if(GIGE_MEL_BUILD_NATIVE_QUALIFICATION)
 endif()
 set(profile_package_dir "${CMAKE_INSTALL_LIBDIR}/cmake/GigeMelProfileSDK")
 set(profile_sdk_files cmake/GigeMelProfileSDKConfig.cmake cmake/ProfileBuildIdentity.cmake
-  cmake/profile_build_identity.hpp.in)
+  cmake/profile_build_identity.hpp.in cmake/profile_archive_match.cpp)
 install(TARGETS gige_mel_profile_sdk EXPORT GigeMelProfileSDKTargets
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(EXPORT GigeMelProfileSDKTargets NAMESPACE gige_mel:: DESTINATION "${profile_package_dir}")

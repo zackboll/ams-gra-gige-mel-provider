@@ -86,6 +86,11 @@ jobs:
       - name: Build a standalone profile against the SDK-free relocated package
         if: matrix.compiler == 'g++' && matrix.preset == 'dev'
         run: |
+          set -euo pipefail
+          # The runner's preloaded CMake under /usr/local is not on the
+          # sandbox PATH. Use the distro tools and their matching data files.
+          command -v cmake
+          sudo apt-get install -y --no-install-recommends cmake g++
           # Ubuntu 24.04 otherwise blocks unprivileged bubblewrap namespaces.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           python3 scripts/qualify_native_install.py --build build/dev --profile-sdk-only
@@ -104,7 +109,7 @@ jobs:
       # run a check (ldd/nm/read/traversal) is fatal, and the consumer build
       # cannot mask an earlier failure. The previous negated pipelines did not
       # fail the step; see docs/aravis-integration.md.
-      - name: Verify loaded SDK and that the package stays Aravis-free
+      - name: Verify loaded SDK and that the common package stays SDK-independent
         run: |
           set -euo pipefail
           cmake --install "build/aravis-${{ matrix.preset }}" --prefix "$RUNNER_TEMP/gige-mel-aravis-install"
@@ -118,7 +123,7 @@ jobs:
 
       - name: Qualify relocated native provider, v3 agreement admission, and installed profile authoring
         if: matrix.compiler == 'g++' && matrix.preset == 'dev'
-        timeout-minutes: 8
+        timeout-minutes: 10
         run: |
           set -euo pipefail
           sdk="$RUNNER_TEMP/aravis-0.8.36"

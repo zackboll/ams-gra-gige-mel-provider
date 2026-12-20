@@ -18,6 +18,10 @@ function(gige_mel_configure_profile_module target)
   get_target_property(include_root gige_mel::profile_sdk INTERFACE_INCLUDE_DIRECTORIES)
   set(generated "${CMAKE_CURRENT_BINARY_DIR}/profile-identity/${target}")
   gige_mel_profile_identity("${include_root}" "${generated}")
+  # Compile the reference with the module target's settings. The actual archive
+  # chosen by CMake must define the matching hidden symbol, even if CMake
+  # selected it using an imported configuration fallback or mapping.
+  target_sources(${target} PRIVATE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/profile_archive_match.cpp")
   set_target_properties(${target} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
   target_include_directories(${target} PRIVATE "${generated}")

@@ -117,8 +117,35 @@ def cache_values(build: Path) -> dict[str, str]:
     return dict(re.findall(r"^([A-Za-z_0-9]+):[A-Z]+=(.*)$", (build / "CMakeCache.txt").read_text(), re.MULTILINE))
 
 
+def profile_tool_preflight(sandbox: list[str], work: Path, clean: dict[str, str], compiler: str) -> None:
+    """Check system tools, CMake data, and C++ compile/link support in the sandbox."""
+    run(*sandbox, "/bin/sh", "-ec", '''
+        for tool in /usr/bin/cmake /usr/bin/ninja "$1"; do
+            if [ ! -x "$tool" ]; then
+                echo "Missing isolated profile build prerequisite: $tool" >&2; exit 1
+            fi
+            "$tool" --version || { echo "Cannot execute isolated profile build prerequisite: $tool" >&2; exit 1; }
+        done
+    ''', "profile-tool-preflight", compiler, env=clean, cwd=work, show=True)
+    source = work / "tool-preflight-source"
+    source.mkdir()
+    (source / "CMakeLists.txt").write_text('''cmake_minimum_required(VERSION 3.24)
+project(profile_tool_preflight LANGUAGES CXX)
+add_executable(profile_tool_preflight main.cpp)
+set_target_properties(profile_tool_preflight PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+''')
+    (source / "main.cpp").write_text('''#include <iostream>
+int main() { std::cout << "C++20 compiler, standard library and linker available\\n"; }
+''')
+    build = work / "tool-preflight-build"
+    run(*sandbox, "/usr/bin/cmake", "-S", source, "-B", build, "-G", "Ninja",
+        "-DCMAKE_MAKE_PROGRAM=/usr/bin/ninja", f"-DCMAKE_CXX_COMPILER={compiler}", env=clean, cwd=work, show=True)
+    run(*sandbox, "/usr/bin/cmake", "--build", build, env=clean, cwd=work, show=True)
+    run(*sandbox, build / "profile_tool_preflight", env=clean, cwd=work, show=True)
+
+
 def profile_authoring(build: Path, installed: Path, work: Path, clean: dict[str, str],
-                      *, negatives: bool) -> list[Path]:
+                      *, negatives: bool) -> Path:
     """Build a copied project against the SDK with checkout and build unmounted."""
     cache = cache_values(build)
     configuration = cache["CMAKE_BUILD_TYPE"]
@@ -154,16 +181,19 @@ cmake_language(DEFER CALL inspect_profile_import)
     run(*sandbox, "/bin/sh", "-ec", 'for path; do test ! -e "$path"; done', "isolation", SOURCE, build,
         env=clean, cwd=work)
     print(f"PASS: source and build not visible in external configuration/compiler namespace: {SOURCE}, {build}")
+    profile_tool_preflight(sandbox, work, clean, compiler)
 
-    def compile_module(prefix: Path, label: str, flag: str = "") -> tuple[Path, bytes]:
+    def compile_module(prefix: Path, label: str, *, flag: str = "", config: str = configuration,
+                       expect_mismatch: bool = False) -> tuple[Path, bytes] | None:
         out = work / label
-        run(*sandbox, "cmake", "-S", source, "-B", out, "-G", "Ninja",
+        run(*sandbox, "/usr/bin/cmake", "-S", source, "-B", out, "-G", "Ninja", "-DCMAKE_MAKE_PROGRAM=/usr/bin/ninja",
             f"-DCMAKE_PREFIX_PATH={prefix}", f"-DCMAKE_CXX_COMPILER={compiler}",
-            f"-DCMAKE_BUILD_TYPE={configuration}", f"-DCMAKE_CXX_FLAGS={cache['CMAKE_CXX_FLAGS']}{flag}",
-            f"-DCMAKE_CXX_FLAGS_{configuration.upper()}={cache.get('CMAKE_CXX_FLAGS_' + configuration.upper(), '')}",
+            f"-DCMAKE_BUILD_TYPE={config}", f"-DCMAKE_CXX_FLAGS={cache['CMAKE_CXX_FLAGS']}{flag}",
+            f"-DCMAKE_CXX_FLAGS_{config.upper()}={cache.get('CMAKE_CXX_FLAGS_' + config.upper(), '')}",
             f"-DGIGE_MEL_SANITIZERS={cache['GIGE_MEL_SANITIZERS']}", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
             f"-DCMAKE_PROJECT_INCLUDE={probe}", env=clean, cwd=work, show=True)
-        run(*sandbox, "cmake", "--build", out, "--parallel", "2", env=clean, cwd=work, show=True)
+        output = run(*sandbox, "/usr/bin/cmake", "--build", out, "--parallel", "2", env=clean, cwd=work,
+                     failure=expect_mismatch, show=True)
         imported = (out / "profile-import.txt").read_text()
         archive = Path((out / "profile-archive.txt").read_text().strip())
         include = Path(re.search(r"^INTERFACE_INCLUDE_DIRECTORIES=(.+)$", imported, re.MULTILINE)[1])
@@ -171,18 +201,26 @@ cmake_language(DEFER CALL inspect_profile_import)
               "INTERFACE_LINK_LIBRARIES=value-NOTFOUND\n" in imported and "INTERFACE_LINK_OPTIONS=value-NOTFOUND\n" in imported and
               archive.resolve(strict=True).is_relative_to(prefix) and include.resolve(strict=True).is_relative_to(prefix),
               f"unexpected profile SDK imported target metadata:\n{imported}{archive}")
+        module = out / "libdemo_mono_profile.so"
+        if expect_mismatch:
+            check(re.search(r"undefined (?:reference|(?:hidden )?symbol)", output) and
+                  "require_matching_profile_archive" in output and not module.exists(),
+                  f"{label}: expected archive identity link failure, not an unrelated build error")
+            print(f"PASS: {label} rejected at link before module admission: {archive}")
+            return None
         db = json.loads((out / "compile_commands.json").read_text())
-        check([Path(entry["file"]) for entry in db] == [source / "profile.cpp"], "compiled non-example source")
-        deps = run("ninja", "-C", out, "-t", "deps", env=clean, cwd=work, show=(not flag and prefix == installed))
-        commands = run("ninja", "-C", out, "-t", "commands", "demo_mono_profile", env=clean, cwd=work, show=True)
+        guard, = prefix.glob("**/cmake/GigeMelProfileSDK/profile_archive_match.cpp")
+        check(sorted(Path(entry["file"]) for entry in db) == sorted([source / "profile.cpp", guard]),
+              "compiled sources other than the example and installed archive guard")
+        deps = run("/usr/bin/ninja", "-C", out, "-t", "deps", env=clean, cwd=work, show=True)
+        commands = run("/usr/bin/ninja", "-C", out, "-t", "commands", "demo_mono_profile", env=clean, cwd=work, show=True)
         allowed = (source, out, include / "gige_mel", Path("/usr"), Path("/lib"), Path("/lib64"))
         dep_paths = [out / line.strip() for line in deps.splitlines() if line.startswith("    ")]
-        check(all(path == archive or any(path.is_relative_to(root) for root in allowed) for path in dep_paths) and
+        check(all(path in (archive, guard) or any(path.is_relative_to(root) for root in allowed) for path in dep_paths) and
               include / "gige_mel/profile/profile_module.hpp" in dep_paths and
               out / "profile-identity/demo_mono_profile/profile_build_identity.hpp" in dep_paths and
               str(archive) in commands and not any(str(path) in commands + imported for path in (SOURCE, build)),
               "unexpected source/build/SDK/include or link dependency in standalone build")
-        module = out / "libdemo_mono_profile.so"
         elf = run("readelf", "-d", module, env=clean, cwd=work, show=True)
         needs = re.findall(r"Shared library: \[([^\]]+)\]", elf)
         check(not re.search(r"\((RUNPATH|RPATH)\)", elf) and
@@ -192,23 +230,32 @@ cmake_language(DEFER CALL inspect_profile_import)
         identity = out / "profile-identity/demo_mono_profile/profile_build_identity.hpp"
         return module, identity.read_bytes()
 
-    module, identity = compile_module(installed, "standalone-build")
+    matched = compile_module(installed, "standalone-build")
+    assert matched is not None
+    module, identity = matched
     check(identity == (build / "profile-include/profile_build_identity.hpp").read_bytes(),
           "independently generated profile identity differs after relocation")
     print(f"PASS: independently derived matching identity SHA-256 {hashlib.sha256(identity).hexdigest()}; "
           f"module SHA-256 {hashlib.sha256(module.read_bytes()).hexdigest()}")
     if not negatives:
-        return [module]
-    wrong_flags, flag_identity = compile_module(installed, "standalone-flags-mismatch", " -fabi-version=11"
-                                               if "clang" not in compiler else " -fno-aligned-allocation")
+        return module
+    compile_module(installed, "standalone-flags-mismatch", flag=" -fno-aligned-allocation", expect_mismatch=True)
+    compile_module(installed, "standalone-config-mismatch", config="Debug" if configuration != "Debug" else "Release",
+                   expect_mismatch=True)
     changed = work / "changed-closure"
     shutil.copytree(installed, changed, symlinks=True)
     header, = changed.glob("**/gige_mel/line_of_sight.hpp")
     with header.open("a") as file:
         file.write("\n// Qualification: different transitive interface header bytes.\n")
-    wrong_closure, changed_identity = compile_module(changed, "standalone-closure-mismatch")
-    check(len({identity, flag_identity, changed_identity}) == 3, "independent mismatch identities not distinct")
-    return [module, wrong_flags, wrong_closure]
+    compile_module(changed, "standalone-closure-mismatch", expect_mismatch=True)
+    unmarked = work / "archive-without-identity"
+    shutil.copytree(installed, unmarked, symlinks=True)
+    archive, = unmarked.glob("**/libgige_mel_profile_sdk.a")
+    members = run("ar", "t", archive, env=clean, cwd=work).splitlines()
+    marker, = (name for name in members if name.startswith("profile_archive_match.cpp."))
+    run("ar", "d", archive, marker, env=clean, cwd=work)
+    compile_module(unmarked, "standalone-archive-identity-missing", expect_mismatch=True)
+    return module
 
 
 def qualify(args: argparse.Namespace, work: Path) -> None:
@@ -462,7 +509,7 @@ def qualify(args: argparse.Namespace, work: Path) -> None:
             print("\n".join(line for line in traced.splitlines() if line.startswith(("Provider:", "Aravis:", "BLOCKER", "DEPLOY004"))))
 
     if args.installed_profile:
-        modules = profile_authoring(build, installed, work, clean, negatives=True)
+        module = profile_authoring(build, installed, work, clean, negatives=True)
         witness_source = work / "witness-source"
         shutil.copytree(SOURCE / "tests/installed_profile_consumer", witness_source / "consumer")
         (witness_source / "support").mkdir()
@@ -476,17 +523,17 @@ def qualify(args: argparse.Namespace, work: Path) -> None:
         linkage = run("readelf", "-d", witness, env=clean, cwd=work)
         check(not re.search(r"gige_mel_provider|libaravis|\((RUNPATH|RPATH)\)", linkage),
               "profile witness depends on provider/SDK or embedded paths")
-        traced = run(witness, native, *modules, env=dict(runtime, LD_DEBUG="libs"), cwd=work)
+        traced = run(witness, native, module, env=dict(runtime, LD_DEBUG="libs"), cwd=work)
         print("\n".join(line for line in traced.splitlines() if re.match(r"^(PASS|INTEGRATE001|gige-mel)", line)))
         initialized = {Path(path).resolve() for path in re.findall(r"calling init:\s*(/[^\n]+)", traced)}
-        required = {native.resolve(), *(path.resolve() for path in modules), *expected.values()}
+        required = {native.resolve(), module.resolve(), *expected.values()}
         foreign = initialized - required
         check(required <= initialized and common.resolve() not in initialized and
               not any(path.is_relative_to(root) for path in foreign for root in (build, SOURCE, stage)) and
               QUALIFICATION_NAME not in traced,
               f"unexpected installed profile loader identities: missing={required - initialized}, initialized={initialized}")
         print("LD_DEBUG installed profile: " + ", ".join(map(str, sorted(required))))
-        check(traced.count("could not admit the selected deployment profile module") == 3 and
+        check(traced.count("could not admit the selected deployment profile module") == 1 and
               "deployment profile module ID does not match the selected profile" in traced and
               "external deployment profiles cannot replace a built-in profile" in traced and
               "Expected the InstalledProfileDemo model" in traced and "TriggerMode is 'On'" in traced and

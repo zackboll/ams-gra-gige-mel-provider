@@ -1,4 +1,4 @@
-# Shared by the host and the independently configured module example. Hash the
+# Shared by the host, policy archive and independently configured modules. Hash the
 # complete C++ interface closure; no MEL or SDK headers enter this contract.
 function(gige_mel_profile_identity include_root output)
   set(closure "")
@@ -20,6 +20,13 @@ function(gige_mel_profile_identity include_root output)
   string(SHA256 revision "${closure}")
   string(TOUPPER "${CMAKE_BUILD_TYPE}" configuration)
   string(SHA256 flags "${CMAKE_CXX_FLAGS};${CMAKE_CXX_FLAGS_${configuration}};${CMAKE_BUILD_TYPE}")
+  # The matched authoring helper only supports single-config generators. A
+  # multi-config producer must not pass as a matching, unset single-config
+  # build merely because CMAKE_BUILD_TYPE is empty in both projects.
+  get_property(multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+  if(multi_config)
+    string(SHA256 flags "unsupported multi-config producer;${flags}")
+  endif()
   file(MAKE_DIRECTORY "${output}")
   configure_file("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/profile_build_identity.hpp.in"
     "${output}/profile_build_identity.hpp" @ONLY)

@@ -196,7 +196,7 @@ void accepted(const Factories& f, const df::File& config, const fs::path& module
 } // namespace
 
 int main(int argc, char** argv) try {
-    require(argc == 5, "expected provider, matching module, flag mismatch and closure mismatch paths");
+    require(argc == 3, "expected provider and matching module paths");
     const Library provider(argv[1]);
     const Factories f{provider.symbol<decltype(&getAPI_Manager)>("getAPI_Manager"),
         provider.symbol<decltype(&ir::getControl)>("getControl"), provider.symbol<decltype(&ir::getBuffer)>("getBuffer"),
@@ -206,10 +206,8 @@ int main(int argc, char** argv) try {
     sdk.symbol<void (*)(const char*)>("arv_gv_interface_set_discovery_interface_name")("lo");
     const df::File config;
     require(setenv("GIGE_MEL_DEPLOYMENT_CONFIG", config.path().c_str(), 1) == 0, "deployment environment");
-    for (const auto& module : {fs::path(argv[2]).parent_path() / "missing.so", fs::path(argv[3]), fs::path(argv[4])}) {
-        bind(config, module);
-        require(!f.manager(instance), "module failure fell back to another profile");
-    }
+    bind(config, fs::path(argv[2]).parent_path() / "missing.so");
+    require(!f.manager(instance), "module failure fell back to another profile");
     bind(config, argv[2], "different_external_profile");
     require(!f.manager(instance), "mismatched descriptor profile ID admitted");
     bind(config, argv[2], "mono_free_running_v1");

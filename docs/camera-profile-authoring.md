@@ -377,9 +377,16 @@ configured trusted module per named instance in deployment schema v2. This
 does not change the module's v1 discovery descriptor or interface revision.
 The Cognex production module has an optional install component; the normal
 development package provides the canonical authoring headers and static policy.
-Rebuild against the matching installed package after an interface or build-identity change,
-including the INTEGRATE-001 closure update. Descriptor validation does
-not authenticate or sandbox executable code.
+Rebuild the development package and external modules together for
+INTEGRATE-001 R2. There are three matched builds: the native provider, the
+installed policy archive, and your independently compiled module. The archive
+defines a hidden C++ symbol from the identity compiled into its own object.
+`gige_mel_configure_profile_module` adds a small source that requires the
+symbol for the module's independently derived identity. An archive with
+missing or incompatible identity fails at link, even if CMake selected it
+through an imported configuration fallback. The provider still validates the
+module descriptor identity at load. Relocating the package does not change any
+identity. Neither check authenticates or sandboxes executable code.
 
 See the [standalone installed example](../examples/installed_camera_profile/README.md),
 [runtime loading](runtime-selection.md#explicit-module-loading), and
@@ -421,7 +428,10 @@ values, shared_ptr state/control blocks and destructors cross the boundary after
 validation. They require matched compiler/version, standard library, dual ABI,
 debug-STL, compiler ABI flags, sanitizer configuration and interface-header
 revision. `cmake/ProfileBuildIdentity.cmake` and its generated header construct
-the exact conservative identity (including build configuration/flags hash).
+the conservative identity (including the CMake build type and global/config
+C++ flags). These checks do not fingerprint arbitrary target-specific flags,
+toolchain wrappers or linker options; use the matched supported settings and
+do not override ABI, language or sanitizer options on individual sources.
 Metadata is not proof of honest compilation; modules are trusted executable code.
 Do not claim universal binary compatibility or a future stable C ABI from this.
 
