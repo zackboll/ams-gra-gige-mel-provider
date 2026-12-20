@@ -126,6 +126,11 @@ source-observed, not fabricated as MEL metadata. Image/Stack and task sessions
 are exclusive. Health Operate means virtual session ownership, not physical
 operation. See [exact conventions](task-scheduling-provider.md),
 [design](tasks/GIGE-MEL-045-design.md) and [validation](tasks/GIGE-MEL-045-validation.md).
+SURFACE-004 checks callback context, Control and attachment before capability
+rejection: live track lists return Common MEL `Unsupported`, scan/track carry
+IR `Return::NotSupported`, and retired commands return Common MEL `InvalidState`.
+No source call or new capability follows these rejections. See the
+[admission matrix](tasks/GIGE-MEL-SURFACE-004-design.md).
 This is not complete TaskSched/MEL conformance.
 
 For method-by-method obligations, implementation and evidence, start at

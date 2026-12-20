@@ -349,6 +349,11 @@ defines time, coordinates, capacity-zero and lifecycle contracts. The
 required and conditional gaps. Default and production backends remain unsupported;
 this is not complete scheduling conformance.
 
+[SURFACE-004](tasks/GIGE-MEL-SURFACE-004-design.md) applies local lifecycle
+checks to unsupported scan, track and list commands without adding execution,
+advertisement or metadata. The list result and profile predicates still need
+[upstream disposition](mel-completion-backlog.md#gige-mel-surface-task-authority--scheduling-profile-and-source-contracts).
+
 ## P1 profile decision / P5 implementation: stacked imagery
 
 [StackedImageChannel][stacked] is class-annotated **Required**, while [StackedImageListener][stacked-listener] and its `onImageStack` operation are conditional on image-stack support. The channel's additional `LOS3D_KinematicsType` callback is optional. Record and resolve that distinction for the target profile; do not describe the whole channel as unconditionally optional.

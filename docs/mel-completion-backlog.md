@@ -34,15 +34,21 @@ readback, and the separate BIT publication policy. See the
 
 ### GIGE-MEL-SURFACE-004 — Scheduling admission, unsupported and retirement
 
-**Then.** Covers `PrioritizedTrackListCmd`, `IRSTScanTask`, `IRSTTrackTask`,
-`AbortTask`, `IRSTStareTask`, their metadata and C2 `ModeCmd`. Independent for
-SDK-free error/ownership work. Record error priority and class/method predicate
-questions; add shared admission for unsupported requests without touching a
-source, preserve owned-current abort, no-queue replacement and admission ack. Do
-not implement fake task events or use an ambiguous Task enum. Acceptance:
-recording tests pin ready errors, no source action/state change, detached/reentry
-and concurrent retirement behavior. Physical execution, queued work and richer
-metadata require separately reviewed contracts and sources.
+**Local provider contract implemented.** See the [admission and retirement
+matrix](tasks/GIGE-MEL-SURFACE-004-design.md) and [validation](tasks/GIGE-MEL-SURFACE-004-validation.md).
+Live unsupported requests do not touch the source; closed or reentrant calls
+reject first. Current abort, immediate replacement, TaskSched ownership and
+admission ack are unchanged. No new positive task or metadata capability.
+
+### GIGE-MEL-SURFACE-TASK-AUTHORITY — Scheduling profile and source contracts
+
+Resolve class/member applicability (including the `TaskSched` enum comment),
+whether capability absence for a track list should use `TrackListResponse::Rejected`
+or a Common MEL error, and the authoritative stare `Task` mapping. Define track
+list expiration, real schedule/report correlation, event clocks and identifiers,
+measured scan data and device-specific capabilities before advertising them.
+Do not infer targeted abort IDs, invent execution events, or deploy positive
+behavior without a qualified source.
 
 ### GIGE-MEL-SURFACE-HEALTH — Required Health/BIT disposition and real sources
 

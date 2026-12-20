@@ -81,14 +81,14 @@
           "symbol": "SchedulingChannelImpl::send(PrioritizedTrackListCmd)"
         }
       ],
-      "behavior": "Returns a ready Unsupported error; no task action.",
+      "behavior": "Returns a ready Common MEL Unsupported error on a live attachment, or InvalidState for reentry, closing Control or detach. No list or task action.",
       "evidence": [
         {
           "path": "tests/provider_task_tests.cpp",
-          "scenario": "negatives",
+          "scenario": "scheduling_rejections",
           "result": "negative",
           "level": "SDK-free",
-          "demonstrates": "Checks rejection by the fixture-qualified Scheduling channel."
+          "demonstrates": "Checks both ready error codes, with no source calls or changed ownership."
         }
       ],
       "gap": "Define ordered track-list admission, revision and correlated response.",
@@ -134,14 +134,14 @@
           "symbol": "GIGE_UNSUPPORTED_CALLBACK(ir::TaskExecutingRep)"
         }
       ],
-      "behavior": "Registration returns NotSupported; no advertisement or delivery.",
+      "behavior": "Registration returns NotSupported on a live attachment and Fail for reentry, closing Control or detach; no retention, advertisement or delivery.",
       "evidence": [
         {
           "path": "tests/provider_task_tests.cpp",
-          "scenario": "negatives",
+          "scenario": "unsupported_metadata",
           "result": "negative",
           "level": "SDK-free",
-          "demonstrates": "Checks rejection by the fixture-qualified Scheduling channel."
+          "demonstrates": "Checks typed live and lifecycle rejection with no retained callable or delivery."
         }
       ],
       "gap": "Resolve the missing unambiguous stare value in the pinned Task enum before reporting execution.",
@@ -238,8 +238,16 @@
           "symbol": "GIGE_UNSUPPORTED_CALLBACK(ir::SchedCreatedRep)"
         }
       ],
-      "behavior": "Registration returns NotSupported; no advertisement or delivery.",
-      "evidence": [],
+      "behavior": "Registration returns NotSupported on a live attachment and Fail for reentry, closing Control or detach; no retention, advertisement or delivery.",
+      "evidence": [
+        {
+          "path": "tests/provider_task_tests.cpp",
+          "scenario": "unsupported_metadata",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Checks typed live and lifecycle rejection with no retained callable or delivery."
+        }
+      ],
       "gap": "Report actual created schedules and correlation.",
       "responsibility": "detector/sensor",
       "gap_groups": [
@@ -283,8 +291,16 @@
           "symbol": "GIGE_UNSUPPORTED_CALLBACK(ir::UpdateTrackListResponse)"
         }
       ],
-      "behavior": "Registration returns NotSupported; no advertisement or delivery.",
-      "evidence": [],
+      "behavior": "Registration returns NotSupported on a live attachment and Fail for reentry, closing Control or detach; no retention, advertisement or delivery.",
+      "evidence": [
+        {
+          "path": "tests/provider_task_tests.cpp",
+          "scenario": "unsupported_metadata",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Checks typed live and lifecycle rejection with no retained callable or delivery."
+        }
+      ],
       "gap": "Correlate actual track-list updates.",
       "responsibility": "detector/sensor",
       "gap_groups": [
@@ -328,14 +344,14 @@
           "symbol": "GIGE_UNSUPPORTED_CALLBACK(ir::TaskEvents)"
         }
       ],
-      "behavior": "Registration returns NotSupported; no advertisement or delivery.",
+      "behavior": "Registration returns NotSupported on a live attachment and Fail for reentry, closing Control or detach; no retention, advertisement or delivery.",
       "evidence": [
         {
           "path": "tests/provider_task_tests.cpp",
-          "scenario": "negatives",
+          "scenario": "unsupported_metadata",
           "result": "negative",
           "level": "SDK-free",
-          "demonstrates": "Checks rejection by the fixture-qualified Scheduling channel."
+          "demonstrates": "Checks typed live and lifecycle rejection with no retained callable or delivery."
         }
       ],
       "gap": "Define and publish actual task events.",
@@ -381,8 +397,16 @@
           "symbol": "GIGE_UNSUPPORTED_CALLBACK(ir::ScanPerformanceReport)"
         }
       ],
-      "behavior": "Registration returns NotSupported; no advertisement or delivery.",
-      "evidence": [],
+      "behavior": "Registration returns NotSupported on a live attachment and Fail for reentry, closing Control or detach; no retention, advertisement or delivery.",
+      "evidence": [
+        {
+          "path": "tests/provider_task_tests.cpp",
+          "scenario": "unsupported_metadata",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Checks typed live and lifecycle rejection with no retained callable or delivery."
+        }
+      ],
       "gap": "Publish measured scan performance.",
       "responsibility": "detector/sensor",
       "gap_groups": [
@@ -475,14 +499,14 @@
           "symbol": "SchedulingChannelImpl::exec(IRSTScanTask)"
         }
       ],
-      "behavior": "Returns a ready Unsupported error; no task action.",
+      "behavior": "Returns a ready Return::NotSupported payload on a live attachment, or Common MEL InvalidState for reentry, closing Control or detach. No task action or ack.",
       "evidence": [
         {
           "path": "tests/provider_task_tests.cpp",
-          "scenario": "negatives",
+          "scenario": "scheduling_rejections",
           "result": "negative",
           "level": "SDK-free",
-          "demonstrates": "Checks rejection by the fixture-qualified Scheduling channel."
+          "demonstrates": "Checks ready payload and lifecycle errors, with no source calls or changed ownership."
         }
       ],
       "gap": "Define pointing trajectory, bounds and timing before implementing scan.",
@@ -575,14 +599,14 @@
           "symbol": "SchedulingChannelImpl::exec(IRSTTrackTask)"
         }
       ],
-      "behavior": "Returns a ready Unsupported error; no task action.",
+      "behavior": "Returns a ready Return::NotSupported payload on a live attachment, or Common MEL InvalidState for reentry, closing Control or detach. No task action or ack.",
       "evidence": [
         {
           "path": "tests/provider_task_tests.cpp",
-          "scenario": "negatives",
+          "scenario": "scheduling_rejections",
           "result": "negative",
           "level": "SDK-free",
-          "demonstrates": "Checks rejection by the fixture-qualified Scheduling channel."
+          "demonstrates": "Checks ready payload and lifecycle errors, with no source calls or changed ownership."
         }
       ],
       "gap": "Integrate qualified tracking/pointing and task lifecycle.",

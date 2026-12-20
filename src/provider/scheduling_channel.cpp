@@ -1,6 +1,5 @@
 #include "channels.hpp"
 #include "channel_core.hpp"
-#include "unsupported_callbacks.hpp"
 #include "tasking.hpp"
 #include "test_hooks.hpp"
 #include <irmel/library/scheduling/SchedulingChannel.h>
@@ -21,25 +20,39 @@ public:
     using ChannelCore::ChannelCore;
     using ChannelCore::send;
     using ChannelCore::registerMetadataCallback;
-    /// Return Unsupported without storing a track list or dispatching metadata.
+    /// TrackListResponse has no NotSupported value; reject in the ErrorOr arm.
     mel::RequestFor<ir::TrackListResponse> send(ir::PrioritizedTrackListCmd) override {
+        std::shared_ptr<ControlImpl> control_pin;
+        if (const auto error = lifecycle_error(control_pin))
+            return failed<ir::TrackListResponse>(mel::ErrorCode::InvalidState, error);
         return failed<ir::TrackListResponse>(mel::ErrorCode::Unsupported, "track lists are unsupported");
     }
-    /// Always reject scan execution with an Unsupported error future.
+    /// Reject live requests with the pinned Return payload; never execute either family.
     mel::RequestFor<ir::Return> exec(ir::IRSTScanTask) override {
-        return failed<ir::Return>(mel::ErrorCode::Unsupported, "scanning is unsupported");
+        return unsupported_execution();
     }
-    /// Always reject track execution with an Unsupported error future.
     mel::RequestFor<ir::Return> exec(ir::IRSTTrackTask) override {
-        return failed<ir::Return>(mel::ErrorCode::Unsupported, "tracking is unsupported");
+        return unsupported_execution();
     }
-    GIGE_UNSUPPORTED_CALLBACK(ir::TaskExecutingRep)
-    GIGE_UNSUPPORTED_CALLBACK(ir::SchedCreatedRep)
-    GIGE_UNSUPPORTED_CALLBACK(ir::UpdateTrackListResponse)
-    GIGE_UNSUPPORTED_CALLBACK(ir::TaskEvents)
-    GIGE_UNSUPPORTED_CALLBACK(ir::ScanPerformanceReport)
+    ir::Return registerMetadataCallback(Callback<ir::TaskExecutingRep>) override {
+        return unsupported_registration();
+    }
+    ir::Return registerMetadataCallback(Callback<ir::SchedCreatedRep>) override {
+        return unsupported_registration();
+    }
+    ir::Return registerMetadataCallback(Callback<ir::UpdateTrackListResponse>) override {
+        return unsupported_registration();
+    }
+    ir::Return registerMetadataCallback(Callback<ir::TaskEvents>) override {
+        return unsupported_registration();
+    }
+    ir::Return registerMetadataCallback(Callback<ir::ScanPerformanceReport>) override {
+        return unsupported_registration();
+    }
     /// Install one admission-acknowledgement slot; no replay or task completion reports.
     ir::Return registerMetadataCallback(Callback<ir::ExecuteTaskAck> callback) override {
+        std::shared_ptr<ControlImpl> control_pin;
+        if (lifecycle_error(control_pin)) return ir::Return::Fail;
         return register_callback(ack_callback_, std::move(callback));
     }
     /** @brief Admit a virtual stare and atomically replace current work at the source.
@@ -58,10 +71,9 @@ public:
      * command/request IDs. It may delay detach; disable does not drain all sync acks.
      */
     mel::RequestFor<ir::Return> exec(ir::IRSTStareTask command) override {
-        if (in_provider_callback())
-            return failed<ir::Return>(mel::ErrorCode::InvalidState, "submit tasks outside provider callbacks");
-        const auto control_pin = runtime_->control.load().lock();
-        if (!control_pin) return failed<ir::Return>(mel::ErrorCode::InvalidState, "control is closing");
+        std::shared_ptr<ControlImpl> control_pin;
+        if (const auto error = lifecycle_error(control_pin))
+            return failed<ir::Return>(mel::ErrorCode::InvalidState, error);
         const auto self = shared_from_this();
         const auto info = command.getTaskInfo();
         const auto p = command.getParams();
@@ -71,8 +83,8 @@ public:
         Callback<ir::ExecuteTaskAck> callback;
         {
             std::lock_guard operation(runtime_->operations);
-            if (is_detached() || !runtime_->task_session)
-                return failed<ir::Return>(mel::ErrorCode::InvalidState, "TaskSched session required");
+            if (const auto error = task_session_error_locked())
+                return failed<ir::Return>(mel::ErrorCode::InvalidState, error);
             const auto& s = runtime_->task_support;
             if (info.getAction() != ir::TaskListAction::Immediate)
                 return failed<ir::Return>(mel::ErrorCode::Unsupported, "only Immediate; no queue or embedded abort");
@@ -111,15 +123,14 @@ public:
     /// ownership for retry, Standby or mandatory retirement.
     mel::RequestFor<ir::Return> exec(ir::AbortTask) override {
         // Pinned AbortTask has no accessor: never inspect or claim targeted IDs.
-        if (in_provider_callback())
-            return failed<ir::Return>(mel::ErrorCode::InvalidState, "abort outside provider callbacks");
-        const auto control_pin = runtime_->control.load().lock();
-        if (!control_pin) return failed<ir::Return>(mel::ErrorCode::InvalidState, "control is closing");
+        std::shared_ptr<ControlImpl> control_pin;
+        if (const auto error = lifecycle_error(control_pin))
+            return failed<ir::Return>(mel::ErrorCode::InvalidState, error);
         const auto self = shared_from_this();
         auto result = ready(ir::Return::Success);
         std::lock_guard operation(runtime_->operations);
-        if (is_detached() || !runtime_->task_session)
-            return failed<ir::Return>(mel::ErrorCode::InvalidState, "TaskSched session required");
+        if (const auto error = task_session_error_locked())
+            return failed<ir::Return>(mel::ErrorCode::InvalidState, error);
         auto cancelled = task_call([&] { return runtime_->task_session->cancel_current(task_deadline()); });
         if (!cancelled) {
             runtime_->report(cancelled.error().message);
@@ -131,6 +142,37 @@ protected:
     /// Force retirement on disable or detach, without waiting for acknowledgements here.
     void stop_auxiliary_locked() override { retire_tasking(*runtime_); }
 private:
+    // The atomic attachment check is the decision point for immutable negative
+    // capabilities. They need neither the operation lock nor a task session,
+    // and must not wait for a source call or a callback drain to return.
+    const char* lifecycle_error(std::shared_ptr<ControlImpl>& control_pin) const {
+        if (in_provider_callback()) return "submit Scheduling requests outside provider callbacks";
+        control_pin = runtime_->control.load().lock();
+        if (!control_pin) return "control is closing";
+        if (is_detached()) return "channel is detached";
+        return nullptr;
+    }
+
+    // Mutating paths must recheck attachment under operations. The owned
+    // session proves entry through C2's TaskSched and acquisition fences.
+    const char* task_session_error_locked() const {
+        if (is_detached()) return "channel is detached";
+        if (!runtime_->task_session) return "TaskSched session required";
+        return nullptr;
+    }
+
+    mel::RequestFor<ir::Return> unsupported_execution() const {
+        std::shared_ptr<ControlImpl> control_pin;
+        if (const auto error = lifecycle_error(control_pin))
+            return failed<ir::Return>(mel::ErrorCode::InvalidState, error);
+        return ready(ir::Return::NotSupported);
+    }
+
+    ir::Return unsupported_registration() const {
+        std::shared_ptr<ControlImpl> control_pin;
+        return lifecycle_error(control_pin) ? ir::Return::Fail : ir::Return::NotSupported;
+    }
+
     Callback<ir::ExecuteTaskAck> ack_callback_;
 };
 
