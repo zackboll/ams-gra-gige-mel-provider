@@ -340,6 +340,11 @@ is absent or only partial across factories, Channel/Buffer, C2, Image, Health,
 Scheduling, Track, Instrumentation and Stack. The [implementation profile](implementation-profile.md)
 retains ownership, memory, command and callback details.
 
+The [Instrumentation audit](tasks/GIGE-MEL-SURFACE-INSTR-design.md) leaves the
+family unavailable pending a recording/report contract. Existing software
+measurements have no defined mapping to the pinned report, and an external
+source would not by itself establish what the consumer receives.
+
 ## P1 profile decision / P5 implementation: SchedulingChannel
 
 GIGE-MEL-045 implements a conditional, recording-qualified virtual-stare subset:

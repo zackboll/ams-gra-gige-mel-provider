@@ -171,6 +171,7 @@ all operations on a named interface are supported.
 | Image buffers | The backend retires native receivers and retains source storage while leased. The provider validates and copies accepted frames into registered consumer Host memory. Held bytes are not overwritten until explicit `Buffer::release()`; detach or unregister is not release. See the [Host buffer contract](implementation-profile.md#registered-host-memory-and-release). |
 | Configuration responses | The profile supplies full writes and actual readback or an error. The provider preserves command-ID correlation, result routing and callback retirement; camera policy doesn't receive MEL IDs or execute MEL callbacks. See [ordering](configuration.md#configuration-response-ordering). |
 | Health and errors | Common Health reports supported software observations and lifecycle/errors, not made-up detector BIT or telemetry. Preserve native error codes and context; the provider maps backend errors and exposes its supported results and diagnostics. See [Health](health-status.md) and [unsupported surfaces](implementation-profile.md#unsupported-surfaces-and-diagnostics). |
+| Instrumentation | No channel, advertisement or profile/backend companion. Use `provider_statistics` for provider diagnostics, not as a MEL Instrumentation report. See the [contract audit](tasks/GIGE-MEL-SURFACE-INSTR-design.md). |
 | Scheduling | Common typed admission, rejection and acknowledgement correlation are reusable; unsupported operations don't call a source. The only positive execution profile is a recording executor, not generic camera tasking. See [Scheduling](task-scheduling-provider.md). |
 | Callback retirement | The provider owns reservation, reentry handling and drain across disable/detach/Control retirement; the adapter handles native stop and receive wakeup. Keep listeners and consumer storage live as required by the [shutdown contract](implementation-profile.md#callbacks-threads-and-shutdown). |
 
@@ -202,6 +203,13 @@ check the conversion and counter lifecycle, and agree the domain with the Skill.
 An independently qualified backend can supply these facts through the existing
 lease contract without reimplementing MEL publication. A profile alone cannot
 promote a numeric SDK getter or substitute exposure configuration for event time.
+
+If a target Skill needs Instrumentation, establish what it records and how the
+Skill consumes the result with the upstream/profile authority before proposing
+a source. Bring documented per-level behavior, report field meanings and
+native observation provenance (including absence and clock semantics). The
+common provider should own MEL admission, dispatch and retirement; do not copy
+its channel code or extend the matched module SPI to supply placeholder reports.
 
 ## 7. Qualify in stages
 

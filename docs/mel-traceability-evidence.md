@@ -15,6 +15,10 @@ the standard factories forward a version 3 row's per-product list to the same
 authoritative `Control::init` admission. Native factory evidence is admission
 over a controlled loopback fixture only.
 
+The [Instrumentation audit](tasks/GIGE-MEL-SURFACE-INSTR-design.md) and
+[no-source regression](tasks/GIGE-MEL-SURFACE-INSTR-validation.md) distinguish
+Control rejection from callable Instrumentation operations; all three remain missing.
+
 [Requirements Traceability](mel-traceability.md) ·
 [Provider source organization](architecture.md#private-provider-source-organization) ·
 [Current qualification status](status.md) · [Historical validation](validation.md)

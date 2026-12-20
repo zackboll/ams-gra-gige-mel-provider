@@ -28,7 +28,7 @@
       "implementation": [],
       "behavior": "No implementation or attachable channel.",
       "evidence": [],
-      "gap": "Specify telemetry publisher teardown.",
+      "gap": "No concrete channel to retire; establish admission and recording ownership/lifetime before reusing common retirement. See the SURFACE-INSTR design audit.",
       "responsibility": "provider",
       "gap_groups": [
         "conditional-decision"
@@ -52,6 +52,10 @@
         {
           "component": "common-mel",
           "path": "include/mel/library/CommonMEL.h"
+        },
+        {
+          "component": "ir-mel",
+          "path": "include/irmel/library/irmel-types/CommonIR_MEL.h"
         }
       ],
       "obligation": "conditional",
@@ -65,8 +69,8 @@
       "implementation": [],
       "behavior": "No implementation or attachable channel.",
       "evidence": [],
-      "gap": "Define instrumentation level/response semantics; local statistics are not MEL instrumentation.",
-      "responsibility": "detector/sensor",
+      "gap": "Define Normal/Debug recording scope and lifetime and how the typed result represents or locates the record. The pinned report carries no measurement payload.",
+      "responsibility": "provider",
       "gap_groups": [
         "conditional-decision"
       ]
@@ -105,8 +109,8 @@
       "implementation": [],
       "behavior": "No implementation or attachable channel.",
       "evidence": [],
-      "gap": "Supply the selected telemetry and publish through the channel.",
-      "responsibility": "detector/sensor",
+      "gap": "Resolve report identity, timestamps and publication triggers, including whether the command result also produces a callback. No periodic requirement is established.",
+      "responsibility": "provider",
       "gap_groups": [
         "conditional-decision"
       ]

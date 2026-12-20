@@ -7,6 +7,7 @@
 #include <irmel/library/scheduling/SchedulingChannel.h>
 #include <irmel/library/stacked-image/StackedImageChannel.h>
 #include <irmel/library/stacked-image/StackedImageListener.h>
+#include <algorithm>
 #include <array>
 #include <condition_variable>
 #include <iostream>
@@ -188,6 +189,28 @@ void non_frame_matrix() {
     CHECK(results.failures == 0);
 }
 
+void check_no_instrumentation(const ir::ChannelCapability& cap) {
+    const auto& types = cap.getChannelTypes();
+    CHECK(std::find(types.begin(), types.end(), ir::ChannelType::Instrumentation) == types.end());
+    CHECK(!cap.getChannelMetadataCapabilities().contains(ir::ChannelMetadataCapabilityType::InstrumentationReport));
+}
+
+void check_instrumentation_unavailable(const Fixture& f) {
+    for (const auto& cap : f.control->getCapabilities()) check_no_instrumentation(cap);
+    ir::Config config;
+    config.setChannelType(ir::ChannelType::Instrumentation);
+    const auto listener = std::make_shared<Listener>();
+    CHECK(!f.control->attachChannel(config)); // no advertised identity
+    config.setImgLstnr(listener);
+    const auto refs = listener.use_count();
+    for (const auto& cap : f.control->getCapabilities()) {
+        config.setChanID(cap.getChanID());
+        CHECK(!f.control->attachChannel(config)); // a valid identity for another family is not a route
+    }
+    CHECK(listener.use_count() == refs && listener->count() == 0);
+    for (const auto& cap : f.control->getCapabilities()) check_no_instrumentation(cap);
+}
+
 void frame_isolation() {
     Rejections results;
     for (auto type : {ir::ChannelType::IRSTImage, ir::ChannelType::StackedImage}) {
@@ -199,6 +222,9 @@ void frame_isolation() {
         std::shared_ptr<ir::Channel> frame;
         if (stack) frame = f.attach<ir::StackedImageChannel>(type, listener);
         else frame = f.attach<ir::ImageChannel>(type, listener);
+        check_instrumentation_unavailable(f);
+        check_no_instrumentation(frame->getCapabilities());
+        for (const auto& family : families) check_no_instrumentation(family.second->getCapabilities());
         const auto buffer = initialized(f.manager, bytes, 45);
         CHECK(frame->registerBuffer(buffer) == Return::Success);
 
@@ -218,11 +244,15 @@ void frame_isolation() {
         const auto stream = f.stacks->latest;
         if (stack) { CHECK(stream); stream->wait(1); stream->wait(stream->deliver()); }
         CHECK(listener->wait(1) == buffer);
+        const auto held_before_rejection = bytes;
+        check_instrumentation_unavailable(f);
+        CHECK(bytes == held_before_rejection);
         attempt("enabled", "consumer-held frame");
         if (stack) stream->wait(stream->deliver(recording_stack::support(), 702));
         CHECK(frame->disable() == Return::Success); // drain before inspecting bytes, even on regression
         CHECK(listener->count() == 1);
         CHECK(bytes != Bytes{});
+        CHECK(bytes == held_before_rejection);
         const auto held = bytes;
         attempt("enabled", "held after frame disable");
         CHECK(bytes == held);
