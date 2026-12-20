@@ -8,4 +8,6 @@ optional MEL capability.
 - <!-- subpage --> [Runtime selection](runtime-selection.md) — select the compiled backend, exact device, and compatible profile; load a module explicitly when needed.
 - <!-- subpage --> [Backend authoring](backend-authoring.md) — add a new SDK or transport only when an existing adapter cannot serve the device.
 
-For a different model on the same backend, follow [Create a Camera Profile](camera-profile-tutorial.md).
+For a different model on the same backend, follow the
+[external integration guide](installed-profile-authoring.md) to decide whether
+configuration alone is enough.
