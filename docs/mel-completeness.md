@@ -7,7 +7,9 @@ the reviewed declaration census to implementation assessments by stable ID;
 the [operation report](mel-traceability-evidence.md) retains sources, signatures,
 availability, tests and their limits. See the [backlog](mel-completion-backlog.md)
 for follow-ups and the [integration matrix](camera-integration-boundary.md) for
-the division of work between library and camera integrator.
+the division of work between library and camera integrator. The
+[external integration guide](installed-profile-authoring.md) explains how to
+reuse that surface with a specific camera; it does not change any classification.
 
 ## Denominator and metrics
 

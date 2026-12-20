@@ -5,6 +5,7 @@ camera images and metadata through the MFA Encapsulation Layer (MEL).
 
 **Start here:** [SDK-free Quick Start](../README.md#sdk-free-quick-start) ·
 [Integrating a MEL Consumer](consumer-integration.md) ·
+[Integrate an External GenICam/GigE Camera](installed-profile-authoring.md) ·
 [Current Capabilities and Limitations](status.md)
 
 <!-- Legacy landing-page fragments now point to the task list. -->

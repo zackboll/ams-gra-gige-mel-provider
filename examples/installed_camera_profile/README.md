@@ -2,7 +2,7 @@
 
 This demonstration policy admits a **software fixture**, not a physical camera.
 Copy this directory into an independent repository. It has one C++ source file
-(56 nonblank lines including discovery/ownership glue). Model-specific work is
+(including discovery/ownership glue). Model-specific work is
 the exact ID, read-only admission and limiting complete requests to 25 Hz.
 `open()` delegates snapshot reads, standard aliases and native capability checks;
 `apply()` checks the narrower policy then delegates complete validation, ROI and
@@ -11,8 +11,10 @@ are inherited. In particular, a native 50 Hz readback is not clamped to 25 Hz.
 
 ## Build, install and select
 
-Use a development prefix matching the ordinary native provider you will deploy
-(see the [installed-profile guide](../../docs/installed-profile-authoring.md)).
+Use a development prefix matching the ordinary native provider you will deploy.
+The [external integration guide](../../docs/installed-profile-authoring.md)
+covers the full workflow and the [walkthrough](../../docs/camera-profile-tutorial.md)
+explains what to change for a real camera.
 From this copied directory, for a matching GCC Release installation:
 
 ```sh

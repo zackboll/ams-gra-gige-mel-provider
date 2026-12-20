@@ -119,8 +119,9 @@ SPI, reusable monochrome policy and standalone example build from the relocated
 SDK-free development package without provider sources. Explicit selection through
 the ordinary native factory, configuration/readback, identity mismatch and
 retirement are covered by the [validation record](tasks/GIGE-MEL-INTEGRATE-001-validation.md).
-The [R1 ledger](tasks/GIGE-MEL-INTEGRATE-001-R1-validation.md#integrated-qualification-ledger)
-preserves the original isolation failures and records their passing replacements.
+The [R3 integrated ledger](tasks/GIGE-MEL-INTEGRATE-001-R3-validation.md#integrated-qualification-ledger)
+records the R1 package isolation and R2/R3 compiled archive controls, including
+retained failures and their qualified replacements.
 Source-level backend embedding remains supported. No stable ABI, physical-camera
 qualification, production Image delivery or MEL completeness increase is claimed.
 
@@ -143,13 +144,11 @@ if time provenance cannot be proven, remain fail-closed and report the blocker.
 
 ### GIGE-MEL-DOC-INTEGRATOR — Configuration-to-adapter guide
 
-**Top documentation task.** Start independently from the existing guides;
-installed external-profile build instructions depend on INTEGRATE-001. Show
-default camera configuration, a matched external profile, advanced backend
-embedding, and correct unsupported/physical-qualification expectations.
-Acceptance: clean-prefix SDK-free example and relocated package builds in CI,
-with explicit notes for any controlled/native portions. No instructions depend
-on detector-private materials or provider-private headers for the public path.
+The [external integration guide](installed-profile-authoring.md) covers
+configuration-only binding, matched external profiles and when backend
+embedding is necessary. See the [design](tasks/GIGE-MEL-DOC-INTEGRATOR-design.md)
+and [validation](tasks/GIGE-MEL-DOC-INTEGRATOR-validation.md) for acceptance and
+scope. This does not address production time mapping or physical qualification.
 
 ## E — QA maintenance
 

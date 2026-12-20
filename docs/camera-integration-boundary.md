@@ -1,5 +1,8 @@
 # Camera integration responsibility matrix
 
+Follow the [external integration guide](installed-profile-authoring.md) for the
+supported routes, from no camera code to an installed profile or a backend adapter.
+
 The [operation inventory](mel-traceability-evidence.md) assigns a boundary to
 every applicable operation. Combined labels describe different parts or
 admission branches of the same operation, not extra entries in the denominator.
@@ -15,7 +18,7 @@ admission branches of the same operation, not extra entries in the denominator.
 
 | Area | Existing boundary and limitations | Proposed next step |
 | --- | --- | --- |
-| Standard camera | Named [deployment binding](deployment-configuration.md), compiled Aravis/Pleora catalog, built-in `mono_free_running_v1`, exact device ID and camera readback. Adequate for selection/configuration within that known profile; not production Image time qualification. | Prefer configuration for standard GenICam feature aliases, ranges, units, static data and explicit publication policy; reject unproven facts. Do not require a module for data that configuration can express. |
+| Standard camera | Named [deployment binding](deployment-configuration.md), compiled Aravis/Pleora catalog, built-in `mono_free_running_v1`, exact device ID and camera readback. The built-in policy owns aliases and units; the deployment file does not override them. | Start without a module where the policy fits; use explicit deployment facts and publication agreements where supported. Reject unproven facts. |
 | Vendor-specific camera profile | [Installed matched-C++ profile SPI](installed-profile-authoring.md): model policy over the typed feature service, reusable monochrome defaults and existing lifetime pins. Build independently, then select it explicitly with an ordinary native factory. | Qualify each model/backend/firmware and actual camera timing. No stable cross-toolchain ABI, implicit discovery or arbitrary backend plug-ins. |
 | Complex external device | Installed `ICameraBackend`, `ICameraDevice`, `IFrameStream` and `make_api_manager` already allow a source-level embedding consumer to compose an independent backend without implementing MEL. They do not register arbitrary external backend DSOs in the existing factory catalog. Keep vendor SDK/protocol in its adapter. | Qualify installed embedding separately; only propose a standard-factory composition path if a concrete deployment needs it. Do not expose `Runtime`, `ChannelCore`, provider test hooks or selection internals. |
 | Configuration and responses | **A:** The provider owns MEL future/error translation, command-ID correlation, response eligibility and routing, callback registration/reservation, and detach/Control retirement. **C/D:** The device supplies supported configuration with the existing apply/readback interfaces, reports genuine failures and exposes actual values even after partial writes. | Use the [configuration contract](configuration.md#configuration-response-ordering); no camera SDK, profile or integration module implements MEL callback handling or receives MEL identifiers. |

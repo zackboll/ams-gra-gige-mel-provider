@@ -1,8 +1,8 @@
 /** @page api_extensions Camera extension interfaces
 
 The matched-C++ profile SPI is installed. Internal host composition remains
-uninstalled. Start with @ref md_docs_2installed-profile-authoring "installed profile authoring". Follow
-@ref md_docs_2camera-profile-tutorial "Create a Camera Profile" from admission
+uninstalled. Start with @ref md_docs_2installed-profile-authoring "Integrate an External GenICam/GigE Camera". Follow
+@ref md_docs_2camera-profile-tutorial "Walk Through a Minimal Camera Profile" from admission
 to qualification, then compare the @ref md_docs_2camera-profile-examples
 "Camera Profile Examples" (reference implementations with source browsers).
 See the @ref md_docs_2camera-profile-authoring "camera-profile authoring contract" and
@@ -53,7 +53,7 @@ request checks before delegating to
 @ref gige_mel::backend::profiles::MonoFreeRunningProfileState::apply, or use
 @ref gige_mel::backend::profiles::MonoFreeRunningProfileState::native_admission
 with the snapshot helper when the order of preflight checks differs. See the
-Cognex walkthrough in @ref md_docs_2camera-profile-tutorial "Create a Camera Profile".
+Cognex walkthrough in @ref md_docs_2camera-profile-tutorial "Walk Through a Minimal Camera Profile".
 Composition and independent implementations remain supported. None of these
 defaults implements optional interfaces or replaces common MEL channel mechanics.
 
