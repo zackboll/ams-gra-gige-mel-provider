@@ -79,6 +79,12 @@ def unsupported_contract(operation, state):
         return ("The pinned callback declaration documents IR Return::NotSupported for unimplemented registration. "
                 "No callable retained, callback emitted or capability advertised; no state mutation. "
                 "The headers do not specify null, reentry or detached precedence for unsupported registration.")
+    if operation["id"] in {"SchedulingChannel.IRSTScanTask", "SchedulingChannel.IRSTTrackTask"}:
+        trace.require("Return::NotSupported" in operation["behavior"] and "InvalidState" in operation["behavior"],
+                      f"{operation['id']}: unsupported behavior not established")
+        return ("The pinned exec overload documents IR Return::NotSupported; the ready RequestFor<Return> "
+                "carries that value on a live attachment without reading or acting on the request. "
+                "Reentry, closing Control and detached handles return Common MEL InvalidState first (local policy).")
     trace.require(operation["id"].startswith("C2Channel.") and "typed Unsupported" in operation["behavior"],
                   f"{operation['id']}: unsupported behavior not established")
     return ("Pinned Common MEL CommonMEL.h RequestFor<T> and Error.h ErrorCode::Unsupported: a ready typed error, "

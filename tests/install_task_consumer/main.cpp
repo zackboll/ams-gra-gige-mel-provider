@@ -42,11 +42,18 @@ int main() {
         params.setCentFrameRefAz(ir::CoordFrameRef::Aircraft); params.setCentFrameRefEl(ir::CoordFrameRef::Aircraft);
         CHECK(scheduling->exec(ir::IRSTStareTask(81, params, info)).get());
         CHECK(acks == 1 && task_recording_progress());
+        auto scan = scheduling->exec(ir::IRSTScanTask{}).get();
+        auto track = scheduling->exec(ir::IRSTTrackTask{}).get();
+        auto list = scheduling->send(ir::PrioritizedTrackListCmd{}).get();
+        CHECK(scan && **scan == ir::Return::NotSupported && track && **track == ir::Return::NotSupported);
+        CHECK(!list && list.getError().getCode() == mel::ErrorCode::Unsupported && acks == 1);
         info.setReqId(20); CHECK(scheduling->exec(ir::IRSTStareTask(81, params, info)).get());
         CHECK(scheduling->exec(ir::AbortTask{}).get() && task_recording_cancelled() && acks == 2);
         cmd.setState(mel::MFA_State::Standby); cmd.setMode(ir::MFA_Mode::Unused);
         auto standby = c2->send(cmd).get(); CHECK(standby && **standby == ir::MFA_Mode::Unused);
         CHECK(control->detachChannel(scheduling) == ir::Return::Success);
+        auto detached = scheduling->exec(ir::IRSTScanTask{}).get();
+        CHECK(!detached && detached.getError().getCode() == mel::ErrorCode::InvalidState);
         std::cout << "Installed MEL-only virtual task admission/progression/cancellation passed\n";
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

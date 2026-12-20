@@ -60,15 +60,15 @@ unmet; its count does not certify the overall profile.
 | Health | 9 | 1 | 0 | 4 | 4 | 0 | 0 | 0 | SDK-free 9 |
 | Image | 15 | 2 | 2 | 5 | 6 | 0 | 1 | 0 | SDK-free 12, controlled 1, physical 1 |
 | Instrumentation | 3 | 0 | 0 | 0 | 0 | 3 | 0 | 0 | — |
-| Scheduling | 12 | 2 | 0 | 5 | 5 | 0 | 0 | 0 | SDK-free 9 |
+| Scheduling | 12 | 2 | 0 | 3 | 7 | 0 | 0 | 0 | SDK-free 12 |
 | StackedImage | 3 | 1 | 1 | 0 | 1 | 0 | 2 | 0 | SDK-free 3 |
 | Track | 7 | 0 | 0 | 0 | 0 | 7 | 0 | 0 | — |
-| **Total** | 94 | 31 | 8 | 21 | 24 | 10 | 24 | 7 | SDK-free 76, controlled 15, physical 1 |
+| **Total** | 94 | 31 | 8 | 19 | 26 | 10 | 24 | 7 | SDK-free 79, controlled 15, physical 1 |
 
 - **Functional:** 39/94 = **41.5%**.
-- **Surface:** 63/94 = **67.0%**.
+- **Surface:** 65/94 = **69.1%**.
 
-Applicable rows with no cited contract test (16):
+Applicable rows with no cited contract test (13):
 
 - `ImageChannel.cb-CandidateObjectMessage`
 - `ImageChannel.cb-CandidateObjectPreProcMessage`
@@ -76,9 +76,6 @@ Applicable rows with no cited contract test (16):
 - `InstrumentationChannel.InstrumentationLevelCmd`
 - `InstrumentationChannel.cb-InstrumentationReport`
 - `InstrumentationChannel.destroy`
-- `SchedulingChannel.cb-ScanPerformanceReport`
-- `SchedulingChannel.cb-SchedCreatedRep`
-- `SchedulingChannel.cb-UpdateTrackListResponse`
 - `TrackChannel.SystemTrackDataResponse`
 - `TrackChannel.TrackDataUpdate`
 - `TrackChannel.cb-CandidateObjectMessage`

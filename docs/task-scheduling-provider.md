@@ -22,6 +22,28 @@ Unsupported/Rejected/CapabilityUnavailable. Invalid state/mode combinations keep
 their InvalidParameters behavior. ScanVolumeSched, ScanBarSched, OperateRxOnly
 and OperateTxOnly remain unsupported. Scan fields must be unset.
 
+## Scheduling request admission
+
+All Scheduling commands reject provider callback (including another manager)
+or guarded navigation reentry, then unavailable Control, then a detached
+attachment. The result is a ready `ErrorCode::InvalidState` in the future's
+error arm. Stare and Abort recheck under the operation lock and also require
+the owned TaskSched session. Scheduling's enable bit does not gate these
+commands or establish a session.
+
+| Live attached operation | Result |
+| --- | --- |
+| `PrioritizedTrackListCmd` | Ready `RequestFor<TrackListResponse>` with `ErrorCode::Unsupported`; no accepted list, update or ack. |
+| `IRSTScanTask`, `IRSTTrackTask` | Ready `RequestFor<Return>` carrying the pinned `Return::NotSupported`, **not** `Return::Success`. Check the payload, not just whether `ErrorOr` has a value. Older provider versions returned a Common MEL error on this path. |
+| Unsupported Scheduling metadata registration | `Return::NotSupported`, including empty callables; nothing retained or invoked. Reentry, unavailable Control and detach return `Return::Fail` first. |
+
+An unsupported request needs no operational mode, enabled channel or session.
+It neither reads nor disrupts session ownership, including unresolved
+cancellation, and does not acquire a receiver or touch camera configuration.
+The negative decision uses the attachment check without waiting for a source
+operation or acknowledgement drain. This is local provider precedence, not
+an upstream lifecycle ordering requirement.
+
 ## Exact conventions
 
 | Input | Supported convention |
@@ -74,7 +96,9 @@ only on success. Observation/cancellation failure rejects Standby and retains
 ownership. Terminal work retires without pretending it was newly cancelled.
 Scheduling disable/detach and Control destruction force bounded retirement even
 after source failure; the fixture records failed, not successful cancellation,
-if cancellation fails during forced retirement.
+if cancellation fails during forced retirement. Mandatory `retire()` releases
+ownership by contract on return. Disable leaves the channel attached; re-enable
+does not restore a task or session. Detached handles cannot start or cancel work.
 
 Execution calls receive 100 ms steady-clock deadlines; immutable declaration
 reads are required to be nonblocking, and retirement/destruction must finish
@@ -98,4 +122,6 @@ delivery. No callback follows completed detach. Source results settle futures.
 Tests use gates/barriers and explicit state rather than sleeps for ordering.
 
 See [design](tasks/GIGE-MEL-045-design.md) and
-[qualification](tasks/GIGE-MEL-045-validation.md).
+[qualification](tasks/GIGE-MEL-045-validation.md) for the original fixture, and
+the [SURFACE-004 audit](tasks/GIGE-MEL-SURFACE-004-design.md) for precedence,
+remaining upstream authority questions and the provider/source boundary.

@@ -489,6 +489,13 @@
           "result": "positive",
           "level": "SDK-free",
           "demonstrates": "Checks accepted virtual mode and return to Standby after source-observed completion."
+        },
+        {
+          "path": "tests/provider_task_tests.cpp",
+          "scenario": "scheduling_rejections",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Failed cancellation rejects Standby and preserves source ownership; unrelated unsupported commands neither open nor retire a session."
         }
       ],
       "gap": "Agree operational modes and transition/task mapping, then implement and qualify execution for target MFA.",
