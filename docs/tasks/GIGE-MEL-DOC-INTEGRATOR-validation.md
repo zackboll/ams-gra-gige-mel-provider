@@ -28,6 +28,13 @@ no navigation to api_extensions.html`. The walkthrough restores the required
 C++ reference link. `build/doc-integrator/nav-correction/` retains this second
 attempt, including its terminal failure; neither validator was changed.
 
+The C++ reference correction (`2f1b23f574bb54663ad1020ff3b479f446ea78f7`, tree
+`b0b72a6d379253d6c3c176fee208ec0bda78c108`) passed that navigation check but
+exposed the next missing tutorial cross-link, to the SDK-free qualification
+evidence. The walkthrough restores both required evidence-tier links. The
+failed documentation log and passing link/integrity logs are retained under
+`build/doc-integrator/qualified/` (the attempt's label, not a passing verdict).
+
 ## Executable witnesses
 
 All rows below passed on the first attempt on the candidate above. GCC 14.2.0,

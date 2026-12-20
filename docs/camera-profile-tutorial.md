@@ -76,6 +76,9 @@ The profile checks the set on apply and preflight but can read back an actual
 Mono8, then delegates layout validation. The descriptor allows Aravis and
 Pleora; those flags do not certify a physical deployment.
 
+Compare the [SDK-free profile evidence](qualification-evidence.md#sdk-free-provider-and-profiles)
+with the [historical physical observations](qualification-evidence.md#cognex-cic-5000r-physical-observations).
+
 | Evidence | What it establishes |
 | --- | --- |
 | [Historical physical record](cognex-cic-5000r.md) | The observed camera identity and firmware, and prior full-frame 2592×1944 Mono8 native capture at 2, 5 and 10 Hz on the observed 1 Gb/s link, with loss under heavy load. This was not a qualification of the current module, all admitted rates or production delivery. |
