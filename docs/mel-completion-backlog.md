@@ -114,15 +114,15 @@ source outcomes/readback and scope qualification to that device.
 
 ### GIGE-MEL-INTEGRATE-001 — Installed profile authoring contract
 
-**Top external-integration task.** Establish the smallest installable matched-C++
-GenICam profile SPI and reusable default policy, using current module pinning
-and typed feature boundaries without making provider-private interfaces public.
-Independent of hardware/time and A tasks; coordinate with documentation task.
-Acceptance: standalone external profile example builds against a relocated
-development prefix with no source/private include paths, uses explicit selection,
-shows accepted/rejected alias/configuration/readback, validates ABI mismatch and
-lifetime, and runs SDK-free or controlled integration using the intended factory
-binding. Keep source-level backend embedding supported and avoid a stable C ABI.
+**Complete (local integrated qualification).** The matched-C++ GenICam profile
+SPI, reusable monochrome policy and standalone example build from the relocated
+SDK-free development package without provider sources. Explicit selection through
+the ordinary native factory, configuration/readback, identity mismatch and
+retirement are covered by the [validation record](tasks/GIGE-MEL-INTEGRATE-001-validation.md).
+The [R1 ledger](tasks/GIGE-MEL-INTEGRATE-001-R1-validation.md#integrated-qualification-ledger)
+preserves the original isolation failures and records their passing replacements.
+Source-level backend embedding remains supported. No stable ABI, physical-camera
+qualification, production Image delivery or MEL completeness increase is claimed.
 
 ## C — Reference camera (high)
 

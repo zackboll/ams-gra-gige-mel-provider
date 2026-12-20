@@ -44,7 +44,10 @@ for these modules and not a streaming qualification.
 
 **C++ Interface:** start with the [internal extension reference](index.md#camera-profile-c-interface),
 then open <!-- subpage --> [Camera Profile Examples](camera-profile-examples.md) for the reference
-implementations. These are source-tree interfaces, not installed public API.
+implementations. The matched profile SPI is installed under
+`include/gige_mel/profile/`; the catalog, loader and backend composition
+implementation remain internal. For an external module, start with the
+[installed authoring workflow](camera-profile-authoring.md).
 See also <!-- subpage --> [profile portability](camera-profile-portability.md).
 
 ## 2. Implement the profile and open-time admission

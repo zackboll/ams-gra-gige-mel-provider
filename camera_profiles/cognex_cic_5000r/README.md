@@ -68,7 +68,7 @@ explicitly corrected. A fractional native rate cannot fit the existing integer
 configuration type and returns its actual value in the shared diagnostic.
 
 The owned state inherits capabilities and readback from
-[`MonoFreeRunningProfileState`](../../src/profiles/mono_free_running_profile.hpp),
+[`MonoFreeRunningProfileState`](../../include/gige_mel/profile/mono_free_running_profile.hpp),
 which keeps the native admission facts distinct from the advertised bounds.
 The profile constructs the Cognex state explicitly after model admission.
 Cognex adds native checks before the default write transaction, admits the

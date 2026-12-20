@@ -139,7 +139,8 @@ callbacks, futures and outstanding buffers have retired. See
 | --- | --- |
 | Upstream MEL headers and `getAPI_Manager` / `getControl` / `getBuffer` | Installed consumer-facing interface. Exact pinned C++ signatures; C linkage is for symbol discovery, **not a C-callable provider API**. Requires a compatible C++ ABI. |
 | `include/gige_mel/` | Installed project headers: `provider.hpp` embedding/diagnostics, `backend.hpp` source contract, and navigation/LOS value headers. These are project-owned C++ seams, not a stable runtime plugin ABI; `backend.hpp` stays independent of MEL and vendor SDK types. |
-| `src/profiles/`, `src/device_features.hpp`, `src/selection/` | Internal, uninstalled camera-profile, typed feature, catalog, session-selection and module-loader interfaces. SDK adapter targets are private; the independent Cognex module can be explicitly installed. |
+| `include/gige_mel/profile/` | Installed SDK-independent profile and typed feature SPI. `GigeMelProfileSDK` exports the PIC static `gige_mel::profile_sdk` support target for matched external modules. |
+| `src/profiles/`, `src/selection/` | Internal implementations, catalog, session selection and module loader. SDK adapter targets are private; the independent Cognex module can be explicitly installed. |
 | Explicit camera-profile modules | Trusted, opt-in Linux x86-64 matched-C++ implementations. A versioned C-linkage discovery symbol does **not** make virtual calls, STL values or destructors a stable cross-toolchain ABI. Compiler/stdlib/ABI flags, interface revision and sanitizer/build settings must match. No dynamic backend plugin ABI, automatic search or fallback. |
 
 The installed CMake package exports `gige_mel::provider`, `gige_mel::backend`
