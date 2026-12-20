@@ -2,8 +2,8 @@
 #include <irmel/library/c2/C2Channel.h>
 #include <irmel/library/image/ImageChannel.h>
 #include <irmel/library/irmel-types/ImageListener.h>
-#include "profiles/navigation_handler.hpp"
-#include "profiles/image_timing.hpp"
+#include <gige_mel/profile/navigation_handler.hpp>
+#include <gige_mel/profile/image_timing.hpp>
 #include "selection/profile_loader.hpp"
 #include "support/module_unload_probe.hpp"
 #include "support/profile_fov_backend.hpp"

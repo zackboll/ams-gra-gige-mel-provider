@@ -1,5 +1,5 @@
-#include "mono_free_running_profile.hpp"
-#include "mono_free_running_device.hpp"
+#include <gige_mel/profile/mono_free_running_profile.hpp>
+#include <gige_mel/profile/mono_free_running_device.hpp>
 #include <cstdio>
 #include <utility>
 

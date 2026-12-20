@@ -82,7 +82,18 @@ jobs:
       - name: Install Aravis build prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends meson ninja-build pkg-config libglib2.0-dev libxml2-dev zlib1g-dev
+          sudo apt-get install -y --no-install-recommends meson ninja-build pkg-config libglib2.0-dev libxml2-dev zlib1g-dev bubblewrap
+      - name: Build a standalone profile against the SDK-free relocated package
+        if: matrix.compiler == 'g++' && matrix.preset == 'dev'
+        run: |
+          set -euo pipefail
+          # The runner's preloaded CMake under /usr/local is not on the
+          # sandbox PATH. Use the distro tools and their matching data files.
+          command -v cmake
+          sudo apt-get install -y --no-install-recommends cmake g++
+          # Ubuntu 24.04 otherwise blocks unprivileged bubblewrap namespaces.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          python3 scripts/qualify_native_install.py --build build/dev --profile-sdk-only
       - name: Provision pinned Aravis 0.8.36 (explicit, checksum-verified)
         run: scripts/provision_aravis.sh "$RUNNER_TEMP/aravis-0.8.36"
       - name: Configure with the optional Aravis adapter
@@ -98,7 +109,7 @@ jobs:
       # run a check (ldd/nm/read/traversal) is fatal, and the consumer build
       # cannot mask an earlier failure. The previous negated pipelines did not
       # fail the step; see docs/aravis-integration.md.
-      - name: Verify loaded SDK and that the package stays Aravis-free
+      - name: Verify loaded SDK and that the common package stays SDK-independent
         run: |
           set -euo pipefail
           cmake --install "build/aravis-${{ matrix.preset }}" --prefix "$RUNNER_TEMP/gige-mel-aravis-install"
@@ -110,9 +121,9 @@ jobs:
             --consumer-source tests/install_consumer \
             --consumer-build build/install-consumer-aravis
 
-      - name: Qualify relocated installed native provider (production build; v3 agreement admission over loopback fixture)
+      - name: Qualify relocated native provider, v3 agreement admission, and installed profile authoring
         if: matrix.compiler == 'g++' && matrix.preset == 'dev'
-        timeout-minutes: 8
+        timeout-minutes: 10
         run: |
           set -euo pipefail
           sdk="$RUNNER_TEMP/aravis-0.8.36"
@@ -127,8 +138,9 @@ jobs:
           # used to link the provider. These local CI copies are never packaged.
           mkdir "$RUNNER_TEMP/aravis-runtime"
           cp -a "$sdk/lib/libaravis-0.8.so.0"* "$RUNNER_TEMP/aravis-runtime/"
-          python3 scripts/qualify_native_install.py --build build/native-install \
-            --aravis-library "$RUNNER_TEMP/aravis-runtime/libaravis-0.8.so.0" --agreement-admission
+          unshare -Urn sh -ec 'ip link set lo up; exec "$@"' native-qualification \
+            python3 scripts/qualify_native_install.py --build build/native-install \
+            --aravis-library "$RUNNER_TEMP/aravis-runtime/libaravis-0.8.so.0" --agreement-admission --installed-profile
 
   sanitizers:
     runs-on: ubuntu-24.04

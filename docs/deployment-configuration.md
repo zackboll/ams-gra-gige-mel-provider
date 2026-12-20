@@ -190,3 +190,4 @@ The separate `libgige_mel_provider_native.so` supports synthetic and the enabled
 Pleora MAC ID. Distinct IDs do not establish distinct physical devices. Load
 **one** provider per process. See [native deployment](native-deployment.md) for
 installation, external runtime requirements, relocation, and the offline checks.
+For an independent module, see [installed profile authoring](installed-profile-authoring.md).

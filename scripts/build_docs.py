@@ -23,7 +23,7 @@ GUIDES = {
     "README.md", "CONTRIBUTING.md",
     *(f"docs/{name}.md" for name in (
         "index", "consumer-integration", "status", "qualification-evidence", "architecture", "implementation-profile",
-        "configuration", "deployment-configuration", "native-deployment", "camera-profile-authoring", "camera-profile-tutorial",
+        "configuration", "deployment-configuration", "native-deployment", "installed-profile-authoring", "camera-profile-authoring", "camera-profile-tutorial",
         "camera-profile-examples", "backend-authoring",
         "camera-profile-portability", "backend-portability", "runtime-selection",
         "mel-surface-roadmap", "mel-traceability", "mel-traceability-evidence",

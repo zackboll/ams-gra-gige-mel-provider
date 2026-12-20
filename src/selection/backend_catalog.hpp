@@ -1,7 +1,7 @@
 #pragma once
 
 #include <gige_mel/backend.hpp>
-#include "profiles/camera_profile.hpp"
+#include <gige_mel/profile/camera_profile.hpp>
 
 #include <functional>
 #include <map>

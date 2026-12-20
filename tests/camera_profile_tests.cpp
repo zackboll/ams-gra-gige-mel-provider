@@ -2,7 +2,8 @@
 // These constructed-snapshot and frame-fact scenarios were previously gated
 // behind the optional Aravis tests. Native SDK integration remains separately
 // covered by those tests; no SDK or physical-device qualification is implied.
-#include "profiles/mono_free_running.hpp"
+#include "profiles/native_frame_policy.hpp"
+#include <gige_mel/profile/mono_free_running.hpp>
 
 #include <chrono>
 #include <cmath>
@@ -506,26 +507,26 @@ void roi_maxima_by_write_order() {
 
 void pool_planning() {
     const backend::CameraConfiguration c{64, 48, 0, 0, 25, 10ms};
-    CHECK(profile::plan_pool(3072, c, 4, test_frame_limit, test_pool_limit, backend::mono8).value().total_bytes == 4 * 3072);
-    CHECK(profile::plan_pool(0, c, 4, test_frame_limit, test_pool_limit, backend::mono8).error().code == backend::ErrorCode::unsupported);
-    CHECK(profile::plan_pool(-1, c, 4, test_frame_limit, test_pool_limit, backend::mono8).error().code == backend::ErrorCode::unsupported);
-    CHECK(contains(profile::plan_pool(3071, c, 4, test_frame_limit, test_pool_limit, backend::mono8).error().message, "smaller than the 64x48 unpacked image"));
-    CHECK(profile::plan_pool(std::int64_t{65} << 20, c, 4, test_frame_limit, test_pool_limit, backend::mono8).error().code == backend::ErrorCode::resource_exhausted);
-    CHECK(profile::plan_pool(std::numeric_limits<std::int64_t>::max(), c, 4, test_frame_limit, test_pool_limit, backend::mono8).error().code ==
+    CHECK(backend::profiles::plan_pool(3072, c, 4, test_frame_limit, test_pool_limit, backend::mono8).value().total_bytes == 4 * 3072);
+    CHECK(backend::profiles::plan_pool(0, c, 4, test_frame_limit, test_pool_limit, backend::mono8).error().code == backend::ErrorCode::unsupported);
+    CHECK(backend::profiles::plan_pool(-1, c, 4, test_frame_limit, test_pool_limit, backend::mono8).error().code == backend::ErrorCode::unsupported);
+    CHECK(contains(backend::profiles::plan_pool(3071, c, 4, test_frame_limit, test_pool_limit, backend::mono8).error().message, "smaller than the 64x48 unpacked image"));
+    CHECK(backend::profiles::plan_pool(std::int64_t{65} << 20, c, 4, test_frame_limit, test_pool_limit, backend::mono8).error().code == backend::ErrorCode::resource_exhausted);
+    CHECK(backend::profiles::plan_pool(std::numeric_limits<std::int64_t>::max(), c, 4, test_frame_limit, test_pool_limit, backend::mono8).error().code ==
           backend::ErrorCode::resource_exhausted);
-    CHECK(profile::plan_pool(std::int64_t{64} << 20, c, 5, test_frame_limit, test_pool_limit, backend::mono8).error().code == backend::ErrorCode::resource_exhausted);
-    CHECK(profile::plan_pool(std::int64_t{64} << 20, c, 4, test_frame_limit, test_pool_limit, backend::mono8).value().total_bytes == std::size_t{256} << 20);
+    CHECK(backend::profiles::plan_pool(std::int64_t{64} << 20, c, 5, test_frame_limit, test_pool_limit, backend::mono8).error().code == backend::ErrorCode::resource_exhausted);
+    CHECK(backend::profiles::plan_pool(std::int64_t{64} << 20, c, 4, test_frame_limit, test_pool_limit, backend::mono8).value().total_bytes == std::size_t{256} << 20);
     const auto huge = std::numeric_limits<std::size_t>::max();
-    CHECK(profile::plan_pool(4096, c, huge, huge, huge, backend::mono8).error().code == backend::ErrorCode::resource_exhausted);
+    CHECK(backend::profiles::plan_pool(4096, c, huge, huge, huge, backend::mono8).error().code == backend::ErrorCode::resource_exhausted);
 
     // Another backend may choose different budgets for the same camera.
     // The shared arithmetic must honor those inputs without imposing Aravis's
     // four-buffer policy or its resource ceilings.
-    const auto pair = profile::plan_pool(3072, c, 2, 3072, 6144, backend::mono8);
+    const auto pair = backend::profiles::plan_pool(3072, c, 2, 3072, 6144, backend::mono8);
     CHECK(pair && pair.value().buffers == 2 && pair.value().buffer_bytes == 3072 && pair.value().total_bytes == 6144);
-    CHECK(profile::plan_pool(3072, c, 2, 3071, 6144, backend::mono8).error().code == backend::ErrorCode::resource_exhausted);
-    CHECK(profile::plan_pool(3072, c, 2, 3072, 6143, backend::mono8).error().code == backend::ErrorCode::resource_exhausted);
-    CHECK(profile::plan_pool(3072, c, 0, 3072, 6144, backend::mono8).error().code == backend::ErrorCode::invalid_argument);
+    CHECK(backend::profiles::plan_pool(3072, c, 2, 3071, 6144, backend::mono8).error().code == backend::ErrorCode::resource_exhausted);
+    CHECK(backend::profiles::plan_pool(3072, c, 2, 3072, 6143, backend::mono8).error().code == backend::ErrorCode::resource_exhausted);
+    CHECK(backend::profiles::plan_pool(3072, c, 0, 3072, 6144, backend::mono8).error().code == backend::ErrorCode::invalid_argument);
 }
 
 void mono8_frame_validation() {
@@ -611,10 +612,10 @@ void mono12_frame_validation() {
     auto full_padding = f;
     full_padding.image_bytes = full_padding.received_bytes = full_padding.capacity_bytes = 135 * 48;
     CHECK(check(full_padding).verdict == profile::FrameVerdict::accept);
-    CHECK(!profile::plan_pool(6143, c, 4, test_frame_limit, test_pool_limit, backend::mono12));
-    CHECK(profile::plan_pool(6144, c, 4, test_frame_limit, test_pool_limit, backend::mono12));
+    CHECK(!backend::profiles::plan_pool(6143, c, 4, test_frame_limit, test_pool_limit, backend::mono12));
+    CHECK(backend::profiles::plan_pool(6144, c, 4, test_frame_limit, test_pool_limit, backend::mono12));
     auto impossible = c; impossible.width = impossible.height = UINT32_MAX;
-    CHECK(!profile::plan_pool(INT64_MAX, impossible, 4, SIZE_MAX, SIZE_MAX, backend::mono12));
+    CHECK(!backend::profiles::plan_pool(INT64_MAX, impossible, 4, SIZE_MAX, SIZE_MAX, backend::mono12));
 }
 
 } // namespace

@@ -3,8 +3,8 @@
 // TEST/EXAMPLE-ONLY device-wide timing policy. SDK-free: it names fictional
 // fixture features and is not a statement about any physical detector. One
 // native rate (Hz) and one native exposure (microseconds) govern every product.
-#include "profiles/image_timing.hpp"
-#include "profiles/mono_free_running.hpp"
+#include <gige_mel/profile/image_timing.hpp>
+#include <gige_mel/profile/mono_free_running.hpp>
 
 #include <algorithm>
 #include <cmath>

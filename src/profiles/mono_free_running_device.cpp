@@ -1,4 +1,4 @@
-#include "mono_free_running_device.hpp"
+#include <gige_mel/profile/mono_free_running_device.hpp>
 
 #include <utility>
 

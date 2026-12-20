@@ -1,7 +1,8 @@
 # Camera-profile authoring (GIGE-MEL-034/035)
 
-This is the **interface contract**. For the implementation sequence, standalone
-build and qualification checklist, start with [Create a Camera Profile](camera-profile-tutorial.md).
+This is the **interface contract**. Start with [installed profile authoring](installed-profile-authoring.md)
+for the supported standalone build. See [Create a Camera Profile](camera-profile-tutorial.md)
+for the implementation sequence and qualification checklist.
 Use the [C++ interface reference](index.md#camera-profile-c-interface) and the
 [Camera Profile Examples](camera-profile-examples.md) alongside this contract.
 A new SDK/transport belongs in [backend authoring](backend-authoring.md) instead. See the
@@ -15,7 +16,7 @@ is a real-camera-specific module using this unchanged interface: exact identity,
 owned state and discrete-rate policy layered on the monochrome defaults without
 SDK dependencies. Its qualification record distinguishes fixtures from hardware.
 
-This is an **internal, uninstalled C++20 interface** for statically linked or
+This is an **installed matched-build C++20 SPI** for statically linked or
 explicitly loaded matched-toolchain Linux x86-64 implementations. It is not a
 permanently stable, cross-toolchain binary ABI.
 Do not expose vendor objects, MEL declarations or native node maps through it.
@@ -23,7 +24,7 @@ Do not expose vendor objects, MEL declarations or native node maps through it.
 ## Required implementation
 
 Implement `backend::profiles::ICameraProfile` from
-`src/profiles/camera_profile.hpp`:
+`include/gige_mel/profile/camera_profile.hpp`:
 
 * `id() noexcept`: stable exact canonical selection ID, owned for the object's
   lifetime. The default is `mono_free_running_v1`; the historical diagnostic
@@ -46,7 +47,7 @@ Implement the state operations:
 
 ## Reusing the monochrome defaults
 
-[`MonoFreeRunningProfile` and `MonoFreeRunningProfileState`](../src/profiles/mono_free_running_profile.hpp)
+[`MonoFreeRunningProfile` and `MonoFreeRunningProfileState`](../include/gige_mel/profile/mono_free_running_profile.hpp)
 implement these interfaces for untriggered Continuous acquisition, manual
 exposure, integer-Hz rate control, and single Mono8 or explicitly little-endian
 unpacked Mono12/Mono16 and qualified Mono32f images. Mono32f admission requires
@@ -86,7 +87,7 @@ unsupported MEL operations.
 ### Optional Image field of view
 
 A state with an explicitly supplied immutable model can implement
-[`IProfileProductImageFieldOfView`](../src/profiles/image_field_of_view.hpp).
+[`IProfileProductImageFieldOfView`](../include/gige_mel/profile/image_field_of_view.hpp).
 Resolve by the stable logical `ImageProductId` (zero for a singleton), not by
 transport, representation, or geometry. The other input is the complete borrowed
 actual configuration, including ROI dimensions and offsets. Return two owned
@@ -112,7 +113,7 @@ older modules must be rebuilt, including ones without optics. See
 [backend authoring](backend-authoring.md#optional-image-field-of-view) and
 [module wrapping](runtime-selection.md#explicit-module-loading).
 
-`IDeviceFeatures` in `src/device_features.hpp` supplies project-owned typed
+`IDeviceFeatures` in `include/gige_mel/profile/device_features.hpp` supplies project-owned typed
 scalar values, fresh numeric bounds/increments/units, implementation queries,
 enum-entry availability and checked integer/float writes. Adapters check native
 type, access, availability and write-time constraints. A failed query is not
@@ -219,7 +220,7 @@ separate work.
 
 A profile may optionally interpret, validate and prepare MEL navigation for its
 detector. This is an additional interface on the **same concrete state object**,
-[`IProfileNavigationHandler`](../src/profiles/navigation_handler.hpp). It is not a
+[`IProfileNavigationHandler`](../include/gige_mel/profile/navigation_handler.hpp). It is not a
 new virtual method on `ICameraProfile` or `ICameraProfileState`, and a profile
 that omits it provides no navigation processing (no default handler exists).
 Design, mapping and evidence are in the [GIGE-MEL-047 design](tasks/GIGE-MEL-047-design.md)
@@ -346,7 +347,7 @@ MEL provider cannot enable a complete batch at once. See the
 ## Optional image timing policy (GIGE-MEL-MSTREAM-007)
 
 A fixed-plan state may also implement
-[`IProfileImageTiming`](../src/profiles/image_timing.hpp). It declares the
+[`IProfileImageTiming`](../include/gige_mel/profile/image_timing.hpp). It declares the
 exact timing scopes, reads complete actual timing with checked unit conversion
 and applies a validated complete snapshot through the borrowed
 `ImageTimingAccess` (typed features, optional checked transport selection,
@@ -374,16 +375,24 @@ example, not a camera fact.
 The [native deployment](native-deployment.md) factory can select one explicitly
 configured trusted module per named instance in deployment schema v2. This
 does not change the module's v1 discovery descriptor or interface revision.
-The Cognex production module has an optional install component; the private
-authoring headers are not installed. Use the matching sources/toolchain and
-rebuild after an interface or build-identity change. Descriptor validation does
-not authenticate or sandbox executable code.
+The Cognex production module has an optional install component; the normal
+development package provides the canonical authoring headers and static policy.
+Rebuild the development package and external modules together for
+INTEGRATE-001 R2. There are three matched builds: the native provider, the
+installed policy archive, and your independently compiled module. The archive
+defines a hidden C++ symbol from the identity compiled into its own object.
+`gige_mel_configure_profile_module` adds a small source that requires the
+symbol for the module's independently derived identity. An archive with
+missing or incompatible identity fails at link, even if CMake selected it
+through an imported configuration fallback. The provider still validates the
+module descriptor identity at load. Relocating the package does not change any
+identity. Neither check authenticates or sandboxes executable code.
 
-See the [independent build example](../examples/profile_module/README.md),
+See the [standalone installed example](../examples/installed_camera_profile/README.md),
 [runtime loading](runtime-selection.md#explicit-module-loading), and
 [pre-implementation ownership audit](tasks/GIGE-MEL-035-design.md).
 
-`src/profiles/profile_module.hpp` defines the sole discovery symbol:
+`include/gige_mel/profile/profile_module.hpp` defines the sole discovery symbol:
 
 ```cpp
 extern "C" __attribute__((visibility("default")))
@@ -419,7 +428,10 @@ values, shared_ptr state/control blocks and destructors cross the boundary after
 validation. They require matched compiler/version, standard library, dual ABI,
 debug-STL, compiler ABI flags, sanitizer configuration and interface-header
 revision. `cmake/ProfileBuildIdentity.cmake` and its generated header construct
-the exact conservative identity (including build configuration/flags hash).
+the conservative identity (including the CMake build type and global/config
+C++ flags). These checks do not fingerprint arbitrary target-specific flags,
+toolchain wrappers or linker options; use the matched supported settings and
+do not override ABI, language or sanitizer options on individual sources.
 Metadata is not proof of honest compilation; modules are trusted executable code.
 Do not claim universal binary compatibility or a future stable C ABI from this.
 

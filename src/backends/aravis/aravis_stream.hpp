@@ -4,8 +4,8 @@
 // concrete stream stay in aravis_stream.cpp; device ownership and close
 // stay in aravis_backend.cpp. Never installed.
 #include "aravis_native.hpp"
-#include "profiles/camera_profile.hpp"
-#include "profiles/image_timing.hpp"
+#include <gige_mel/profile/camera_profile.hpp>
+#include <gige_mel/profile/image_timing.hpp>
 
 #include <atomic>
 #include <mutex>

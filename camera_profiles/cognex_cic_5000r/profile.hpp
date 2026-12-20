@@ -1,6 +1,6 @@
 #pragma once
 
-#include "profiles/mono_free_running_profile.hpp"
+#include <gige_mel/profile/mono_free_running_profile.hpp>
 
 namespace gige_mel::backend::profiles::cognex {
 inline constexpr std::string_view profile_id = "cognex_cic_5000r_v1";

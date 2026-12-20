@@ -2,7 +2,7 @@
 
 // Internal, uninstalled source interface. No SDK types or provider selection.
 #include <gige_mel/backend.hpp>
-#include "profiles/camera_profile.hpp"
+#include <gige_mel/profile/camera_profile.hpp>
 #include <functional>
 
 namespace gige_mel::backend::pleora {

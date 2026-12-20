@@ -1,5 +1,6 @@
 #pragma once
 
+#include "profiles/native_frame_policy.hpp"
 #include "acquisition_policy.hpp"
 #include "aravis_backend.hpp"
 

@@ -5,8 +5,8 @@
 // not evidence for any real producer or for the physical Cognex CIC-5000R.
 #include "gentl_backend.hpp"
 #include "gentl_genapi.hpp"
-#include "profiles/camera_profile.hpp"
-#include "profiles/profile_module.hpp"
+#include <gige_mel/profile/camera_profile.hpp>
+#include <gige_mel/profile/profile_module.hpp>
 #include "selection/profile_loader.hpp"
 #include "support/gentl_genicam_fixture.hpp"
 

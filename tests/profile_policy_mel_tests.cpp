@@ -2,7 +2,7 @@
 #include <gige_mel/provider.hpp>
 #include <irmel/library/c2/C2Channel.h>
 
-#include "profiles/navigation_handler.hpp"
+#include <gige_mel/profile/navigation_handler.hpp>
 #include "selection/profile_loader.hpp"
 #include "support/recording_features.hpp"
 

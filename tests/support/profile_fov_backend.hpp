@@ -2,7 +2,7 @@
 
 #include "contract_fixture_camera.hpp"
 #include "recording_features.hpp"
-#include "profiles/image_field_of_view.hpp"
+#include <gige_mel/profile/image_field_of_view.hpp>
 
 #include <mutex>
 #include <stdexcept>

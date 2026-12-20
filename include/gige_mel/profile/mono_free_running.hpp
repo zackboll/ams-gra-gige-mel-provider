@@ -3,11 +3,10 @@
 // Shared, SDK-free camera-control profile translation. It converts native
 // facts supplied by an adapter into the project's integer-Hz / nanosecond /
 // staring monochrome contract and plans the native writes for a request.
-// Internal and uninstalled.
 
 #include <gige_mel/backend.hpp>
-#include "device_features.hpp"
-#include "frame_policy.hpp"
+#include <gige_mel/profile/device_features.hpp>
+#include <gige_mel/profile/frame_policy.hpp>
 
 #include <chrono>
 #include <cstdint>
@@ -161,8 +160,6 @@ Result<CameraConfiguration> acquisition_preflight(const NativeSnapshot& current,
 inline constexpr std::string_view acquisition_mode = "Continuous";
 
 // Compatibility names for the existing policy tests and native test hooks.
-using profiles::PoolPlan;
-using profiles::plan_pool;
 using profiles::NativeStatus;
 using profiles::NativePayload;
 using profiles::NativeFrameFacts;

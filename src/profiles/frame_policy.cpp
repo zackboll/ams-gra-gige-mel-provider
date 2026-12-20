@@ -1,4 +1,4 @@
-#include "frame_policy.hpp"
+#include "profiles/native_frame_policy.hpp"
 #include <limits>
 
 namespace gige_mel::backend::profiles {

@@ -8,7 +8,7 @@
 // positive streaming. GLib warnings/criticals are fatal (see main()).
 #include "aravis_fake_support.hpp"
 #include "cognex_aravis_fixture.hpp"
-#include "profiles/mono_free_running.hpp"
+#include <gige_mel/profile/mono_free_running.hpp>
 #include "acquisition_policy.hpp"
 #include "selection/session_selection.hpp"
 #include "alternate_camera_profile.hpp"

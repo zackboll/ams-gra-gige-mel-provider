@@ -14,7 +14,8 @@ Checks:
   provider-deps      the common provider loads no Aravis/GLib/GObject/GIO/
                      libxml2 library (ldd, including transitive dependencies)
   installed-text     installed non-documentation text (public headers, CMake
-                     package metadata) does not reference Aravis or its stack
+                     package metadata) has no prohibited Aravis/stack references;
+                     only exact SDK-independent profile metadata is permitted
   installed-symbols  installed libraries define/require no Aravis symbols
   installed-names    no installed file or directory name below the prefix
                      mentions Aravis, except the intended documentation file
@@ -53,6 +54,17 @@ ALLOWED_NAMES = {DOC_ROOT / "docs" / "aravis-integration.md"}
 FORBIDDEN_LIBRARY = re.compile(r"^lib(aravis|glib-2\.0|gobject-2\.0|gio-2\.0|gmodule-2\.0|xml2)\b", re.IGNORECASE)
 # Aravis's own name, its umbrella header and its GLib/pkg-config stack.
 FORBIDDEN_TEXT = re.compile(rb"aravis|\barv\.h\b|glib-2\.0|gobject-2\.0|PkgConfig::", re.IGNORECASE)
+# Whole lines of SDK-independent metadata, each permitted once in its actual
+# regular header. All other text and all other checks retain the usual policy.
+PROFILE_METADATA = {
+    Path("include/gige_mel/profile/profile_module.hpp"): {
+        b"inline constexpr std::uint32_t aravis = 1;",
+        b"    std::uint32_t compatible_backends;  ///< Nonzero subset of aravis and pleora bits; explicit promises only.",
+    },
+    Path("include/gige_mel/profile/mono_free_running.hpp"): {
+        b'inline constexpr std::string_view profile_name = "aravis-mono8-free-running-v1";',
+    },
+}
 # Consumer cache ENTRY NAMES that would mean the package triggered SDK discovery.
 FORBIDDEN_CACHE_ENTRY = re.compile(r"aravis|pkg_config|pkgconfig|glib|gobject", re.IGNORECASE)
 FORBIDDEN_SYMBOL = re.compile(r"aravis|^arv_|^g_object_|^g_type_", re.IGNORECASE)
@@ -320,7 +332,7 @@ def is_library_version_link(link: Path, target: Path, enumerated: set[Path]) -> 
 
 
 def check_installed_content(verifier: Verifier, prefix: Path, paths: list[Path]) -> None:
-    text_files = binaries = 0
+    text_files = binaries = metadata_matches = 0
     text_clean = symbols_clean = True
     try:
         root = prefix.resolve(strict=True)
@@ -381,13 +393,21 @@ def check_installed_content(verifier: Verifier, prefix: Path, paths: list[Path])
             text_clean = False
             continue
         text_files += 1
-        match = FORBIDDEN_TEXT.search(data)
-        if match:
+        allowed = set() if is_link else set(PROFILE_METADATA.get(relative, ()))
+        for match in FORBIDDEN_TEXT.finditer(data):
+            start = data.rfind(b"\n", 0, match.start()) + 1
+            end = data.find(b"\n", match.end())
+            full_line = data[start:] if end == -1 else data[start:end]
+            if match.group() == b"aravis" and full_line in allowed:
+                allowed.remove(full_line)
+                metadata_matches += 1
+                continue
             line = data.count(b"\n", 0, match.start()) + 1
             verifier.fail("installed-text", f"{relative}:{line} references {match.group().decode(errors='replace')!r}")
             text_clean = False
     if text_clean:
-        verifier.ok("installed-text", f"{text_files} non-documentation text files are Aravis-free")
+        verifier.ok("installed-text", f"{text_files} non-documentation text files have no prohibited SDK references "
+                    f"({metadata_matches} permitted SDK-independent profile metadata matches)")
     if symbols_clean:
         verifier.ok("installed-symbols", f"{binaries} installed binaries have no Aravis symbols")
 

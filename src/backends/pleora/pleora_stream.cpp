@@ -1,7 +1,8 @@
+#include "profiles/native_frame_policy.hpp"
 #include "pleora_stream.hpp"
 #include "pleora_cleanup.hpp"
 #include "pleora_features.hpp"
-#include "profiles/mono_free_running.hpp"
+#include <gige_mel/profile/mono_free_running.hpp>
 #include <PvMultiPartContainer.h>
 
 #include <algorithm>

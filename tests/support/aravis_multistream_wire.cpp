@@ -44,7 +44,7 @@ void send(int fd, const sockaddr_in& ep, std::span<const std::byte> bytes) {
     if ((ntohl(ep.sin_addr.s_addr) >> 24) != 127) return;
     (void)::sendto(fd, bytes.data(), bytes.size(), 0, reinterpret_cast<const sockaddr*>(&ep), sizeof ep);
 }
-std::string xml() {
+std::string xml(Camera::ProfileNodes nodes) {
     std::string s = R"xml(<?xml version="1.0" encoding="UTF-8"?>
 <RegisterDescription ModelName="TwoGvsp" VendorName="ProjectFixture" StandardNameSpace="None"
  SchemaMajorVersion="1" SchemaMinorVersion="1" SchemaSubMinorVersion="0" MajorVersion="1" MinorVersion="0" SubMinorVersion="0"
@@ -70,6 +70,20 @@ std::string xml() {
  <Enumeration Name="DeviceStreamChannelEndianness"><EnumEntry Name="LittleEndian"><Value>0</Value></EnumEntry>
  <EnumEntry Name="BigEndian"><Value>1</Value></EnumEntry><pValue>EndianReg</pValue></Enumeration>
 )xml";
+    const auto demo = nodes != Camera::ProfileNodes::multistream;
+    if (demo) {
+        // Only the legacy timing aliases are implemented in this fixture map.
+        for (const auto name : {"AcquisitionFrameRate", "ExposureTime"})
+            s.insert(s.find(name) + std::string_view(name).size(), "Abs");
+        const auto format = s.find("<EnumEntry Name=\"Mono16\">");
+        s.insert(format, "<EnumEntry Name=\"Mono8\"><Value>17301505</Value></EnumEntry>");
+        s += R"xml(<Integer Name="SensorWidth"><Value>64</Value></Integer>
+ <Integer Name="SensorHeight"><Value>64</Value></Integer>
+ <IntSwissKnife Name="PayloadSize"><pVariable Name="W">Width</pVariable><pVariable Name="H">Height</pVariable><Formula>W * H</Formula></IntSwissKnife>
+)xml";
+        if (nodes == Camera::ProfileNodes::installed_demo_triggered)
+            s += "<String Name=\"TriggerMode\"><Value>On</Value></String>\n";
+    }
     const auto add = [&](std::string_view name, std::uint32_t addr, bool indexed, bool writable) {
         s += "<IntReg Name=\"" + std::string(name) + "\"><Address>" + std::to_string(addr) + "</Address>";
         if (indexed) s += "<pAddress>ImageBank</pAddress>";
@@ -82,7 +96,19 @@ std::string xml() {
     add("RateReg", rate_register, false, true);
     add("ExposureReg", exposure_register, false, true);
     constexpr std::array names{"Width", "Height", "FormatReg", "PayloadSize", "EndianReg", "OffsetX", "OffsetY"};
-    for (std::size_t i = 0; i < names.size(); ++i) add(names[i], bank + static_cast<std::uint32_t>(i * 4), true, false);
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        const std::string_view name = names[i];
+        const auto addr = bank + static_cast<std::uint32_t>(i * 4);
+        if (demo && name == "PayloadSize") continue;
+        if (demo && (i < 2 || i >= 5)) {
+            const auto reg = std::string(name) + "Reg";
+            s += "<Integer Name=\"" + std::string(name) + "\"><pValue>" + reg + "</pValue><Min>" +
+                (i < 2 ? "1" : "0") + "</Min><Max>" + (i < 2 ? "64" : "63") + "</Max><Inc>1</Inc></Integer>\n";
+            add(reg, addr, true, true);
+        } else {
+            add(name, addr, true, false);
+        }
+    }
     return s + "</RegisterDescription>";
 }
 } // namespace
@@ -102,16 +128,18 @@ void Camera::Socket::bind(std::uint32_t ip, std::uint16_t port) {
 
 Camera::Camera(std::array<Image, 2> images, bool multipart) : Camera(images, multipart, Timing{}) {}
 
-Camera::Camera(std::array<Image, 2> images, bool multipart, Timing timing, Sequencing sequencing)
-    : images_(images), multipart_(multipart), timing_(timing), sequencing_(sequencing), memory_(32768) {
+Camera::Camera(std::array<Image, 2> images, bool multipart, Timing timing, Sequencing sequencing, ProfileNodes nodes)
+    : images_(images), multipart_(multipart), timing_(timing), sequencing_(sequencing), nodes_(nodes), memory_(32768) {
     const auto text = [&](std::size_t address, std::string_view value) {
         std::transform(value.begin(), value.end(), memory_.begin() + static_cast<std::ptrdiff_t>(address),
                        [](char c) { return static_cast<std::byte>(c); });
     };
-    auto description = xml();
-    if (multipart_) {
+    auto description = xml(nodes_);
+    const std::string_view model = nodes_ != ProfileNodes::multistream ? "InstalledProfileDemo" :
+        multipart_ ? "AuxGvsp" : "TwoGvsp";
+    if (model != "TwoGvsp") {
         for (auto pos = description.find("TwoGvsp"); pos != std::string::npos;
-             pos = description.find("TwoGvsp", pos + 7)) description.replace(pos, 7, "AuxGvsp");
+             pos = description.find("TwoGvsp", pos + model.size())) description.replace(pos, 7, model);
     }
     text(xml_address, description);
     char url[128];
@@ -122,10 +150,10 @@ Camera::Camera(std::array<Image, 2> images, bool multipart, Timing timing, Seque
     set(0x24, loopback);
     set(0x34, 0xff000000);
     text(0x48, "ProjectFixture");
-    text(0x68, multipart_ ? "AuxGvsp" : "TwoGvsp");
+    text(0x68, model);
     text(0xd8, "MSTREAM003");
     set(0x600, 1);
-    set(0x904, 2);
+    set(0x904, nodes_ == ProfileNodes::multistream ? 2 : 1);
     set(0x938, 3000);
     set(0x940, 1000000000);
     set(rate_register, 50);
@@ -231,7 +259,15 @@ void Camera::emit(unsigned ch, std::uint16_t frame) {
         return;
     }
     const auto ep = endpoint(reg(destination(ch)), mapped_port);
-    const auto& g = images_[ch];
+    auto g = images_[ch];
+    std::uint32_t x{}, y{};
+    if (nodes_ != ProfileNodes::multistream) {
+        const auto base = bank + ch * bank_stride;
+        g.width = reg(base);
+        g.height = reg(base + 4);
+        x = reg(base + 20);
+        y = reg(base + 24);
+    }
     if (g.width > 256 || g.height > 64) return; // oversized plans are negative tests, not traffic
     const auto dispatch = [&](std::uint32_t type, std::uint32_t block, std::span<std::byte> packet) {
         put(packet, 2, frame);
@@ -241,11 +277,13 @@ void Camera::emit(unsigned ch, std::uint16_t frame) {
     std::array<std::byte, 44> leader{};
     put(std::span(leader), 10, std::uint16_t{1}); // plain image
     put(std::span(leader), 12, timing_.leader_ticks ? timing_.leader_ticks(ch, frame) : std::uint64_t{frame} * 10000);
-    put(std::span(leader), 20, mode == Traffic::wrong_format ? std::uint32_t{0x01080001} : g.format);
+    put(std::span(leader), 20, mode == Traffic::wrong_format ? mono8 : g.format);
     put(std::span(leader), 24, g.width);
     put(std::span(leader), 28, g.height);
+    put(std::span(leader), 32, x);
+    put(std::span(leader), 36, y);
     dispatch(1, 0, leader);
-    const unsigned width_bytes = g.format == mono16 ? 2u : 4u;
+    const unsigned width_bytes = g.format == mono8 ? 1u : g.format == mono16 ? 2u : 4u;
     auto extent = g.width * g.height * width_bytes;
     if (mode == Traffic::short_payload && extent >= width_bytes) extent -= width_bytes;
     std::uint32_t block = 1;

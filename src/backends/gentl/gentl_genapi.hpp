@@ -21,7 +21,7 @@
 // owning transaction thread, or a nested transaction, is refused with an
 // error (no native call) instead of deadlocking.
 
-#include "device_features.hpp"
+#include <gige_mel/profile/device_features.hpp>
 #include "transport/gentl/gentl_consumer.hpp"
 
 #include <gige_mel/backend.hpp>

@@ -1,9 +1,9 @@
 #pragma once
 
 // Shared camera semantics. No SDK selectors or native handles here.
-#include "profiles/mono_free_running.hpp"
-#include "profiles/image_field_of_view.hpp"
-#include "profiles/image_timing.hpp"
+#include <gige_mel/profile/mono_free_running.hpp>
+#include <gige_mel/profile/image_field_of_view.hpp>
+#include <gige_mel/profile/image_timing.hpp>
 #include "../../examples/profile_module/virtual_optics_model.hpp"
 #include "../../examples/profile_module/fixture_timing_policy.hpp"
 #include "aravis_multistream_wire.hpp"

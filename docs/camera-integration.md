@@ -1,5 +1,7 @@
 # Camera Integration
 
+For a separate repository, start with <!-- subpage --> [installed profile authoring](installed-profile-authoring.md).
+
 For a new model on an existing SDK, start with a camera profile. A new SDK or
 transport needs a backend, not a camera-specific branch in the MEL provider.
 
@@ -11,8 +13,7 @@ transport needs a backend, not a camera-specific branch in the MEL provider.
 6. Use the tutorial's [qualification checklist](camera-profile-tutorial.md#8-qualify-your-profile) to validate with fixtures before authorized hardware qualification.
 
 See the <!-- subpage --> [responsibility matrix](camera-integration-boundary.md) for what can be
-integrated against installed headers today and what still needs an installed
-profile authoring contract.
+integrated against installed headers today and what remains provider or adapter work.
 
 The common provider implements MEL buffer registration and unregistration.
 Only Image and source-admitted StackedImage accept consumer-owned Host frame

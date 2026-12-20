@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.24)
+project(installed_profile_consumer LANGUAGES CXX)
+find_package(GigeMelProvider CONFIG REQUIRED)
+add_executable(installed_profile_consumer main.cpp ../support/aravis_multistream_wire.cpp)
+target_include_directories(installed_profile_consumer PRIVATE ../support)
+target_compile_features(installed_profile_consumer PRIVATE cxx_std_20)
+target_compile_options(installed_profile_consumer PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_link_libraries(installed_profile_consumer PRIVATE gige_mel::mel_headers Threads::Threads ${CMAKE_DL_LIBS})

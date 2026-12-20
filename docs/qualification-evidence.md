@@ -222,6 +222,25 @@ production Aravis or Pleora acquisition.
 
 ## Sanitizers, lifetime and package isolation
 
+The checked package-isolation verifier distinguishes an SDK dependency from an
+SDK-independent identifier in the installed profile SPI. Its text check permits
+only the following exact lines, once each and only in the regular file at the
+specified installed path (not a symlink):
+
+- `include/gige_mel/profile/profile_module.hpp`: the `inline constexpr std::uint32_t aravis = 1;`
+  compatibility bit and the exact `compatible_backends` field line with the
+  comment `Nonzero subset of aravis and pleora bits; explicit promises only.`
+  These describe module selection, not SDK types or linkage.
+- `include/gige_mel/profile/mono_free_running.hpp`: the
+  `inline constexpr std::string_view profile_name = "aravis-mono8-free-running-v1";`
+  historical diagnostic identifier. Preserving it keeps existing diagnostics
+  unchanged.
+
+Other matching text in those files, including extra comments or SDK includes,
+is still rejected. The exceptions do not apply to CMake metadata, discovery
+cache entries, artifact names, binary symbols, or library dependencies. See the
+[R1 validation record](tasks/GIGE-MEL-INTEGRATE-001-R1-validation.md).
+
 | Evidence ID / original record | Class / outcome | Tested source, date and environment | Method and qualification conclusion | Limits / reproduction |
 | --- | --- | --- | --- | --- |
 | QE-GVCP-THREAD-RETIREMENT — [PAYLOAD-001-R1 reproduction](tasks/GIGE-MEL-PAYLOAD-001-R1-validation.md#reproduction-and-root-cause), [correction and negative controls](tasks/GIGE-MEL-PAYLOAD-001-R1-validation.md#correction-and-negative-controls) | Simulated network transport / Positive | 2026-12-08; Linux 6.12.121 x86-64, glibc 2.41; base, reviewed and corrected sources in record. | The instantaneous count failed on exact base. Instrumented base and reviewed builds correlated the extra TID to the joined UDP fixture; task visibility converged with no further cleanup and no FD delta. The corrected observation rejects an intentionally retained live fixture. | `gvcp_single_owner`; no transport or shutdown change. Kernel observation allowance only, not a physical ownership or timing guarantee. |

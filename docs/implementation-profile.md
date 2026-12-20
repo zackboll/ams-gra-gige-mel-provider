@@ -320,6 +320,9 @@ truthful. This adds no MEL surface or physical/timestamp qualification.
 
 ## Explicit matched-C++ profile modules (GIGE-MEL-035)
 
+INTEGRATE-001 adds the [installed profile SPI and static authoring target](installed-profile-authoring.md).
+The factory, native admission and production timestamp rules are unchanged.
+
 An opt-in Linux x86-64 loader now validates separately compiled camera-profile
 shared libraries through a versioned C-linkage discovery entry point, then uses
 the existing C++ profile interface under an explicitly matched compiler/stdlib/

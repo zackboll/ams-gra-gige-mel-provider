@@ -13,6 +13,7 @@
 //  - strings are exact well-formed UTF-8; malformed input is an error;
 //  - the exclusive output and the native device/stream are RAII-owned, so
 //    exceptions also clean up.
+#include "profiles/native_frame_policy.hpp"
 #include "aravis_selected_time_probe.hpp"
 
 #include <cerrno>

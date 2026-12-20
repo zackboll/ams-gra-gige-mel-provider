@@ -4,7 +4,7 @@ Start with the [documentation index](index.md) and [current capability/evidence
 status](status.md). This document describes the native provider boundaries and
 lifecycle contracts; the [qualification index](qualification-evidence.md)
 links the original experiments and their historical conclusions.
-For a new camera model, start with [camera-profile authoring](camera-profile-authoring.md).
+For a new camera model, start with [installed profile authoring](installed-profile-authoring.md).
 For complete MEL implementation requirements, use the
 [requirements traceability](mel-traceability.md) and pinned upstream declarations.
 
@@ -177,15 +177,16 @@ The upstream factories/channels are the MEL consumer-facing interface.
 values. Installation does not make these seams a stable binary SDK/plugin ABI.
 The common shared provider has no optional vendor SDK dependency.
 
-Camera-profile/feature interfaces in `src/profiles/` and `src/device_features.hpp`,
-catalog/session/loader interfaces in `src/selection/`, optional adapter targets
-and profile implementations are **uninstalled**. Profile modules use trusted,
+Camera-profile/feature interfaces in `include/gige_mel/profile/` and the
+`gige_mel::profile_sdk` static policy library are installed. Catalog/session/loader
+interfaces in `src/selection/`, optional adapter implementation targets and
+native receive/pool implementation headers remain private. Profile modules use trusted,
 explicit matched-build C++ calls after their versioned discovery entry point;
 they are not a stable cross-toolchain ABI. See
 [profile authoring](camera-profile-authoring.md) and
 [selection/loading](runtime-selection.md) for exact matching and lifetime rules.
 The [responsibility matrix](camera-integration-boundary.md) separates installed
-source-level embedding from the still-private profile SPI and maps proposed
+source-level backend embedding from the matched profile SPI and maps proposed
 extension points. Standard deployments should prefer configuration; an external
 profile or backend supplies device behavior, never a second MEL facade.
 
@@ -363,7 +364,7 @@ the [timing design](tasks/GIGE-MEL-MSTREAM-007-design.md).
 
 An SDK adapter answers “how do I perform this operation with this library?” A camera profile answers “which features, units, constraints, and ordering does this camera model require?” Those concerns should remain separate as real cameras are added.
 
-The internal device interface uses a typed `CameraConfiguration`. GIGE-MEL-024 extracts SDK-free policy into `src/profiles/mono_free_running.hpp/.cpp`, compiled by the internal `gige_mel_camera_profiles` target. GIGE-MEL-025 adds `src/device_features.hpp` and shared orchestration in `mono_free_running_device.hpp/.cpp`: feature aliases, fresh snapshots, configuration write plans and actual readback now use typed, owned values without SDK handles. Pure profile and recording-service tests run in the default build.
+The internal device interface uses a typed `CameraConfiguration`. GIGE-MEL-024 extracts SDK-free policy into `include/gige_mel/profile/mono_free_running.hpp/.cpp`, compiled by the internal `gige_mel_camera_profiles` target. GIGE-MEL-025 adds `include/gige_mel/profile/device_features.hpp` and shared orchestration in `mono_free_running_device.hpp/.cpp`: feature aliases, fresh snapshots, configuration write plans and actual readback now use typed, owned values without SDK handles. Pure profile and recording-service tests run in the default build.
 
 The SDK-free synthetic implementation is in
 [`src/backends/synthetic/`](../src/backends/synthetic/synthetic_backend.cpp).

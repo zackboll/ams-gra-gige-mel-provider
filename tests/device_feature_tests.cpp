@@ -1,8 +1,8 @@
 // SDK-free tests of the shared profile's device-service orchestration. The
 // recording service models only typed feature facts and the live constraints
 // used below. It does not simulate an SDK, acquisition or physical hardware.
-#include "device_features.hpp"
-#include "profiles/mono_free_running_device.hpp"
+#include <gige_mel/profile/device_features.hpp>
+#include <gige_mel/profile/mono_free_running_device.hpp>
 #include "support/alternate_camera_profile.hpp"
 #include "support/recording_features.hpp"
 #include "selection/profile_loader.hpp"

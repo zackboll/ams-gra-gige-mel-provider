@@ -1,9 +1,9 @@
 #pragma once
 
-// Optional, internal C++20 companion to ICameraProfileState (GIGE-MEL-047).
+// Optional matched-C++ companion to ICameraProfileState (GIGE-MEL-047).
 // Part of the matched-C++ profile-module identity closure; not a stable ABI,
 // not installed and not a detector wire format. No MEL or SDK declarations.
-#include "camera_profile.hpp"
+#include <gige_mel/profile/camera_profile.hpp>
 
 #include <gige_mel/navigation.hpp>
 

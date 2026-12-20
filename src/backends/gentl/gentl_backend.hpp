@@ -8,7 +8,7 @@
 // producer is loaded from the exact absolute .cti path on the first explicit
 // enumerate()/open() and retained (process singleton) by this backend.
 
-#include "profiles/camera_profile.hpp"
+#include <gige_mel/profile/camera_profile.hpp>
 
 #include <gige_mel/backend.hpp>
 

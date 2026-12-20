@@ -1,3 +1,4 @@
+#include "profiles/native_frame_policy.hpp"
 #include "pleora_device.hpp"
 #include "pleora_cleanup.hpp"
 #include "profiles/device_image_field_of_view.hpp"
