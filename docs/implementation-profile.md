@@ -531,11 +531,15 @@ accuracy claim. `FrameHeader::integrationTime` is the actual configuration
 snapshot's exposure. Command response timestamps use the same host steady-clock
 domain to describe response time, rather than echoing a caller timestamp.
 
-An injected backend uses `ProviderSettings::timestamp_domain` to select its
-declared domain; the provider accepts only valid integration-start timestamps
-in that domain. The initial MEL fields carry no general clock-domain/validity
-mask. A physical deployment therefore needs an agreed time mapping before it
-can interpret `FrameHeader::systemTime` across sensors or processes.
+The backend declares the actual domain; `ProviderSettings::timestamp_domain`
+(or the native deployment setting of the same name) selects the domain the
+provider requires. It does not convert the value. Only valid integration-start
+timestamps in that domain are admitted. The MEL header carries no general
+clock-domain/validity mask, so the consumer must agree on the clock and epoch.
+Device-relative time is locally admissible with qualified event and continuity
+and a consumer agreement; this does not establish UTC or cross-sensor time.
+The [Cognex reference audit](tasks/GIGE-MEL-REF-TIME-design.md) found no such
+qualified native source, and production Aravis still publishes no Images.
 
 ## Registered host memory and release
 

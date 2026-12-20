@@ -1488,6 +1488,13 @@ qualifies no camera timestamp. Every production Aravis frame still carries
 
 ### What the pinned SDK actually reports
 
+The [CIC-5000R / V3.7-1 provenance audit](tasks/GIGE-MEL-REF-TIME-design.md)
+found no authoritative integration-start source. At the observed 125 MHz,
+raw ticks would scale exactly to 8 ns each, but the getter already returns
+nanoseconds and can silently substitute host reception time. The model/firmware
+latch event and a trustworthy per-frame path must be established separately;
+do not scale the getter again or promote a diagnostic frequency read to proof.
+
 The citations below are to the pinned release commit
 `97ff5e330919d7a44b871df4eda669feeafdf342`. All nine cited files in the
 checksum-verified release archive were compared with that commit and have

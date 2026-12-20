@@ -199,6 +199,12 @@ matching `timestamp_domain` setting cannot supply valid integration-start time.
 This blocks both Float32 and Mono16 Image callbacks through the standard native
 factory, including from a relocated DSO.
 
+The [Cognex reference time audit](tasks/GIGE-MEL-REF-TIME-design.md) also found
+no qualified integration-start source for CIC-5000R / V3.7-1 with Aravis 0.8.36.
+Selecting `cognex_cic_5000r_v1` admits configuration/representation where
+supported; neither it nor `timestamp_domain: "device"` qualifies the time or
+enables ordinary production Mono8 Image callbacks.
+
 [DEPLOY-005](tasks/GIGE-MEL-DEPLOY-005-design.md) adds a separately named,
 uninstalled build-tree qualification DSO for controlled delivery tests. The
 production package and both factory APIs are unchanged. No deployment file,

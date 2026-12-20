@@ -94,6 +94,8 @@ The [qualification record](../../docs/tasks/GIGE-MEL-036-validation.md) separate
 SDK-free typed fixtures, native Aravis Fake, native Pleora GenApi/PvBuffer tests
 and physical evidence. No physical camera is accessed by these tests. Production
 timestamps stay invalid; no optics, calibration, navigation or UTC is inferred.
+The [REF-TIME audit](../../docs/tasks/GIGE-MEL-REF-TIME-design.md) documents why
+the observed timestamp is insufficient for production Image delivery.
 Hardware work is optional and requires separate explicit approval: identify
 read-only first, snapshot initial writable state, approve temporary settings,
 run SDKs sequentially, restore and independently verify every modification.

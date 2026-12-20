@@ -198,8 +198,13 @@ time, exposure start, PTP or UTC.
 
 ## Timestamp observations (not qualification)
 
-At the device-reported 125 MHz tick frequency, the SDK-converted GVSP leader
-timestamps advanced by 500,000,304–500,000,312 ns per frame at 2 Hz. Host
+The [REF-TIME provenance audit](tasks/GIGE-MEL-REF-TIME-design.md) leaves this
+camera blocked for ordinary-factory Image delivery. The historical observations
+below establish neither the leader latch event nor the SDK branch used on those
+frames. No new physical inspection or acquisition was authorized or performed.
+
+With a separately observed tick frequency of 125 MHz, the SDK buffer timestamps
+advanced by 500,000,304–500,000,312 ns per frame at 2 Hz. Host
 receive wall-clock intervals varied over a range of 93–139 µs. The camera
 counter restarted (from ≈31,553 s to ≈218 s) between two sessions, coinciding
 with the observed link renegotiation. That indicates a camera-local,

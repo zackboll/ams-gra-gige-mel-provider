@@ -129,16 +129,17 @@ qualification, production Image delivery or MEL completeness increase is claimed
 
 ### GIGE-MEL-REF-TIME — Reference integration-start mapping and factory delivery
 
-**Top physical task.** First obtain authoritative event/domain/epoch facts for
-purchased Cognex CIC-5000R / firmware V3.7-1 with selected Aravis 0.8.36, and
-verify wrap/reset, monotonicity, invalidation and exposure timing independently.
-Where available, use documented evidence plus an authorized reference/timing
-measurement. Only then qualify normal installed exported factory Image delivery,
-held buffers, stop/restart and fault retirement on the physical camera without
-the qualification clock or module. Independent of A/B; requires access,
-authorization and evidence of the timestamp source. Acceptance: exact build,
-firmware, SDK and setup identities and reproducible thread/buffer/time results;
-if time provenance cannot be proven, remain fail-closed and report the blocker.
+**`TIMESTAMP_PROVENANCE_BLOCKED` — top physical task remains open.** The
+[design and bounded observation plan](tasks/GIGE-MEL-REF-TIME-design.md) and
+[validation record](tasks/GIGE-MEL-REF-TIME-validation.md) establish the offline
+boundary for CIC-5000R / V3.7-1 with Aravis 0.8.36. Neither firmware-specific
+integration-start semantics nor a trustworthy per-frame SDK timestamp path
+is established. Production stays fail-closed; `PHYSICAL_QUALIFICATION_PENDING`.
+Obtain model/firmware-specific event, frame association and clock lifecycle facts,
+and independent reference measurements if needed and authorized. Verify the
+actual timestamp path and reset/wrap/invalidation before implementing a mapping.
+Only then qualify installed ordinary-factory delivery, held buffers,
+stop/restart and retirement on the physical camera without test-generated time.
 
 ## D — Integrator documentation (high)
 
