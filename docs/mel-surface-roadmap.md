@@ -41,6 +41,9 @@ production integration-start time. Merged DEPLOY-005/R1 adds a separate uninstal
 Aravis factory for controlled Image payload delivery under test-generated time,
 not production or physical-camera delivery. See the [corrected qualification
 record](tasks/GIGE-MEL-DEPLOY-005-R1-validation.md#corrected-source-qualification).
+The [REF-TIME provenance audit](tasks/GIGE-MEL-REF-TIME-design.md) leaves the
+reference Cognex blocked at the same boundary; no operation classification
+or qualified production delivery scope changes.
 
 GIGE-MEL-MSTREAM-007 adds [multi-image timing configuration](tasks/GIGE-MEL-MSTREAM-007-design.md)
 through the existing C2 ConfigSet with a provider-defined schema, explicit
