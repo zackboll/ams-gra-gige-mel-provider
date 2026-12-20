@@ -26,6 +26,11 @@ REPO = Path(__file__).resolve().parents[1]
 VERIFIER = REPO / "scripts" / "verify_package_isolation.py"
 DOC = Path("share/doc/ams-gra-gige-mel-provider")
 ELF_HEADER = b"\x7fELF\x02\x01\x01" + b"\0" * 57
+PROFILE_MODULE = Path("include/gige_mel/profile/profile_module.hpp")
+MONO_POLICY = Path("include/gige_mel/profile/mono_free_running.hpp")
+BACKEND_BIT = "inline constexpr std::uint32_t aravis = 1;"
+BACKEND_FIELD = "    std::uint32_t compatible_backends;  ///< Nonzero subset of aravis and pleora bits; explicit promises only."
+PROFILE_ID = 'inline constexpr std::string_view profile_name = "aravis-mono8-free-running-v1";'
 
 # Fixture tools. ldd prints a canned dependency list (FIXTURE_LDD_EXTRA adds a
 # provider dependency, FIXTURE_LDD_FAIL fails); nm prints a canned symbol list
@@ -33,7 +38,8 @@ ELF_HEADER = b"\x7fELF\x02\x01\x01" + b"\0" * 57
 # content-aware: a "FIXTURE-SYMBOL=<name>" marker in the scanned file adds
 # <name> for THAT file only, and every scanned path is appended to
 # FIXTURE_NM_LOG. cmake "configures" by writing a CMakeCache.txt and "builds"
-# a consumer exiting FIXTURE_CONSUMER_EXIT.
+# a consumer exiting FIXTURE_CONSUMER_EXIT. FIXTURE_CACHE_ENTRY adds a cache
+# entry to simulate discovery even when installed CMake text looks clean.
 LDD_STUB = """\
 #!/bin/sh
 [ -n "$FIXTURE_LDD_FAIL" ] && { echo "ldd: fixture failure" >&2; exit 1; }
@@ -64,6 +70,7 @@ if [ "$1" = "-S" ]; then
   build=""; while [ $# -gt 0 ]; do [ "$1" = "-B" ] && build="$2"; shift; done
   mkdir -p "$build"
   printf 'CMAKE_PREFIX_PATH:UNINITIALIZED=fixture\\nCMAKE_BUILD_TYPE:STRING=Debug\\n' > "$build/CMakeCache.txt"
+  [ -n "$FIXTURE_CACHE_ENTRY" ] && printf '%s\\n' "$FIXTURE_CACHE_ENTRY" >> "$build/CMakeCache.txt"
   exit 0
 fi
 if [ "$1" = "--build" ]; then
@@ -202,6 +209,74 @@ class ContentAndLinkCases(VerifierFixture):
         outside.write_text("#pragma once\n")
         (self.prefix / "include/gige_mel/outside.hpp").symlink_to(outside)
         self.assert_fails_for(self.run_verifier(), "installed-links", "outside the installation prefix")
+
+
+class ProfileMetadataCases(VerifierFixture):
+    def setUp(self) -> None:
+        super().setUp()
+        (self.prefix / PROFILE_MODULE.parent).mkdir()
+        (self.prefix / PROFILE_MODULE).write_text(f"{BACKEND_BIT}\n{BACKEND_FIELD}\n")
+        (self.prefix / MONO_POLICY).write_text(f"{PROFILE_ID}\n")
+
+    def test_exact_profile_metadata_passes(self) -> None:
+        result = self.run_verifier()
+        self.assert_passes(result)
+        self.assertIn("3 permitted SDK-independent profile metadata matches", result.stdout)
+
+    def test_exact_metadata_in_unrelated_header_fails(self) -> None:
+        other = Path("include/gige_mel/other.hpp")
+        (self.prefix / other).write_text(f"{BACKEND_BIT}\n{BACKEND_FIELD}\n{PROFILE_ID}\n")
+        result = self.run_verifier()
+        for line in (1, 2, 3):
+            self.assert_fails_for(result, "installed-text", f"{other}:{line} references 'aravis'")
+        self.assertEqual(len(self.failures(result)), 3)
+
+    def test_later_references_in_both_approved_headers_fail(self) -> None:
+        for header in (PROFILE_MODULE, MONO_POLICY):
+            with (self.prefix / header).open("a") as stream:
+                stream.write("// Requires Aravis and glib-2.0\n#include <arv.h>\n")
+        result = self.run_verifier()
+        for header, line in ((PROFILE_MODULE, 3), (MONO_POLICY, 2)):
+            for token in ("Aravis", "glib-2.0"):
+                self.assert_fails_for(result, "installed-text", f"{header}:{line} references {token!r}")
+            self.assert_fails_for(result, "installed-text", f"{header}:{line + 1} references 'arv.h'")
+        self.assertEqual(len(self.failures(result)), 6)
+
+    def test_modified_declarations_and_comment_context_fail(self) -> None:
+        moved_comment = "    " + BACKEND_FIELD.split("///<", 1)[1].lstrip()
+        (self.prefix / PROFILE_MODULE).write_text(f"{BACKEND_BIT.replace(' = 1', ' = 4')}\n// {moved_comment}\n")
+        (self.prefix / MONO_POLICY).write_text(PROFILE_ID.replace('v1', 'v2') + "\n")
+        result = self.run_verifier()
+        for header, line in ((PROFILE_MODULE, 1), (PROFILE_MODULE, 2), (MONO_POLICY, 1)):
+            self.assert_fails_for(result, "installed-text", f"{header}:{line} references 'aravis'")
+        self.assertEqual(len(self.failures(result)), 3)
+
+    def test_duplicate_approved_line_fails(self) -> None:
+        with (self.prefix / PROFILE_MODULE).open("a") as stream:
+            stream.write(f"{BACKEND_BIT}\n")
+        self.assert_fails_for(self.run_verifier(), "installed-text", f"{PROFILE_MODULE}:3 references 'aravis'")
+
+    def test_canonical_header_link_does_not_gain_metadata_exception(self) -> None:
+        target = self.prefix / DOC / "profile.hpp"
+        (self.prefix / PROFILE_MODULE).rename(target)
+        (self.prefix / PROFILE_MODULE).symlink_to(target)
+        result = self.run_verifier()
+        for line in (1, 2):
+            self.assert_fails_for(result, "installed-text", f"{PROFILE_MODULE}:{line} references 'aravis'")
+
+    def test_profile_package_discovery_and_linkage_text_fails(self) -> None:
+        config = Path("lib/cmake/GigeMelProfileSDK/GigeMelProfileSDKConfig.cmake")
+        (self.prefix / config.parent).mkdir()
+        (self.prefix / config).write_text("find_package(Aravis REQUIRED)\n"
+                                          "target_link_libraries(profile INTERFACE PkgConfig::ARAVIS)\n")
+        result = self.run_verifier()
+        self.assert_fails_for(result, "installed-text", f"{config}:1 references 'Aravis'")
+        self.assert_fails_for(result, "installed-text", f"{config}:2 references 'PkgConfig::'")
+        self.assert_fails_for(result, "installed-text", f"{config}:2 references 'ARAVIS'")
+
+    def test_discovery_cache_entry_still_fails(self) -> None:
+        result = self.run_verifier(FIXTURE_CACHE_ENTRY="ARAVIS_FOUND:INTERNAL=1")
+        self.assert_fails_for(result, "consumer", "records SDK discovery entries: ARAVIS_FOUND")
 
 
 class ToolAndOrderingCases(VerifierFixture):
