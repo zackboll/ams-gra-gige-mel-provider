@@ -43,3 +43,13 @@ integration-start timestamps, and does not promise a stable binary ABI.
 MEL completeness is unchanged: 94 applicable, 31 generic, 8 delegated,
 19 partial, 26 deliberately stubbed, 10 unimplemented; functional 39/94
 (41.5%), surface 65/94 (69.1%), task-specific delta zero.
+
+## Retained R2 result
+
+Candidate `3631e180a4d74719dfa9d8ff0c73c0ef52913df5`, tree
+`d11c87f060f06c17dbf36aa79921fc92d6da7ecb`, finished with
+`TERMINAL_QUALIFICATION_EXIT=1`. The only failed gate was `relocated-native`:
+the flags control supplied a Clang-only option to GCC and stopped during
+CMake's compiler probe, before module linking and the ordinary factory witness.
+The [R3 record](GIGE-MEL-INTEGRATE-001-R3-validation.md) records the correction
+and which R2 results still apply. The original R2 result remains failed.
