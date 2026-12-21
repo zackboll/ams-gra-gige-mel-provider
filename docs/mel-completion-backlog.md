@@ -160,12 +160,13 @@ scope. This does not address production time mapping or physical qualification.
 
 ### GIGE-MEL-QA-LIFETIME — Focused manager and Buffer assertions
 
-Independent SDK-free coverage for manager-first/final close ordering, Buffer
-destruction with service-owned allocation, exact capacity and positive distinct
-unbound flag append. Acceptance: direct assertions distinguish wrapper and
-allocation lifetimes, track backend close exactly once, and detect early free,
-incorrect capacity or flag loss. Keep all existing assertions/sanitizers; do not
-launch repeated large campaigns absent an implementation or integration gap.
+**Complete (focused SDK-free qualification).** Direct tests distinguish Manager
+and Control retirement, final device close, Buffer wrapper destruction and
+consumer allocation retirement. They cover exact capacity, held delivery release
+and distinct unbound flag append. No service-owned MEL destination allocation
+is supported or introduced. See the [design](tasks/GIGE-MEL-QA-LIFETIME-design.md)
+and [validation](tasks/GIGE-MEL-QA-LIFETIME-validation.md); implementation totals
+are unchanged. Next planned functional task: GIGE-MEL-SURFACE-NAV.
 
 ### GIGE-MEL-QA-ARAVIS-ODD-FRAME — Fake stream rejection reliability
 

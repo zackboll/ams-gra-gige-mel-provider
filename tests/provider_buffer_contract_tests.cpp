@@ -11,10 +11,12 @@
 #include <array>
 #include <condition_variable>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <string_view>
 
 namespace ir = ams::iface::irmel;
+namespace mel = ams::iface::mel;
 namespace b = gige_mel::backend;
 using namespace std::chrono_literals;
 #define CHECK(e) do { if (!(e)) throw std::runtime_error(std::string{__FILE__} + ":" + std::to_string(__LINE__) + ": " #e); } while(false)
@@ -59,7 +61,10 @@ struct Fixture {
         tasks, std::make_shared<recording_stack::Backend>(stacks)))};
     std::shared_ptr<ir::Control> control{ir::getControl("synthetic", manager)};
 
-    Fixture() { CHECK(control && control->init() == Return::Success); }
+    explicit Fixture(bool initialize = true) {
+        CHECK(control);
+        if (initialize) CHECK(control->init() == Return::Success);
+    }
     template<class Channel> std::shared_ptr<Channel> attach(ir::ChannelType type,
                                                           std::shared_ptr<ir::ImageListener> listener = {}) {
         for (const auto& cap : control->getCapabilities()) if (cap.getChannelTypes() == std::vector{type}) {
@@ -107,6 +112,207 @@ BufferState inspect(const Buffer& buffer) {
     BufferState state{buffer->getBufferAddress(), buffer->getImageAddress(), buffer->getSize(), buffer->getContext(), {}};
     CHECK(buffer->getFlags(state.flags) == Return::Success);
     return state;
+}
+
+void check_storage(const Buffer& buffer, void* address, std::size_t capacity, std::int64_t context) {
+    CHECK(buffer->getBufferAddress() == address && buffer->getImageAddress() == address);
+    CHECK(buffer->getSize() == static_cast<std::int64_t>(capacity));
+    CHECK(buffer->getContext() == context);
+}
+
+void unbound_buffer_capacity_and_flags() {
+    using Flag = ir::BufferFlag;
+    std::array<std::byte, 25> bytes{};
+    Fixture f;
+    auto stack = f.attach<ir::StackedImageChannel>(ir::ChannelType::StackedImage, std::make_shared<Listener>());
+    auto buffer = ir::getBuffer("synthetic", f.manager);
+    CHECK(buffer);
+    check_storage(buffer, nullptr, 0, 0);
+    CHECK(buffer->init(bytes.data(), 24, -17) == Return::Success);
+    check_storage(buffer, bytes.data(), 24, -17);
+    const BufferState initial{bytes.data(), bytes.data(), 24, -17, {Flag::Host}};
+    CHECK(inspect(buffer) == initial);
+    CHECK(buffer->init(nullptr, 24, 81) == Return::BadPointer); // not an allocation request
+    CHECK(buffer->init(bytes.data(), 0, 81) == Return::BadPointer);
+    CHECK(buffer->init(bytes.data(), std::numeric_limits<std::size_t>::max(), 81) == Return::BadPointer);
+    CHECK(inspect(buffer) == initial);
+
+    buffer->setFlags({});
+    CHECK(inspect(buffer).flags.empty());
+    buffer->addFlag(Flag::Host);
+    CHECK(inspect(buffer) == initial);
+    buffer->addFlag(Flag::RDMA);
+    const std::array expected{Flag::Host, Flag::RDMA};
+    const auto distinct = inspect(buffer).flags;
+    CHECK(std::is_permutation(distinct.begin(), distinct.end(), expected.begin(), expected.end()));
+    buffer->addFlag(Flag::RDMA); // local append is idempotent; no upstream ordering assumption
+    const auto after_duplicate = inspect(buffer).flags;
+    CHECK(std::is_permutation(after_duplicate.begin(), after_duplicate.end(), expected.begin(), expected.end()));
+    CHECK(stack->registerBuffer(buffer) == Return::NotSupported);
+    buffer->setFlags({Flag::Host});
+    CHECK(stack->registerBuffer(buffer) == Return::Success);
+    buffer->addFlag(Flag::GPU);
+    buffer->setFlags({Flag::RDMA});
+    CHECK(inspect(buffer) == initial);
+    CHECK(stack->unregisterBuffer(buffer) == Return::Success);
+    CHECK(buffer->release() == Return::Fail);
+    CHECK(inspect(buffer) == initial);
+}
+
+using DeviceEvent = recording_stack::Recording::DeviceEvent;
+
+void check_device_events(const recording_stack::Recording& recording, std::initializer_list<DeviceEvent> expected) {
+    CHECK(recording.device_event_count == expected.size());
+    CHECK(std::equal(expected.begin(), expected.end(), recording.device_events.begin()));
+}
+
+void check_stream_retired(recording_stack::Subscription& stream) {
+    std::lock_guard lock(stream.mutex);
+    CHECK(stream.stopped && stream.destroyed == 1);
+    // One request wakes receive, one is the worker's exit cleanup and one
+    // comes from the fixture destructor. Subsequent owner drops must add none.
+    CHECK(stream.stop_requests == 3);
+}
+
+void manager_control_and_buffer_lifetime(bool manager_first) {
+    constexpr std::size_t payload = 24;
+    constexpr auto guard = std::byte{0x5a};
+    unsigned storage_deletions = 0;
+    using Storage = std::array<std::byte, 29>;
+    auto storage = std::shared_ptr<Storage>(new Storage, [&storage_deletions](Storage* address) {
+        delete address;
+        ++storage_deletions;
+    });
+    storage->fill(guard);
+    auto retained_storage = storage; // consumer ownership, never passed to the provider
+    const std::weak_ptr<Storage> weak_storage = storage;
+    const auto address = storage->data();
+    const std::size_t capacity = manager_first ? payload : 28;
+
+    auto listener = std::make_shared<Listener>();
+    unsigned comms = 0;
+    Fixture f(false);
+    const std::weak_ptr<API_Manager> weak_manager = f.manager;
+    const std::weak_ptr<ir::Control> weak_control = f.control;
+    CHECK(ir::getControl("synthetic", f.manager) == f.control);
+    auto buffer = ir::getBuffer("synthetic", f.manager);
+    CHECK(buffer);
+    CHECK(f.control->init("unsupported-aperture") == Return::NotSupported);
+    check_device_events(*f.stacks, {});
+    CHECK(f.control->init() == Return::Success);
+    CHECK(f.control->init() == Return::Success);
+    check_device_events(*f.stacks, {DeviceEvent::opened});
+    auto stack = f.attach<ir::StackedImageChannel>(ir::ChannelType::StackedImage, listener);
+    auto c2 = f.attach<ir::C2Channel>(ir::ChannelType::CommandAndControl);
+    CHECK(stack->getCapabilities().getBufferSize() == payload);
+    CHECK(stack->registerMetadataCallback(CommsCallback{[&comms](auto&, auto*) { ++comms; }}) == Return::Success);
+    CHECK(buffer->init(address, payload - 1, 45) == Return::Success);
+    check_storage(buffer, address, payload - 1, 45);
+    CHECK(stack->registerBuffer(buffer) == Return::BadPointer);
+    CHECK(stack->enable() == Return::Fail);
+    f.check_sources(0, 0);
+    CHECK(std::ranges::all_of(*storage, [](auto byte) { return byte == guard; }));
+    CHECK(buffer->init(address, capacity, 46) == Return::Success);
+    CHECK(stack->registerBuffer(buffer) == Return::Success);
+    check_storage(buffer, address, capacity, 46);
+    const std::weak_ptr<ir::Buffer> weak_buffer = buffer;
+    buffer.reset();
+    storage.reset();
+    CHECK(!weak_buffer.expired() && !weak_storage.expired() && storage_deletions == 0);
+
+    CHECK(stack->enable() == Return::Success);
+    const auto stream = f.stacks->latest; // observation state only; not the stream object
+    CHECK(stream);
+    stream->wait(1);
+    if (manager_first) {
+        f.manager.reset();
+        CHECK(weak_manager.expired() && !weak_control.expired());
+        CHECK(f.control->init() == Return::Success);
+        CHECK(stack->getCapabilities().getBufferSize() == payload);
+        CHECK(stack->enable() == Return::Success && f.stacks->latest == stream);
+        check_device_events(*f.stacks, {DeviceEvent::opened});
+        f.check_sources(0, 1);
+    }
+    CHECK(stack->send(ir::ChannelCommsTestReq{}).get());
+    CHECK(comms == 1);
+    stream->deliver();
+    auto held = listener->wait(1);
+    CHECK(held && held == weak_buffer.lock());
+    stream->wait_after_delivery(); // callback and its transient Control/Channel pins have returned
+    check_storage(held, address, capacity, 46);
+    const auto pixels = recording_stack::pixels();
+    CHECK(std::equal(pixels->begin(), pixels->end(), retained_storage->begin()));
+    CHECK(std::ranges::all_of(std::span{*retained_storage}.subspan(payload), [](auto byte) { return byte == guard; }));
+    const auto delivered = *retained_storage;
+    check_device_events(*f.stacks, {DeviceEvent::opened});
+    if (manager_first) {
+        CHECK(stack->disable() == Return::Success);
+        CHECK(stack->unregisterBuffer(held) == Return::Fail);
+        check_stream_retired(*stream); // Control must not retire the already disabled source again
+    }
+
+    f.control.reset(); // Control-first reaches here with the source still active
+    CHECK(weak_control.expired());
+    check_stream_retired(*stream);
+    check_device_events(*f.stacks, {DeviceEvent::opened});
+    // Try to feed the retired source, and actively submit through old handles.
+    // Retaining its observation state does not retain an IStackedImageStream.
+    stream->deliver(recording_stack::support(), 702);
+    std::shared_ptr<ir::Control> replacement;
+    if (!manager_first) {
+        replacement = ir::getControl("synthetic", f.manager);
+        CHECK(replacement && replacement->init() == Return::Success);
+        CHECK(weak_control.expired());
+    }
+    CHECK(stack->enable() == Return::Fail);
+    CHECK(stack->disable() == Return::Fail);
+    CHECK(stack->registerBuffer(held) == Return::Fail);
+    CHECK(stack->unregisterBuffer(held) == Return::Fail);
+    const auto echo = stack->send(ir::ChannelCommsTestReq{}).get();
+    CHECK(!echo && echo.getError().getCode() == mel::ErrorCode::InvalidState);
+    ir::CameraCommand request;
+    request.setWidth(64); request.setHeight(48);
+    request.setIntegrationTime(1ms); request.setFrameRate(30);
+    request.setImageType(ir::ImageType::Staring);
+    const auto command = c2->send(request).get();
+    CHECK(!command && command.getError().getCode() == mel::ErrorCode::InvalidState);
+    CHECK(f.stacks->applies == 0 && listener->count() == 1 && comms == 1);
+    f.check_sources(0, 1);
+    CHECK(*retained_storage == delivered);
+    CHECK(held->init(address, capacity, 99) == Return::Fail); // detach did not end delivery
+    held->addFlag(ir::BufferFlag::RDMA);
+    CHECK(inspect(held).flags == std::vector{ir::BufferFlag::Host});
+
+    replacement.reset();
+    c2.reset();
+    const std::weak_ptr<ir::Channel> weak_stack = stack;
+    stack.reset();
+    CHECK(weak_stack.expired());
+    if (!manager_first) {
+        check_device_events(*f.stacks, {DeviceEvent::opened}); // Manager is the final runtime owner
+        f.manager.reset();
+    }
+    CHECK(weak_manager.expired());
+    check_device_events(*f.stacks, {DeviceEvent::opened, DeviceEvent::closed,
+                                    DeviceEvent::device_destroyed, DeviceEvent::backend_destroyed});
+    check_stream_retired(*stream);
+    CHECK(listener->count() == 1 && *retained_storage == delivered);
+    check_storage(held, address, capacity, 46);
+    CHECK(held->release() == Return::Success);
+    CHECK(held->release() == Return::Fail);
+    check_storage(held, address, capacity, 46);
+    held.reset(); // the listener still owns the wrapper but not the allocation
+    CHECK(!weak_buffer.expired());
+    listener.reset();
+    CHECK(weak_buffer.expired());
+    CHECK(!weak_storage.expired() && storage_deletions == 0);
+    CHECK(*retained_storage == delivered);
+    retained_storage->back() = std::byte{0x3c}; // consumer still owns valid, writable memory
+    CHECK(retained_storage->back() == std::byte{0x3c});
+    retained_storage.reset();
+    CHECK(weak_storage.expired() && storage_deletions == 1);
+    check_device_events(*f.stacks, {DeviceEvent::opened, DeviceEvent::closed,
+                                    DeviceEvent::device_destroyed, DeviceEvent::backend_destroyed});
 }
 
 struct Rejections {
@@ -226,7 +432,10 @@ void frame_isolation() {
         check_no_instrumentation(frame->getCapabilities());
         for (const auto& family : families) check_no_instrumentation(family.second->getCapabilities());
         const auto buffer = initialized(f.manager, bytes, 45);
+        const auto check_capacity = [&] { check_storage(buffer, bytes.data(), bytes.size(), 45); };
+        check_capacity();
         CHECK(frame->registerBuffer(buffer) == Return::Success);
+        check_capacity();
 
         auto attempt = [&](std::string_view lifecycle, std::string_view argument) {
             for (const auto& family : families)
@@ -244,6 +453,7 @@ void frame_isolation() {
         const auto stream = f.stacks->latest;
         if (stack) { CHECK(stream); stream->wait(1); stream->wait(stream->deliver()); }
         CHECK(listener->wait(1) == buffer);
+        check_capacity();
         const auto held_before_rejection = bytes;
         check_instrumentation_unavailable(f);
         CHECK(bytes == held_before_rejection);
@@ -259,6 +469,7 @@ void frame_isolation() {
         CHECK(frame->unregisterBuffer(buffer) == Return::Fail); // cannot remove an outstanding delivery
         CHECK(buffer->release() == Return::Success);
         CHECK(buffer->release() == Return::Fail);
+        check_capacity();
         CHECK(frame->unregisterBuffer(buffer) == Return::Success);
         CHECK(frame->unregisterBuffer(buffer) == Return::BadPointer);
         f.check_sources(stack ? 0 : 1, stack ? 1 : 0);
@@ -271,8 +482,14 @@ int main(int argc, char** argv) {
     try {
         CHECK(argc == 2);
         const std::string_view mode = argv[1];
-        if (mode == "matrix") non_frame_matrix();
-        else if (mode == "isolation") frame_isolation();
+        if (mode == "matrix") {
+            non_frame_matrix();
+            unbound_buffer_capacity_and_flags();
+        } else if (mode == "isolation") {
+            frame_isolation();
+            manager_control_and_buffer_lifetime(true);
+            manager_control_and_buffer_lifetime(false);
+        }
         else throw std::runtime_error("unknown buffer test mode");
         std::cout << mode << " buffer contracts passed\n";
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
