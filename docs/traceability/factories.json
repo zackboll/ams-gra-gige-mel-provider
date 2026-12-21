@@ -20,7 +20,7 @@
         "condition": "Class Required, default virtual destructor without method annotation",
         "current": "applies"
       },
-      "status": "partial",
+      "status": "supported",
       "availability": "Factory/object path; no channel metadata flag",
       "metadata": null,
       "implementation": [
@@ -59,13 +59,18 @@
           "result": "indirect",
           "level": "SDK-free",
           "demonstrates": "Drops Control and manager after retirement; stack Buffer still retains its bytes and permits explicit release."
+        },
+        {
+          "path": "tests/provider_buffer_contract_tests.cpp",
+          "scenario": "manager_control_and_buffer_lifetime",
+          "result": "positive",
+          "level": "SDK-free",
+          "demonstrates": "Manager can expire during active acquisition without replacing the Control or stream. Contrasts Manager-last and retained Channel-last orderings; observes exactly one close before device and backend destruction, after acquisition retirement, with Buffer still held."
         }
       ],
-      "gap": "Add direct manager-first destruction and final backend-close ordering assertions.",
+      "gap": null,
       "responsibility": "provider",
-      "gap_groups": [
-        "missing-positive-test"
-      ]
+      "gap_groups": []
     },
     {
       "id": "API_Manager.getAPI_Manager",

@@ -22,7 +22,7 @@
         "condition": "No capability predicate on declaration",
         "current": "applies"
       },
-      "status": "partial",
+      "status": "supported",
       "availability": "Factory/object path; no channel metadata flag",
       "metadata": null,
       "implementation": [
@@ -39,13 +39,18 @@
           "result": "indirect",
           "level": "SDK-free",
           "demonstrates": "Checks successful detach, preserved bytes and explicit release with detached channel."
+        },
+        {
+          "path": "tests/provider_buffer_contract_tests.cpp",
+          "scenario": "manager_control_and_buffer_lifetime",
+          "result": "positive",
+          "level": "SDK-free",
+          "demonstrates": "Registration and delivery hold the original wrapper across client owner drop and final device close. Wrapper expires independently; consumer storage remains readable and writable until its own final release, when the deleter runs exactly once."
         }
       ],
-      "gap": "Add direct wrapper destruction/consumer allocation lifetime assertion.",
+      "gap": null,
       "responsibility": "provider",
-      "gap_groups": [
-        "missing-positive-test"
-      ]
+      "gap_groups": []
     },
     {
       "id": "Buffer.init",
@@ -213,6 +218,13 @@
           "result": "positive",
           "level": "SDK-free",
           "demonstrates": "Requires the delivered capacity cover 64×48; exact capacity edge cases are not asserted."
+        },
+        {
+          "path": "tests/provider_buffer_contract_tests.cpp",
+          "scenario": "manager_control_and_buffer_lifetime",
+          "result": "positive",
+          "level": "SDK-free",
+          "demonstrates": "Exact address, context and capacity: 23 bytes cannot hold a 24-byte Stack; 24 and 28 bytes can. Byte-exact copy leaves the tail untouched and capacity remains unchanged across delivery, teardown and release."
         }
       ],
       "gap": null,
@@ -375,7 +387,7 @@
         "condition": "No capability predicate on declaration",
         "current": "applies"
       },
-      "status": "partial",
+      "status": "supported",
       "availability": "Factory/object path; no channel metadata flag",
       "metadata": null,
       "implementation": [
@@ -392,13 +404,18 @@
           "result": "negative",
           "level": "SDK-free",
           "demonstrates": "Checks that attempting to append a flag to a bound wrapper does not change its Host flags."
+        },
+        {
+          "path": "tests/provider_buffer_contract_tests.cpp",
+          "scenario": "unbound_buffer_capacity_and_flags",
+          "result": "positive",
+          "level": "SDK-free",
+          "demonstrates": "Append Host, then distinct RDMA; getFlags returns exactly both, order-independent. Local duplicate suppression holds. Mixed flags reject registration; restoring Host permits it, and later bound mutation is ignored."
         }
       ],
-      "gap": "Add positive unbound append and duplicate-suppression assertion; current test only proves bound mutation is ignored.",
+      "gap": null,
       "responsibility": "provider",
-      "gap_groups": [
-        "missing-positive-test"
-      ]
+      "gap_groups": []
     },
     {
       "id": "Buffer.setFlags",

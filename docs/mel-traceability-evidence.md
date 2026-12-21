@@ -19,6 +19,11 @@ The [Instrumentation audit](tasks/GIGE-MEL-SURFACE-INSTR-design.md) and
 [no-source regression](tasks/GIGE-MEL-SURFACE-INSTR-validation.md) distinguish
 Control rejection from callable Instrumentation operations; all three remain missing.
 
+[QA-LIFETIME](tasks/GIGE-MEL-QA-LIFETIME-validation.md) adds direct SDK-free
+Manager and Buffer destruction evidence and strengthens Control retirement,
+Buffer capacity and flag qualification. MEL destination storage remains
+consumer-owned; no operation is added.
+
 [Requirements Traceability](mel-traceability.md) ·
 [Provider source organization](architecture.md#private-provider-source-organization) ·
 [Current qualification status](status.md) · [Historical validation](validation.md)

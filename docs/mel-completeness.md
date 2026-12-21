@@ -54,18 +54,18 @@ unmet; its count does not certify the overall profile.
 | Family | Applicable | Generic | Delegated | Partial | Stubbed | Missing | N/A operations | Type seams (excluded) | Direct test evidence (number of applicable rows) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | Alternate factory | 0 | 0 | 0 | 0 | 0 | 0 | 21 | 7 | — |
-| Buffer | 10 | 10 | 0 | 0 | 0 | 0 | 0 | 0 | SDK-free 9, controlled 1 |
+| Buffer | 10 | 10 | 0 | 0 | 0 | 0 | 0 | 0 | SDK-free 10, controlled 1 |
 | C2 | 16 | 2 | 2 | 4 | 8 | 0 | 0 | 0 | SDK-free 16, controlled 2 |
 | Channel | 9 | 5 | 2 | 2 | 0 | 0 | 0 | 0 | SDK-free 9, controlled 4 |
 | Control | 6 | 4 | 1 | 1 | 0 | 0 | 0 | 0 | SDK-free 6, controlled 4 |
-| Factories | 4 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | SDK-free 3, controlled 3 |
+| Factories | 4 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | SDK-free 4, controlled 3 |
 | Health | 9 | 1 | 0 | 4 | 4 | 0 | 0 | 0 | SDK-free 9 |
 | Image | 15 | 2 | 2 | 5 | 6 | 0 | 1 | 0 | SDK-free 12, controlled 1, physical 1 |
 | Instrumentation | 3 | 0 | 0 | 0 | 0 | 3 | 0 | 0 | — |
 | Scheduling | 12 | 2 | 0 | 3 | 7 | 0 | 0 | 0 | SDK-free 12 |
 | StackedImage | 3 | 1 | 1 | 0 | 1 | 0 | 2 | 0 | SDK-free 3 |
 | Track | 7 | 0 | 0 | 0 | 0 | 7 | 0 | 0 | — |
-| **Total** | 94 | 31 | 8 | 19 | 26 | 10 | 24 | 7 | SDK-free 79, controlled 15, physical 1 |
+| **Total** | 94 | 31 | 8 | 19 | 26 | 10 | 24 | 7 | SDK-free 81, controlled 15, physical 1 |
 
 - **Functional:** 39/94 = **41.5%**.
 - **Surface:** 65/94 = **69.1%**.
@@ -86,10 +86,7 @@ Applicable rows with no cited contract test (13):
 - `TrackChannel.cb-RequestSystemTrackData`
 - `TrackChannel.destroy`
 
-Applicable rows with only indirect evidence (2):
-
-- `API_Manager.destroy`
-- `Buffer.destroy`
+Applicable rows with only indirect evidence (0):
 
 <!-- END GENERATED MEL COMPLETENESS -->
 
@@ -107,10 +104,9 @@ delivery from the reference camera. See the
 
 - Most reusable lifetime paths already exist. [SURFACE-002](tasks/GIGE-MEL-SURFACE-002-design.md)
   resolves local non-frame return precedence; the two buffer rows remain partial
-  pending upstream scope/memory questions. The next gaps are correlated command
-  publication and Scheduling admission consistency. Add direct wrapper/manager
-  lifetime and positive flag assertions without treating those test gaps as
-  missing code. The
+  pending upstream scope/memory questions. [QA-LIFETIME](tasks/GIGE-MEL-QA-LIFETIME-design.md)
+  adds direct wrapper/Manager lifetime, exact capacity and positive flag evidence
+  without changing functional or surface classifications. The
   [backlog](mel-completion-backlog.md) also separates controlled factory and
   physical timestamp qualification from those contract fixes.
 - The required Health discrete and audit registrations reject truthfully but

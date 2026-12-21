@@ -2,6 +2,7 @@
 
 #include <gige_mel/image_field_of_view.hpp>
 #include <gige_mel/backend.hpp>
+#include <array>
 #include <condition_variable>
 #include <mutex>
 #include <stdexcept>
@@ -38,7 +39,7 @@ struct Subscription {
     std::condition_variable changed;
     std::optional<b::StackLease> pending;
     bool stopped{false}, fail{false};
-    unsigned receives{0}, destroyed{0};
+    unsigned receives{0}, destroyed{0}, stop_requests{0}, delivery_receive{0};
     std::uint64_t configuration{};
     void wait(unsigned count) {
         std::unique_lock lock(mutex);
@@ -49,6 +50,11 @@ struct Subscription {
     void wait_stop() {
         std::unique_lock lock(mutex);
         if (!changed.wait_for(lock, 3s, [&] { return stopped; })) throw std::runtime_error("stack stop watchdog");
+    }
+    void wait_after_delivery() {
+        std::unique_lock lock(mutex);
+        if (!changed.wait_for(lock, 3s, [&] { return delivery_receive != 0 && receives > delivery_receive; }))
+            throw std::runtime_error("stack delivery did not return to receive");
     }
     unsigned deliver(b::StackSupport s = support(), std::uint32_t id = 701,
                  std::optional<std::uint64_t> generation = {}, std::size_t size = 24, bool owner = true) {
@@ -80,13 +86,25 @@ public:
         if (state_->stopped) return b::Error{b::ErrorCode::stopped, "recording cancelled"};
         if (state_->fail) return b::Error{b::ErrorCode::io_error, "recording failure"};
         auto lease = std::move(*state_->pending); state_->pending.reset();
+        state_->delivery_receive = state_->receives;
         return lease;
     }
     void request_stop() noexcept override {
-        std::lock_guard lock(state_->mutex); state_->stopped = true; state_->changed.notify_all();
+        std::lock_guard lock(state_->mutex);
+        ++state_->stop_requests; state_->stopped = true; state_->changed.notify_all();
     }
 };
 struct Recording {
+    enum class DeviceEvent { opened, closed, device_destroyed, backend_destroyed };
+    // Only open/close and destructors record here; the stream worker writes
+    // only to Subscription. No allocation in the destructor observations.
+    std::array<DeviceEvent, 8> device_events{};
+    std::size_t device_event_count{};
+    unsigned applies{};
+    void record(DeviceEvent event) noexcept {
+        if (device_event_count < device_events.size()) device_events[device_event_count] = event;
+        ++device_event_count;
+    }
     b::StackSupport declarations{support()};
     std::shared_ptr<Subscription> latest;
     unsigned opens{0}, image_streams{0};
@@ -100,13 +118,16 @@ class Device : public b::ICameraDevice, public b::IStackedImageSource {
 public:
     Device(std::shared_ptr<b::ICameraDevice> c, std::shared_ptr<Recording> r)
         : camera_(std::move(c)), recording_(std::move(r)) {}
+    ~Device() override { camera_.reset(); recording_->record(Recording::DeviceEvent::device_destroyed); }
     b::CameraCapabilities capabilities() const override { return camera_->capabilities(); }
     b::Result<b::CameraConfiguration> configuration() const override { return camera_->configuration(); }
-    b::Result<b::CameraConfiguration> apply(const b::CameraConfiguration& c) override { return camera_->apply(c); }
+    b::Result<b::CameraConfiguration> apply(const b::CameraConfiguration& c) override {
+        ++recording_->applies; return camera_->apply(c);
+    }
     b::Result<std::unique_ptr<b::IFrameStream>> create_stream() override {
         ++recording_->image_streams; return camera_->create_stream();
     }
-    b::Status close() override { return camera_->close(); }
+    b::Status close() override { recording_->record(Recording::DeviceEvent::closed); return camera_->close(); }
     b::StackSupport stacked_image_support() const override { return recording_->declarations; }
     b::Result<std::unique_ptr<b::IStackedImageStream>> open_stacked_images(std::uint64_t generation) override {
         ++recording_->opens;
@@ -130,10 +151,12 @@ class Backend final : public b::ICameraBackend {
     std::shared_ptr<Recording> recording_;
 public:
     explicit Backend(std::shared_ptr<Recording> r) : recording_(std::move(r)) {}
+    ~Backend() override { camera_.reset(); recording_->record(Recording::DeviceEvent::backend_destroyed); }
     std::string_view id() const noexcept override { return "recording-stack"; }
     b::Result<std::vector<b::DeviceInfo>> enumerate() override { return camera_->enumerate(); }
     b::Result<std::shared_ptr<b::ICameraDevice>> open(std::string_view id) override {
         auto c = camera_->open(id); if (!c) return c.error();
+        recording_->record(Recording::DeviceEvent::opened);
         if (recording_->unusable_image_fov)
             return std::shared_ptr<b::ICameraDevice>{std::make_shared<DeviceWithUnusableFov>(std::move(c).value(), recording_)};
         return std::shared_ptr<b::ICameraDevice>{std::make_shared<Device>(std::move(c).value(), recording_)};

@@ -39,6 +39,13 @@
           "result": "positive",
           "level": "SDK-free",
           "demonstrates": "Resets Control during an auto-release session; checks quiescence, detached handles and a failed second release."
+        },
+        {
+          "path": "tests/provider_buffer_contract_tests.cpp",
+          "scenario": "manager_control_and_buffer_lifetime",
+          "result": "positive",
+          "level": "SDK-free",
+          "demonstrates": "Control-first retires an active source; Manager-first leaves the source active until disable and Control does not retire it again. Old handles reject even with a replacement Control; no new device operation or callback, held destination still needs release."
         }
       ],
       "gap": null,
@@ -110,6 +117,13 @@
           "result": "positive",
           "level": "simulated transport",
           "demonstrates": "Asserts init succeeds for integer and agreed mixed products and rejects missing or incompatible agreements before discovery. QE-DEPLOY-005-R1-QUALIFICATION, isolated factory."
+        },
+        {
+          "path": "tests/provider_buffer_contract_tests.cpp",
+          "scenario": "manager_control_and_buffer_lifetime",
+          "result": "positive",
+          "level": "SDK-free",
+          "demonstrates": "Unsupported aperture never opens a device; initial success opens once. Repeated init, init without Manager, and init on a replacement Control reuse the exact open device."
         }
       ],
       "gap": null,
