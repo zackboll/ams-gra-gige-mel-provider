@@ -94,12 +94,17 @@ candidate routing and correlation; no invented tracker, stack or pointing data.
 
 ### GIGE-MEL-SURFACE-INSTR — Instrumentation scope and minimum implementation
 
-Three missing declarations. Decide upstream level/report semantics and whether
-provider-side counters suffice; then own lifecycle and accepted report types in
-the provider, with honest no-source rejection. Independent of Track and camera
-work if a generic report contract can be established. Acceptance: measured,
-repeatable SDK-free data and typed error/registration tests, no SDK values or
-reserved enum reuse, and conditional advertisement only.
+**Audited; Path C.** The [pinned contract audit](tasks/GIGE-MEL-SURFACE-INSTR-design.md)
+found a typed report with no measurement payload or defined access to recorded
+data. The three operations remain unimplemented. Discovery and attachment
+stay unavailable; the [no-source regression](tasks/GIGE-MEL-SURFACE-INSTR-validation.md)
+checks this without counting an inaccessible stub.
+
+Next obtain one authoritative Normal command/response/callback example: what
+is recorded, how the consumer obtains or interprets it, and when delivery
+occurs. Then resolve recording lifetime, report field meanings and source
+admission before adding a reusable channel. This is independent of Track and
+REF-TIME; a detector source alone does not establish the MEL semantics.
 
 ### GIGE-MEL-SURFACE-OPTIONAL — Keep optional rejections correct
 

@@ -121,6 +121,8 @@ delivery from the reference camera. See the
   provenance, and Stack/task support has recording evidence only.
 - Track and Instrumentation are absent, not successful stubs. A non-advertised,
   failed attachment is not a substitute for an applicable callable operation.
+  The [Instrumentation audit](tasks/GIGE-MEL-SURFACE-INSTR-design.md) resolves
+  the current implementation choice, not the missing recording/report contract.
 - Upgrade evidence first where test results only cover a rejection, a legacy
   route, or selected timing, optics, payload and retirement paths. See the
   [design record](tasks/GIGE-MEL-SURFACE-001-design.md) for authority questions and

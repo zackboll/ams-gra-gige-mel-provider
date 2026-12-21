@@ -116,8 +116,8 @@
     "TrackChannel.cb-IRSTTrackReport": ["UNIMPLEMENTED", "C/D", "GIGE-MEL-SURFACE-MISSION", "No Track registration or qualified state report."],
     "TrackChannel.cb-RequestSystemTrackData": ["UNIMPLEMENTED", "C/D", "GIGE-MEL-SURFACE-MISSION", "No request publisher/consumer-correlation workflow."],
     "TrackChannel.cb-CandidateObjectPreProcMessage": ["UNIMPLEMENTED", "C/D", "GIGE-MEL-SURFACE-MISSION", "No Track registration or admitted preprocessing product."],
-    "InstrumentationChannel.destroy": ["UNIMPLEMENTED", "A", "GIGE-MEL-SURFACE-INSTR", "Conditionally in scope for reusable Instrumentation; no attached channel or retirement implementation."],
-    "InstrumentationChannel.InstrumentationLevelCmd": ["UNIMPLEMENTED", "A/B/D", "GIGE-MEL-SURFACE-INSTR", "No entry point; assess measurable provider diagnostics first, not SDK-specific control by default."],
-    "InstrumentationChannel.cb-InstrumentationReport": ["UNIMPLEMENTED", "A/B/D", "GIGE-MEL-SURFACE-INSTR", "No registration/dispatch or approved report definitions; provider diagnostics are not already MEL instrumentation."]
+    "InstrumentationChannel.destroy": ["UNIMPLEMENTED", "A", "GIGE-MEL-SURFACE-INSTR", "No attachable object; common retirement can be reused once recording scope, source ownership and admission are defined."],
+    "InstrumentationChannel.InstrumentationLevelCmd": ["UNIMPLEMENTED", "A/B/D", "GIGE-MEL-SURFACE-INSTR", "No entry point; Normal/Debug recording scope and typed report meaning are unresolved. The pinned report has no field for diagnostic measurements."],
+    "InstrumentationChannel.cb-InstrumentationReport": ["UNIMPLEMENTED", "A/B/D", "GIGE-MEL-SURFACE-INSTR", "No registration or dispatch; the report enum does not establish production capability, correlation, or a delivery policy."]
   }
 }

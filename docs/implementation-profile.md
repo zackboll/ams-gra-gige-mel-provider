@@ -734,6 +734,12 @@ still retained by a consumer-created cycle.
 
 ## Unsupported surfaces and diagnostics
 
+Control does not advertise or attach Instrumentation, and no channel advertises
+`InstrumentationReport`. The project statistics API and Health detailed status
+remain available under their own software-observation contracts. The
+[Instrumentation audit](tasks/GIGE-MEL-SURFACE-INSTR-design.md) explains why
+neither is a source of pinned MEL Instrumentation reports.
+
 The [partial required navigation receipt profile](navigation-reception.md)
 validates consumer-supplied Aligning/FreeInertial/GPS/Blended reports, retains
 one latest accepted report per Image attachment and requires strictly increasing

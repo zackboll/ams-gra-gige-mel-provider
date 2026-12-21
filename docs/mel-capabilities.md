@@ -12,5 +12,8 @@ paths. A documented interface or channel stub is not a conformance claim.
 - <!-- subpage --> [Stacked Images](stacked-image-provider.md) — fixture-qualified, source-dependent foundation; not advertised by the default synthetic or production adapters.
 - <!-- subpage --> [Virtual Stare Tasking](task-scheduling-provider.md) — recording-qualified, Immediate-only admission and current abort; no physical pointing or MEL completion reports.
 
-Tracking and general/physical scheduling remain unsupported. See [MEL Requirements Traceability](mel-traceability.md)
-for required, conditional, and optional operations and their evidence limits.
+Instrumentation is neither advertised nor attachable. The pinned report has
+no measurement payload; project statistics and Health remain separate. See the
+[Instrumentation contract audit](tasks/GIGE-MEL-SURFACE-INSTR-design.md).
+Tracking and general/physical scheduling also remain unsupported. See
+[MEL Requirements Traceability](mel-traceability.md) for operation scope and evidence limits.
