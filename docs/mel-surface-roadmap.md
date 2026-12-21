@@ -265,9 +265,14 @@ Internal backend/profile binding and source-level profile dispatch are implement
 above; stable cross-toolchain binary plugins remain subsequent work; see
 [the sequence and acceptance criteria](camera-profile-portability.md).
 
-## Backend-independent NavigationReport forwarding (GIGE-MEL-023)
+## Generic Image navigation receipt and optional forwarding
 
-The existing Image navigation receipt path optionally submits every validated
+Legacy and sink-free fixed Images provide bounded receipt per attachment, even
+for siblings on the same transport. Fixed products with a device-wide sink do
+not advertise responses and reject reports: the sink cannot select a product.
+See [receipt and session rules](navigation-reception.md).
+
+The legacy Image navigation receipt path optionally submits every validated
 field to a backend navigation sink, with explicit acceptance and typed failures.
 Devices without a sink remain receipt-only. The MEL surface and advertisement
 are unchanged. [Implemented behavior and tests](navigation-backend-forwarding.md)

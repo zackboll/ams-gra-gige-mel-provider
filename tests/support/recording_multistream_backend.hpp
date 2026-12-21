@@ -74,6 +74,8 @@ struct Recording {
     std::array<Source, 2> sources;
     std::atomic<unsigned> opens{0}, closes{0}, reads{0}, applies{0}, stack_opens{0}, task_opens{0};
     bool refuse_join{false}; // caller changes only between enable calls
+    bool device_navigation_sink{false}; // opt-in before open; intentionally not product-aware
+    std::atomic<unsigned> navigation_submissions{0}, legacy_stream_creations{0};
     std::shared_ptr<Batch> batch;
     std::function<b::Result<std::optional<b::ImageFieldOfView>>(b::ImageProductId, const b::CameraConfiguration&)> product_optics;
     mutable unsigned legacy_optics_calls{}; // operations thread only
@@ -186,7 +188,7 @@ public:
     }
     b::Result<b::CameraConfiguration> configuration() const override { ++r_->reads; return unsupported(); }
     b::Result<b::CameraConfiguration> apply(const b::CameraConfiguration&) override { ++r_->applies; return unsupported(); }
-    b::Result<std::unique_ptr<b::IFrameStream>> create_stream() override { return unsupported(); }
+    b::Result<std::unique_ptr<b::IFrameStream>> create_stream() override { ++r_->legacy_stream_creations; return unsupported(); }
     b::Status close() override { ++r_->closes; return {}; }
     b::Result<b::StreamTopology> stream_topology() const override { return r_->declaration; }
     b::Result<b::ImageFieldOfView> image_field_of_view(const b::CameraConfiguration& c) const override {
@@ -237,6 +239,17 @@ public:
 private:
     static b::Error unsupported() { return {b::ErrorCode::unsupported, "fixture fixed product configuration"}; }
     std::shared_ptr<Recording> r_;
+};
+
+class NavigationDevice final : public Device, public b::INavigationSink {
+public:
+    explicit NavigationDevice(std::shared_ptr<Recording> r) : Device(r), recording_(std::move(r)) {}
+    b::Status submit_navigation(b::NavigationReport) override {
+        ++recording_->navigation_submissions;
+        return {}; // A forwarding bug must not look like the intended Unsupported result.
+    }
+private:
+    const std::shared_ptr<Recording> recording_;
 };
 
 class ProductDevice : public Device, public b::IProductImageFieldOfViewSource {
@@ -535,6 +548,7 @@ inline b::Result<std::shared_ptr<b::ICameraDevice>> Backend::open(std::string_vi
             return std::shared_ptr<b::ICameraDevice>(std::make_shared<GroupDevice>(r_));
         if (r_->batch) return std::shared_ptr<b::ICameraDevice>(std::make_shared<PreparedDevice>(r_));
         if (r_->product_optics) return std::shared_ptr<b::ICameraDevice>(std::make_shared<ProductDevice>(r_));
+        if (r_->device_navigation_sink) return std::shared_ptr<b::ICameraDevice>(std::make_shared<NavigationDevice>(r_));
         return std::shared_ptr<b::ICameraDevice>(std::make_shared<Device>(r_));
 }
 

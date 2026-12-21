@@ -174,6 +174,7 @@ ir::Return ControlImpl::init(const std::string& aperture_config_id) {
             {
                 std::lock_guard lock(runtime_->state_mutex);
                 if (legacy) runtime_->configuration = topology.products.front().configuration;
+                runtime_->navigation_sink = dynamic_cast<backend::INavigationSink*>(device.get());
                 runtime_->device = std::move(device);
                 runtime_->topology = std::move(topology);
                 runtime_->timing_device = timing_device;

@@ -143,7 +143,7 @@
         "current": "applies"
       },
       "status": "partial",
-      "availability": "Image attachable",
+      "availability": "Legacy Image or a fixed Image product on a device without a navigation sink",
       "metadata": null,
       "implementation": [
         {
@@ -151,7 +151,7 @@
           "symbol": "ImageChannelImpl::send(NavigationReport)"
         }
       ],
-      "behavior": "Validates finite fields and increasing time per attachment; only receipt without a sink; installed adapters have no production sensor sink.",
+      "behavior": "Validates structure and increasing time per logical Image attachment. Without a sink, accepts locally on legacy or fixed Image. Legacy with a sink requires sink acceptance; a fixed product with a device-wide sink fails before submission. No frame association.",
       "evidence": [
         {
           "path": "tests/provider_tests.cpp",
@@ -173,9 +173,23 @@
           "result": "positive",
           "level": "SDK-free",
           "demonstrates": "Selected camera-profile handler prepares an owned fictional test record from the unchanged report behind the existing sink; recording-port acceptance only."
+        },
+        {
+          "path": "tests/provider_multistream_tests.cpp",
+          "scenario": "receipt",
+          "result": "positive",
+          "level": "SDK-free",
+          "demonstrates": "Independent fixed Image receipt for shared and separate transports, validation, session reset, and unchanged Image delivery."
+        },
+        {
+          "path": "tests/provider_multistream_tests.cpp",
+          "scenario": "ambiguous_sink",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Ambiguous fixed-product sends return Unsupported before a device sink can accept anything."
         }
       ],
-      "gap": "Define sensor wire/SDK protocol and acknowledgement contract; integrate INavigationSink; qualify image/time association separately.",
+      "gap": "Establish product-aware source targeting and acceptance before fixed-product forwarding, qualify physical source processing, and qualify image/time association separately.",
       "responsibility": "backend",
       "gap_groups": [
         "required-incomplete",
@@ -587,10 +601,10 @@
         "current": "applies"
       },
       "status": "supported",
-      "availability": "Image attachable",
+      "availability": "Legacy Image or a fixed Image product on a device without a navigation sink",
       "metadata": {
         "enumerator": "NavigationReportResp",
-        "advertisement": "advertised"
+        "advertisement": "source-gated"
       },
       "implementation": [
         {
@@ -602,7 +616,7 @@
           "symbol": "ImageChannelImpl::send(NavigationReport)"
         }
       ],
-      "behavior": "Single synchronous callback mirrors accepted response; exact time echo, zero/unassigned IDs, no replay and no association.",
+      "behavior": "One reserved synchronous callback on the receiving attachment mirrors each accepted response when registered; exact time echo, zero/unassigned IDs, no replay or association. Ineligible routes never advertise or register the response.",
       "evidence": [
         {
           "path": "tests/provider_tests.cpp",
@@ -610,6 +624,20 @@
           "result": "positive",
           "level": "SDK-free",
           "demonstrates": "Checks callback/future echo and no callback for rejected reports."
+        },
+        {
+          "path": "tests/provider_multistream_tests.cpp",
+          "scenario": "retirement",
+          "result": "positive",
+          "level": "SDK-free",
+          "demonstrates": "Detach drains the accepted response on its original recipient; a replacement has independent callback and ordering state."
+        },
+        {
+          "path": "tests/provider_multistream_tests.cpp",
+          "scenario": "receipt",
+          "result": "positive",
+          "level": "SDK-free",
+          "demonstrates": "Discovery and registration agree with receipt admission; callbacks preserve recipient and exact response fields, never replay and contain exceptions."
         }
       ],
       "gap": null,

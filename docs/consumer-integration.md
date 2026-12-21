@@ -334,13 +334,15 @@ last status event alone.
 
 ### Receive navigation acknowledgements and software Health
 
-- **Navigation:** Submit a `mel::NavigationReport` on `ImageChannel`, with or
-  without acquisition. Reports must pass structural checks and have positive,
+- **Navigation:** Submit a `mel::NavigationReport` on an Image advertising
+  `NavigationReportResp`, with or without acquisition. Fixed Image products
+  without a sink are independently eligible even when they share a receiver.
+  Reports must pass structural checks and have positive,
   strictly increasing `systemTime` within the attachment. An accepted report
   yields `NavigationReportResp` in the ready future and in the optional
   registered synchronous response callback. It echoes `systemTime`; command
   and request IDs are zero because the input has none. Malformed/stale reports
-  return errors, not success callbacks. On synthetic this acknowledges receipt
+  return errors, not success callbacks. Without a sink this acknowledges receipt
   only; it does not assert time mapping, navigation quality, or association with
   images. See [validation and receipt](navigation-reception.md) and the
   [optional native sink contract](navigation-backend-forwarding.md).

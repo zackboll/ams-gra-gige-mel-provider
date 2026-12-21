@@ -5,12 +5,14 @@
 #include "selection/profile_loader.hpp"
 #include "selection/session_manager.hpp"
 #include "support/deployment_fixture.hpp"
+#include "public_navigation_demo.hpp"
 #include <irmel/library/c2/C2Channel.h>
 #include <irmel/library/health-status/HealthStatusChannel.h>
 #include <irmel/library/image/ImageChannel.h>
 #include <irmel/library/irmel-types/FrameHeader.h>
 #include <irmel/library/stacked-image/StackedImageListener.h>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <cmath>
 #include <condition_variable>
@@ -158,7 +160,8 @@ void check_cap(const ir::ChannelCapability& cap, unsigned width, unsigned height
     CHECK(cap.getWidth() == width && cap.getHeight() == height && cap.getBitDepth() == depth);
     CHECK(cap.getRowPitch() == pitch && cap.getImageSize() == pitch * height && cap.getBufferSize() == pitch * height);
     CHECK(cap.getFormat() == ir::PixelFormat::Mono && cap.getNumberOfBands() == 1);
-    CHECK(cap.getChannelMetadataCapabilities() == std::set{ir::ChannelMetadataCapabilityType::ChannelCommsTestRep});
+    using M = ir::ChannelMetadataCapabilityType;
+    CHECK((cap.getChannelMetadataCapabilities() == std::set{M::ChannelCommsTestRep, M::NavigationReportResp}));
 }
 
 template<class Sample> void check_pixels(const Frame& frame, unsigned width, unsigned height, unsigned word, Sample sample) {
@@ -172,6 +175,297 @@ template<class Sample> void check_pixels(const Frame& frame, unsigned width, uns
             CHECK(frame.bytes[offset + byte] == static_cast<std::byte>((v >> (8 * byte)) & 0xff));
     }
 }
+
+namespace navigation_tests {
+using Callback = std::function<void(ir::Channel&, const ir::NavigationReportResp*)>;
+using M = ir::ChannelMetadataCapabilityType;
+using CT = ir::ChannelType;
+
+void check_reply(const ir::NavigationReportResp& reply, std::chrono::nanoseconds time) {
+    CHECK(reply.getSystemTime() == time && reply.getCommandID() == 0 && reply.getReqId() == 0);
+}
+
+void accepted(mel::RequestFor<ir::NavigationReportResp> request, std::chrono::nanoseconds time) {
+    CHECK(request.wait_for(0ns) == std::future_status::ready);
+    auto reply = request.get();
+    if (!reply) throw std::runtime_error("expected navigation acceptance: " + reply.getError().getDescription());
+    CHECK(reply.get());
+    check_reply(*reply.get(), time);
+}
+
+void check_discovery(Session& s, bool supported) {
+    for (const auto& cap : s.control->getCapabilities()) {
+        CHECK(cap.getChannelMetadataCapabilities().contains(M::NavigationReportResp) ==
+              (supported && cap.getChannelTypes() == std::vector{CT::IRSTImage}));
+    }
+    const auto health = s.control->attachChannel(s.config(CT::HealthAndStatus));
+    const auto scheduling = s.control->attachChannel(s.config(CT::Scheduling));
+    const auto stack = s.control->attachChannel(s.config(CT::StackedImage, 0, std::make_shared<StackListener>()));
+    for (const auto& ch : {std::shared_ptr<ir::Channel>(s.c2()), health, scheduling, stack}) {
+        CHECK(ch && !ch->getCapabilities().getChannelMetadataCapabilities().contains(M::NavigationReportResp));
+    }
+}
+
+void check_no_device_work(const Session& s) {
+    const auto& r = *s.recording;
+    CHECK(r.opens == 1 && r.closes == 0 && r.reads == 0 && r.applies == 0 && r.legacy_stream_creations == 0);
+    CHECK(r.stack_opens == 0 && r.task_opens == 0 && r.legacy_optics_calls == 0 && r.navigation_submissions == 0);
+    for (unsigned i : {0u, 1u}) {
+        const auto source = ownership(s, i);
+        CHECK(!source.live && source.starts == 0 && source.retirements == 0);
+    }
+}
+
+void receipt() {
+    const std::array ids{100u, 300u, 200u}; // shared source (100/300) and separate source (200)
+    std::array<std::vector<ir::NavigationReportResp>, 3> observed;
+    std::array<bool, 3> valid{true, true, true};
+    bool reentry_ok = false;
+    Session s;
+    CHECK(s.control->init("") == ir::Return::Success);
+    auto listener = std::make_shared<Listener>();
+    std::array channels{s.image(100, listener, false), s.image(300, listener, false), s.image(200, listener, false)};
+
+    // Check the actual send before advertised support, so the unchanged baseline
+    // must fail at the missing receipt, not at a secondary capability assertion.
+    constexpr auto time = 123456789012345ns;
+    const auto report = navigation_test_data(time);
+    accepted(channels[0]->send(report), time);
+    check_discovery(s, true);
+    for (std::size_t i = 0; i < channels.size(); ++i) {
+        auto& ch = channels[i];
+        const auto attached = ch->getCapabilities();
+        const auto& discovered = s.cap(CT::IRSTImage, ids[i]);
+        CHECK(attached.getChanID().getUUID() == discovered.getChanID().getUUID());
+        CHECK(attached.getChannelMetadataCapabilities() == discovered.getChannelMetadataCapabilities());
+        CHECK(ch->registerMetadataCallback(Callback{}) == ir::Return::BadPointer);
+        CHECK(ch->registerMetadataCallback(Callback{[&, i, expected = ch.get()](auto& sender, auto* reply) {
+            valid[i] = valid[i] && &sender == expected && reply;
+            if (reply) observed[i].push_back(*reply);
+            if (i == 0) {
+                const auto nested = channels[1]->send(navigation_test_data(time + 100ns)).get();
+                reentry_ok = !nested && nested.getError().getCode() == mel::ErrorCode::InvalidState &&
+                             channels[1]->registerMetadataCallback(Callback{}) == ir::Return::Fail;
+                throw std::runtime_error("test consumer exception");
+            }
+        }}) == ir::Return::Success);
+        CHECK(observed[i].empty()); // including the earlier accepted report on 100
+        CHECK(ch->registerMetadataCallback(Callback{[](auto&, auto*) {}}) == ir::Return::Fail);
+    }
+
+    const auto send = [&](std::size_t i, auto stamp) {
+        const std::array counts{observed[0].size(), observed[1].size(), observed[2].size()};
+        accepted(channels[i]->send(navigation_test_data(stamp)), stamp);
+        for (std::size_t j = 0; j < counts.size(); ++j) CHECK(observed[j].size() == counts[j] + (i == j));
+        CHECK(valid[i]);
+        check_reply(observed[i].back(), stamp);
+    };
+    send(1, time); // same report on a sibling sharing the transport
+    send(2, time); // same report on a sibling on another transport
+    send(0, time + 50ns);
+    CHECK(reentry_ok && s.stats().callback_failures == 1);
+    error(channels[0]->send(report), mel::ErrorCode::InvalidState); // backwards only on 100
+    error(channels[1]->send(report), mel::ErrorCode::InvalidState); // duplicate only on 300
+    auto invalid = navigation_test_data(time + 99ns);
+    invalid.setLatitude(std::numeric_limits<double>::infinity());
+    error(channels[1]->send(invalid), mel::ErrorCode::InvalidParameters);
+    invalid = navigation_test_data(time + 99ns);
+    invalid.setState(mel::PositionSolutionState::NotSet);
+    error(channels[2]->send(invalid), mel::ErrorCode::InvalidParameters);
+    error(channels[2]->send(navigation_test_data(0ns)), mel::ErrorCode::InvalidParameters);
+    CHECK(observed[0].size() == 1 && observed[1].size() == 1 && observed[2].size() == 1);
+    send(1, time + 1ns); // neither sibling acceptance nor invalid report set its baseline
+    send(2, time + 2ns);
+    CHECK(listener->count() == 0);
+    check_no_device_work(s);
+}
+
+void ambiguous_sink() {
+    auto recording = std::make_shared<rm::Recording>();
+    recording->device_navigation_sink = true;
+    Session s(recording);
+    CHECK(s.control->init("") == ir::Return::Success);
+    check_discovery(s, false);
+    auto listener = std::make_shared<Listener>();
+    unsigned callbacks = 0;
+    for (unsigned id : {100u, 300u, 200u}) {
+        auto ch = s.image(id, listener, false);
+        CHECK(!ch->getCapabilities().getChannelMetadataCapabilities().contains(M::NavigationReportResp));
+        CHECK(ch->registerMetadataCallback(Callback{[&](auto&, auto*) { ++callbacks; }}) == ir::Return::NotSupported);
+        for (auto time : {100ns, 1ns, 100ns}) { // unsupported regardless of prior attempts
+            auto request = ch->send(navigation_test_data(time));
+            CHECK(request.wait_for(0ns) == std::future_status::ready);
+            error(std::move(request), mel::ErrorCode::Unsupported);
+        }
+        CHECK(s.control->detachChannel(ch) == ir::Return::Success);
+        CHECK(ch->registerMetadataCallback(Callback{}) == ir::Return::Fail);
+        error(ch->send(navigation_test_data()), mel::ErrorCode::InvalidState);
+    }
+    CHECK(callbacks == 0 && listener->count() == 0);
+    check_no_device_work(s);
+}
+
+void delivery() {
+    Session s;
+    CHECK(s.control->init("") == ir::Return::Success);
+    auto a = std::make_shared<Listener>(), b = std::make_shared<Listener>(), c = std::make_shared<Listener>();
+    a->retain = true;
+    const std::array ids{100u, 300u, 200u};
+    const std::array listeners{a, b, c};
+    const std::array channels{s.image(100, a), s.image(300, b), s.image(200, c)};
+    const auto check_frame = [&](std::size_t i, const Frame& f, unsigned id) {
+        const auto& product = s.recording->declaration.products[i];
+        const auto& cfg = product.configuration;
+        CHECK(f.header.getFrameID() == id && f.header.getSystemTime() == std::chrono::nanoseconds{ids[i] * 1000 + id});
+        CHECK(f.header.getIntegrationTime() == cfg.exposure && f.header.getColumnOffset() == cfg.offset_x && f.header.getRowOffset() == cfg.offset_y);
+        CHECK(f.header.getSensorNavState().empty() && f.header.getSensorInertialState().empty());
+        check_pixels(f, cfg.width, cfg.height, i ? 2 : 1, [&, i](auto x, auto y, auto native) { return rm::sample({ids[i]}, native, x, y); });
+    };
+    for (const auto& ch : channels) CHECK(ch->enable() == ir::Return::Success);
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        rm::deliver(s.recording, {ids[i]}, 1); listeners[i]->wait(1);
+        check_frame(i, listeners[i]->at(0), 1);
+    }
+    const auto held = a->at(0);
+    const auto* bytes = static_cast<const std::byte*>(held.held->getImageAddress());
+    constexpr auto stamp = 987654321123456ns;
+    for (const auto& ch : channels) accepted(ch->send(navigation_test_data(stamp)), stamp);
+    CHECK(s.recording->reads == 0 && s.recording->applies == 0 && s.recording->legacy_stream_creations == 0);
+    for (unsigned i : {0u, 1u}) {
+        const auto source = ownership(s, i);
+        CHECK(source.live && source.starts == 1 && source.retirements == 0);
+    }
+    const auto dropped = s.stats().dropped_no_buffer;
+    rm::deliver(s.recording, {100}, 2);
+    eventually([&] { return s.stats().dropped_no_buffer == dropped + 1; });
+    CHECK(a->count() == 1 && std::equal(held.bytes.begin(), held.bytes.end(), bytes));
+    CHECK(held.held->release() == ir::Return::Success);
+    const auto rejected = s.stats().rejected_frames;
+    rm::deliver(s.recording, {100}, 2, [](auto& descriptor, auto&) { descriptor.timestamp.valid = false; });
+    eventually([&] { return s.stats().rejected_frames == rejected + 1; });
+    CHECK(a->count() == 1); // An accepted report cannot stand in for a missing frame time.
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        rm::deliver(s.recording, {ids[i]}, 3); listeners[i]->wait(2);
+        const auto before = listeners[i]->at(0), after = listeners[i]->at(1);
+        check_frame(i, after, 3);
+        CHECK(after.worker == before.worker && after.header.getFlags() == before.header.getFlags());
+        CHECK(after.header.getHorizontalFieldOfView() == before.header.getHorizontalFieldOfView());
+        CHECK(after.header.getVerticalFieldOfView() == before.header.getVerticalFieldOfView());
+    }
+    CHECK(a->at(1).held == held.held && held.held->release() == ir::Return::Success);
+    CHECK(channels[0]->disable() == ir::Return::Success && channels[0]->enable() == ir::Return::Success);
+    error(channels[0]->send(navigation_test_data(stamp)), mel::ErrorCode::InvalidState);
+    accepted(channels[0]->send(navigation_test_data(stamp + 1ns)), stamp + 1ns);
+    CHECK(ownership(s, 0).starts == 1 && s.stats().stream_failures == 0);
+}
+
+void retirement() {
+    Session s;
+    CHECK(s.control->init("") == ir::Return::Success);
+    auto listener = std::make_shared<Listener>();
+    const auto report = navigation_test_data(11ns);
+    auto old = s.image(100, listener, false);
+    Gate callback;
+    std::atomic<unsigned> old_calls{0};
+    std::atomic<bool> correct{false};
+    bool gate_failed = false;
+    std::future<mel::RequestFor<ir::NavigationReportResp>> pending;
+    std::future<ir::Return> detach;
+    struct OpenOnExit { Gate& gate; ~OpenOnExit() { gate.open(); } } cleanup{callback};
+    CHECK(old->registerMetadataCallback(Callback{[&](auto& sender, auto* reply) {
+        correct = &sender == old.get() && reply && reply->getSystemTime() == 11ns;
+        ++old_calls;
+    }}) == ir::Return::Success);
+    pending = std::async(std::launch::async, [&] {
+        auto pause = std::pair{&callback, &gate_failed};
+        gige_mel::test_seams::set_configuration_response_hook([](auto point, void* context) noexcept {
+            if (point == gige_mel::test_seams::ConfigurationResponsePoint::navigation_before_dispatch) {
+                const auto& [gate, failed] = *static_cast<std::pair<Gate*, bool*>*>(context);
+                try { gate->block(); } catch (...) { *failed = true; }
+            }
+        }, &pause);
+        auto reply = old->send(report);
+        gige_mel::test_seams::set_configuration_response_hook(nullptr, nullptr);
+        return reply;
+    });
+    callback.wait();
+    // A sibling operation can complete after reservation and before dispatch.
+    auto sibling = s.image(300, listener, false);
+    accepted(sibling->send(report), 11ns);
+    std::promise<void> waiting;
+    auto draining = waiting.get_future();
+    const auto control = s.control;
+    detach = std::async(std::launch::async, [control, old, signal = std::move(waiting)]() mutable {
+        gige_mel::test_seams::set_configuration_response_hook([](auto point, void* context) noexcept {
+            if (point == gige_mel::test_seams::ConfigurationResponsePoint::detach_waiting)
+                static_cast<std::promise<void>*>(context)->set_value();
+        }, &signal);
+        const auto result = control->detachChannel(old);
+        gige_mel::test_seams::set_configuration_response_hook(nullptr, nullptr);
+        return result;
+    });
+    CHECK(draining.wait_for(3s) == std::future_status::ready);
+    CHECK(detach.wait_for(0ns) == std::future_status::timeout && old_calls == 0);
+    callback.open();
+    accepted(pending.get(), 11ns);
+    CHECK(detach.get() == ir::Return::Success && !gate_failed && correct && old_calls == 1);
+
+    auto replacement = s.image(100, listener, false);
+    unsigned replacement_calls = 0;
+    CHECK(replacement->registerMetadataCallback(Callback{[&](auto& sender, auto* reply) {
+        CHECK(&sender == replacement.get() && reply);
+        ++replacement_calls;
+    }}) == ir::Return::Success);
+    error(old->send(navigation_test_data(99ns)), mel::ErrorCode::InvalidState);
+    CHECK(old->registerMetadataCallback(Callback{}) == ir::Return::Fail);
+    accepted(replacement->send(navigation_test_data(1ns)), 1ns);
+    CHECK(replacement_calls == 1 && old_calls == 1);
+}
+
+void control_retirement() {
+    Session s;
+    CHECK(s.control->init("") == ir::Return::Success);
+    auto old = s.image(100, std::make_shared<Listener>(), false);
+    std::weak_ptr<ir::Control> owner = s.control;
+    Gate callback;
+    bool alive_after_release = false;
+    std::future<mel::RequestFor<ir::NavigationReportResp>> pending;
+    struct OpenOnExit { Gate& gate; ~OpenOnExit() { gate.open(); } } cleanup{callback};
+    CHECK(old->registerMetadataCallback(Callback{[&](auto&, auto*) {
+        callback.block();
+        alive_after_release = !owner.expired();
+    }}) == ir::Return::Success);
+    pending = std::async(std::launch::async, [&] { return old->send(navigation_test_data(10ns)); });
+    callback.wait();
+    s.control.reset();
+    CHECK(!owner.expired() && pending.wait_for(0ns) == std::future_status::timeout);
+    callback.open();
+    accepted(pending.get(), 10ns);
+    CHECK(alive_after_release && owner.expired());
+    error(old->send(navigation_test_data(20ns)), mel::ErrorCode::InvalidState);
+    CHECK(old->registerMetadataCallback(Callback{}) == ir::Return::Fail);
+    s.control = ir::getControl(s.instance, s.manager);
+    CHECK(s.control && s.control->init("") == ir::Return::Success);
+    auto replacement = s.image(100, std::make_shared<Listener>(), false);
+    accepted(replacement->send(navigation_test_data(1ns)), 1ns);
+    error(old->send(navigation_test_data(20ns)), mel::ErrorCode::InvalidState);
+}
+
+int run() {
+    const std::pair<const char*, void (*)()> tests[]{
+        {"fixed navigation receipt and independent sibling ordering", receipt},
+        {"ambiguous device-wide navigation sink is not used or advertised", ambiguous_sink},
+        {"enabled receipt leaves Image delivery and buffer ownership unchanged", delivery},
+        {"detach drains reserved response and ends only its attachment session", retirement},
+        {"last Control owner cannot retire during a reserved response", control_retirement},
+    };
+    for (const auto& [name, test] : tests) {
+        try { test(); std::cout << "PASS " << name << '\n'; }
+        catch (const std::exception& e) { std::cerr << "FAIL " << name << ": " << e.what() << '\n'; return 1; }
+    }
+    return 0;
+}
+} // namespace navigation_tests
 
 void synthetic_delivery() {
     Session s(nullptr);
@@ -537,7 +831,7 @@ void fault_and_standby() {
     error(ca->send(ir::CameraCommand{}), mel::ErrorCode::Unsupported);
     error(c2->send(ir::CameraCommand{}), mel::ErrorCode::Unsupported);
     error(c2->send(ir::ConfigSetCommand{}), mel::ErrorCode::Unsupported);
-    error(ca->send(mel::NavigationReport{}), mel::ErrorCode::Unsupported);
+    error(ca->send(mel::NavigationReport{}), mel::ErrorCode::InvalidParameters);
     CHECK(s.recording->applies == 0 && s.recording->reads == 0);
 
     auto& transport = s.recording->sources[1];
@@ -1177,6 +1471,7 @@ void product_optics(bool geometry_only = false) {
 #include "provider_deployment_agreement_tests.inc"
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "navigation") return navigation_tests::run();
     if (argc == 2 && std::string_view(argv[1]) == "timing") {
         const std::pair<const char*, void (*)()> tests[]{
             {"timing admission, strict schema, scopes and no native effects on rejection", timing_tests::admission_and_validation},

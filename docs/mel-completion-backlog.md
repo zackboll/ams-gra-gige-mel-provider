@@ -62,14 +62,14 @@ unknown, observed and unsupported, test correlation, replay, no-I/O rejection,
 coherent snapshots and retirement; qualify actual hardware results only with an
 authorized source and a pinned camera/SDK.
 
-### GIGE-MEL-SURFACE-NAV — Navigation receipt and association
+### GIGE-MEL-SURFACE-NAV — Navigation receipt complete for sink-free fixed Images
 
-Cover Image navigation send and response; define fixed-product/session
-association and the contract for receipt vs forwarding vs physical processing.
-Independent for SDK-free receipt work once the target association is agreed;
-external protocol/ack requires an integration source. Acceptance: tests for
-finite values, time ordering, session reset, sibling association, typed sink
-failure and no fabricated sensor state or frame time.
+Generic [receipt and response](navigation-reception.md) now work per logical
+Image attachment, independent of receiver sharing. The receipt callback is
+implemented generically; the required send remains partial. The device-wide
+sink cannot target fixed products. Remaining work: independently establish a
+product-aware source contract before forwarding, qualify real protocol and
+acceptance, and separately establish any navigation-to-frame association.
 
 ### GIGE-MEL-SURFACE-OPTICS — Source-backed geometry and metadata
 
@@ -165,8 +165,8 @@ and Control retirement, final device close, Buffer wrapper destruction and
 consumer allocation retirement. They cover exact capacity, held delivery release
 and distinct unbound flag append. No service-owned MEL destination allocation
 is supported or introduced. See the [design](tasks/GIGE-MEL-QA-LIFETIME-design.md)
-and [validation](tasks/GIGE-MEL-QA-LIFETIME-validation.md); implementation totals
-are unchanged. Next planned functional task: GIGE-MEL-SURFACE-NAV.
+and [validation](tasks/GIGE-MEL-QA-LIFETIME-validation.md); that task did not
+change implementation totals.
 
 ### GIGE-MEL-QA-ARAVIS-ODD-FRAME — Fake stream rejection reliability
 
