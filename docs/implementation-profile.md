@@ -85,7 +85,10 @@ capability and attachment. Products on the same transport share its source
 receiver and synchronous worker; other transports can dispatch concurrently.
 The SDK-free synthetic and recording fixtures qualify this path, not native
 multi-stream SDK operation. Fixed views reject device-wide configuration and
-advertise no ambiguous Image metadata. Device-local identities, time and
+advertise no ambiguous Image metadata. Each fixed Image without a device-wide
+navigation sink implements [attachment-local navigation receipt and response](navigation-reception.md),
+including before enable. This does not provide navigation-to-frame association.
+Device-local identities, time and
 FOV are not evidence of synchronization or physical optics. The default
 singleton, including its UUID and label, remains unchanged. See the
 [design](tasks/GIGE-MEL-MSTREAM-002-design.md) and

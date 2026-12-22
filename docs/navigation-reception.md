@@ -1,9 +1,11 @@
-# Partial required Image navigation reception (GIGE-MEL-015)
+# Image navigation reception (GIGE-MEL-015 / GIGE-MEL-SURFACE-NAV)
 
-The receipt-only behavior below remains the default. The optional
-[backend navigation forwarding extension](navigation-backend-forwarding.md)
-adds submission before acceptance only for devices implementing a navigation
-sink; its backend failure and threading rules supplement this contract.
+Receipt is supported on legacy Image and on every fixed Image product of a
+device without a navigation sink. The optional [backend forwarding
+extension](navigation-backend-forwarding.md) requires sink acceptance on legacy
+Image when the device exposes a sink. Fixed Image with a device-wide sink
+remains unsupported: the sink cannot identify the logical recipient. There is
+no silent forwarding or fallback to receipt-only on that route.
 
 This is **PARTIAL required navigation support**, not full navigation integration
 or MEL conformance. The MEL consumer supplies `mel::NavigationReport`; the
@@ -21,9 +23,11 @@ and `registerMetadataCallback(NavigationReportResp callback)`. Common MEL
 `AttitudeRate`, `PositionVelocityCovariance`, `Euler` and `NorthEastDown`.
 All declarations and enums remain unchanged.
 
-Only Image advertises `ChannelMetadataCapabilityType::NavigationReportResp`.
-C2 and Health do not. No new sensor, LOS, inertial or navigation-image
-correlation capability is advertised.
+Only eligible Image routes advertise `ChannelMetadataCapabilityType::NavigationReportResp`,
+in both Control discovery and the attached channel's capabilities. A live fixed
+Image with a device-wide sink returns typed `Unsupported` from send and
+`NotSupported` from registration. Non-Image channels do not advertise the
+response. No sensor, LOS, inertial or navigation-to-frame capability is implied.
 
 ## Complete structural validation
 
@@ -61,7 +65,11 @@ or Blended labels either.
 ## One latest accepted report per Image attachment
 
 Private Image-owned storage contains at most one full report, never a queue,
-history, manager-global cache or public query API. The first accepted timestamp
+history, device-wide cache or public query API. Each logical product's current
+attachment has its own state, even when siblings share a receiver. A send only
+affects its recipient. The same report may be accepted independently by siblings;
+there is no broadcast, forwarding to siblings or cross-product deduplication.
+The first accepted timestamp
 must be positive. Each subsequent accepted report must have **strictly greater**
 `systemTime`. Equal/backward values fail with `InvalidState`. Any rejected input
 leaves the retained report unchanged, including rejection during acknowledgement
@@ -95,8 +103,8 @@ Duplicate/backward time, callback reentry, detached or closing channel yields
 `InsufficientLocalResources` without commit or callback (as with other APIs,
 constructing even an error future requires available memory).
 
-The first nonempty callback registration succeeds. Empty registration on a
-usable channel returns `BadPointer`; duplicate, detached/closing and registration
+The first nonempty callback registration on an eligible attachment succeeds.
+Empty registration on that route returns `BadPointer`; duplicate, detached/closing and registration
 from **any provider callback thread** return `Fail`. No replacement/unregister
 API is invented. Callback exceptions are contained and counted by the existing
 ChannelCore policy; the successful future remains available.
@@ -117,10 +125,10 @@ guarantee. Consumers must synchronize shared callback state.
 Detach closes new admission and waits for admitted callbacks; after it returns
 there are no stale callbacks. A blocking consumer can delay detach. Do not wait
 inside a callback for work that depends on callback completion. Reentrant
-submissions/lifecycle/registration are refused, not queued. Defensive Control
-destruction follows existing provider policy. No navigation thread, SDK I/O,
-Aravis device lock, configuration generation or Health/BIT mutation is added.
-Submission works with acquisition disabled or enabled.
+submissions/lifecycle/registration are refused, not queued. A send holds Control
+alive until dispatch is complete, even if the last external owner releases it.
+Local receipt adds no thread, queue, native I/O, configuration or Health/BIT
+mutation and works with acquisition disabled or enabled.
 
 ## Explicit non-association boundary and future gates
 
@@ -153,3 +161,9 @@ six negative variances, time/enum/range boundaries, stale/no-mutation sessions,
 callbacks and exceptions, preparation failure, concurrent reports and gated
 lifecycle/configuration/detach/Control overlaps, independent managers and
 frame/backend/Health/BIT noninterference. See [validation](validation.md).
+
+`provider_fixed_navigation` reuses the SDK-free fixed-product recording with
+two products on one transport and a third on another. It covers per-product
+discovery, receipt without backend work, independent ordering, forwarding
+refusal, retirement, and frame/time/buffer noninterference. See the
+[SURFACE-NAV validation](tasks/GIGE-MEL-SURFACE-NAV-validation.md).

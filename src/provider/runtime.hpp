@@ -75,6 +75,8 @@ struct Runtime {
     std::shared_ptr<const backend::ImageTimingSnapshot> actual_timing;
     bool timing_in_progress{false}; // state_mutex; no current actual during native writes
     bool legacy_image{false}; // one transport/product, both compatibility IDs
+    backend::INavigationSink* navigation_sink{}; // device-wide, borrowed from immutable device
+    bool image_navigation_supported() const noexcept { return legacy_image || !navigation_sink; }
     // Admitted once, before discovery, fixed for this initialized manager.
     backend::ImageReceiverCoordination image_coordination{backend::ImageReceiverCoordination::IndependentReceivers};
     backend::IPreparedAcquisitionRetirement* prepared_retirement{}; // borrowed from immutable device

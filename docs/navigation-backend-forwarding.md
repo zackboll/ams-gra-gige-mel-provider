@@ -16,9 +16,9 @@ The [SDK-free control-authority design](tasks/GIGE-MEL-046-design.md#future-navi
 shows the future boundary; no SDK or ordinary GVCP executor is admitted for
 physical navigation and existing forwarding behavior is unchanged.
 
-The existing MEL ImageChannel NavigationReport entry point optionally forwards
+The legacy ImageChannel NavigationReport entry point optionally forwards
 validated navigation reports to a backend navigation sink. The MEL declarations,
-factory signatures, capability advertisement and response layout are unchanged.
+factory signatures and response layout are unchanged.
 `include/gige_mel/navigation.hpp` defines project-owned values without MEL or
 backend implementation dependencies. `backend.hpp` defines `INavigationSink`,
 an optional C++ source interface implemented alongside `ICameraDevice`; it is
@@ -28,6 +28,16 @@ Devices without that interface retain the existing [receipt-only contract](navig
 The default synthetic backend does not implement a sink. An implemented sink's
 `unsupported` result is returned as MEL `Unsupported`, not silently downgraded
 to successful receipt. No production backend navigation transport is provided.
+
+`INavigationSink::submit_navigation(NavigationReport)` belongs to the opened
+device and carries no logical Image product or attachment identity. Neither the
+owned report nor the profile bridge supplies one. A fixed Image device exposing
+this sink is therefore rejected for navigation before submission, and its Images
+do not advertise or register the response. No inference is made from receiver
+identity, topology size, call order or payload contents. Future product-aware
+forwarding needs an independently specified source contract for explicit logical
+product identity, supported targets and acceptance. It is not a new ABI or SPI
+in this change.
 
 ## Optional camera-profile navigation handler (GIGE-MEL-047)
 
@@ -79,11 +89,12 @@ callback. Response time remains the exact input echo, with zero/unassigned IDs.
 The response does not distinguish receipt-only operation from backend acceptance;
 the selected backend implementation determines the behavior.
 
-There are four distinct boundaries: MEL receipt, backend submission acceptance,
-physical transport delivery, and downstream navigation processing. Only the
-first two are implemented or asserted here (profile preparation, where
-present, sits between them and is not success on its own). Navigation solution state is copied
-as a label distinct from numeric accuracy or covariance; no quality is inferred.
+Provider receipt validates and admits a request; attachment-local retention
+records just the latest accepted report. Optional forwarding attempts submission;
+only the sink can confirm its defined acceptance (profile preparation is not
+acceptance). None establishes physical transport delivery, detector processing or
+association with a frame. Navigation solution state is copied as a label distinct
+from numeric accuracy or covariance; no quality is inferred.
 
 The callback snapshot and response allocation precede submission. Backend
 failure leaves the attachment's latest accepted report and monotonic admission

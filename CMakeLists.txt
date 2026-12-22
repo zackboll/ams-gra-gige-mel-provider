@@ -337,6 +337,8 @@ if(BUILD_TESTING)
   target_link_libraries(provider_multistream_tests PRIVATE gige_mel_provider_test_seams gige_mel_backend
     gige_mel_build_options Threads::Threads)
   add_test(NAME provider_multistream COMMAND provider_multistream_tests)
+  add_test(NAME provider_fixed_navigation COMMAND provider_multistream_tests navigation)
+  set_tests_properties(provider_fixed_navigation PROPERTIES TIMEOUT 30)
   add_test(NAME provider_prepared_acquisition COMMAND provider_multistream_tests prepared)
   add_test(NAME provider_multi_image_timing COMMAND provider_multistream_tests timing)
   target_compile_definitions(provider_multistream_tests PRIVATE

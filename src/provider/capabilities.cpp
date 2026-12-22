@@ -75,9 +75,10 @@ ir::ChannelCapability capability(const Runtime& runtime, ir::ChannelType type,
     }
     cap.setChannelTypes({type});
     std::set<ir::ChannelMetadataCapabilityType> metadata{ir::ChannelMetadataCapabilityType::ChannelCommsTestRep};
+    if (type == ir::ChannelType::IRSTImage && runtime.image_navigation_supported())
+        metadata.insert(ir::ChannelMetadataCapabilityType::NavigationReportResp);
     if (type == ir::ChannelType::IRSTImage && runtime.legacy_image) {
         metadata.insert(ir::ChannelMetadataCapabilityType::CameraCommandResp);
-        metadata.insert(ir::ChannelMetadataCapabilityType::NavigationReportResp);
         if (runtime.los_support.euler) metadata.insert(ir::ChannelMetadataCapabilityType::LineOfSightEuler);
         if (runtime.los_support.report) metadata.insert(ir::ChannelMetadataCapabilityType::LineOfSightReport);
         if (runtime.camera_capabilities.known_empty_defect_map)

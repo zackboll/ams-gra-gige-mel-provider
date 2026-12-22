@@ -2,6 +2,7 @@
 #include "channel_core.hpp"
 #include "unsupported_callbacks.hpp"
 #include "navigation_translation.hpp"
+#include "test_hooks.hpp"
 #include <irmel/library/image/ImageChannel.h>
 #include <cmath>
 
@@ -38,9 +39,10 @@ public:
      * systemTime (nanoseconds) must strictly increase within this attachment.
      * @return Ready receipt with exact input time and zero correlation IDs, or
      * an error future. Rejections leave the local latest report unchanged.
-     * @note Under operations and with Control/channel pinned, forward once to
-     * an optional sink. Without a sink, success means local receipt only; with
-     * a sink it also means backend acceptance as defined by that sink, not
+     * @note Legacy Image may forward once to the optional device-wide sink;
+     * fixed Image rejects if that sink is present (it has no product identity).
+     * Without a sink, success means local receipt only; with a sink on legacy
+     * Image it also means backend acceptance as defined by that sink, not
      * physical application, time alignment or frame association. Timeout or
      * sink exception can leave external acceptance uncertain (no rollback).
      * A reserved receipt callback runs inline after unlocking and is drained
@@ -59,8 +61,8 @@ public:
         try {
             std::lock_guard operation(runtime_->operations);
             if (is_detached()) return failed<ir::NavigationReportResp>(mel::ErrorCode::InvalidState, "channel is detached");
-            if (!runtime_->legacy_image)
-                return failed<ir::NavigationReportResp>(mel::ErrorCode::Unsupported, "navigation is not associated with fixed Image products");
+            if (!runtime_->image_navigation_supported())
+                return failed<ir::NavigationReportResp>(mel::ErrorCode::Unsupported, "device navigation sink cannot target a fixed Image product");
             if (const auto error = navigation_error(report))
                 return failed<ir::NavigationReportResp>(mel::ErrorCode::InvalidParameters, *error);
             if (latest_navigation_ && report.getSystemTime() <= latest_navigation_->getSystemTime())
@@ -71,7 +73,7 @@ public:
             reply.setReqId(0);
             reply.setSystemTime(report.getSystemTime()); // Exact echo, not an acknowledgement clock.
             result = ready(reply);
-            if (auto* sink = dynamic_cast<backend::INavigationSink*>(runtime_->device.get())) {
+            if (auto* sink = runtime_->navigation_sink) {
                 try {
                     NavigationSubmissionGuard submission;
                     const auto submitted = sink->submit_navigation(backend_navigation(report));
@@ -93,6 +95,9 @@ public:
         } catch (const std::bad_alloc&) {
             return failed<ir::NavigationReportResp>(mel::ErrorCode::InsufficientLocalResources, "navigation preparation or submission allocation failed; backend acceptance is not confirmed");
         }
+#if defined(GIGE_MEL_PROVIDER_TEST_SEAMS)
+        if (callback) GIGE_MEL_CONFIGURATION_RESPONSE_SEAM(navigation_before_dispatch);
+#endif
         invoke(callback, reply, nullptr, true);
         return result;
     }
@@ -138,7 +143,8 @@ public:
         if (!control_pin) return ir::Return::Fail;
         const auto self = shared_from_this();
         std::lock_guard operation(runtime_->operations);
-        if (!runtime_->legacy_image) return ir::Return::NotSupported;
+        if (is_detached()) return ir::Return::Fail;
+        if (!runtime_->image_navigation_supported()) return ir::Return::NotSupported;
         return register_callback(navigation_callback_, std::move(callback));
     }
     GIGE_UNSUPPORTED_CALLBACK(ir::CandidateObjectMessage)

@@ -44,6 +44,11 @@ unmet; its count does not certify the overall profile.
 
 ## Measured inventory
 
+[SURFACE-NAV](tasks/GIGE-MEL-SURFACE-NAV-design.md#completeness-decision) moves
+only the Image navigation receipt callback from partial to generic. The send
+remains partial: device-wide sinks cannot target fixed products and no physical
+source processing or frame association is qualified.
+
 <!-- BEGIN GENERATED MEL COMPLETENESS -->
 
 | Pinned component | Revision | Tree |
@@ -60,15 +65,15 @@ unmet; its count does not certify the overall profile.
 | Control | 6 | 4 | 1 | 1 | 0 | 0 | 0 | 0 | SDK-free 6, controlled 4 |
 | Factories | 4 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | SDK-free 4, controlled 3 |
 | Health | 9 | 1 | 0 | 4 | 4 | 0 | 0 | 0 | SDK-free 9 |
-| Image | 15 | 2 | 2 | 5 | 6 | 0 | 1 | 0 | SDK-free 12, controlled 1, physical 1 |
+| Image | 15 | 3 | 2 | 4 | 6 | 0 | 1 | 0 | SDK-free 12, controlled 1, physical 1 |
 | Instrumentation | 3 | 0 | 0 | 0 | 0 | 3 | 0 | 0 | — |
 | Scheduling | 12 | 2 | 0 | 3 | 7 | 0 | 0 | 0 | SDK-free 12 |
 | StackedImage | 3 | 1 | 1 | 0 | 1 | 0 | 2 | 0 | SDK-free 3 |
 | Track | 7 | 0 | 0 | 0 | 0 | 7 | 0 | 0 | — |
-| **Total** | 94 | 31 | 8 | 19 | 26 | 10 | 24 | 7 | SDK-free 81, controlled 15, physical 1 |
+| **Total** | 94 | 32 | 8 | 18 | 26 | 10 | 24 | 7 | SDK-free 81, controlled 15, physical 1 |
 
-- **Functional:** 39/94 = **41.5%**.
-- **Surface:** 65/94 = **69.1%**.
+- **Functional:** 40/94 = **42.6%**.
+- **Surface:** 66/94 = **70.2%**.
 
 Applicable rows with no cited contract test (13):
 
