@@ -170,12 +170,13 @@ change implementation totals.
 
 ### GIGE-MEL-QA-ARAVIS-ODD-FRAME — Fake stream rejection reliability
 
-Investigate the unresolved `aravis_stream_contract` line 1316 failure in the
-[SURFACE-002 validation record](tasks/GIGE-MEL-SURFACE-002-validation.md#retained-attempts-and-open-findings).
-Distinguish Fake frame delivery, the SDK pop/decode outcome and the observed
-rejection at the receive deadline. Capture the actual receive result and fixture
-progress in a focused comparison before deciding whether a fixture or adapter
-change is justified. The passing hosted-equivalent suite does not explain the
-original intermittent failure. Keep the assertion and timeout intact until
-there is evidence for a correction. This QA task is separate from MEL buffer
-scope and does not change any completeness row.
+The [R2 investigation](tasks/GIGE-MEL-SURFACE-MISSION-R2-validation.md)
+reproduced the `aravis_stream_contract` assertion with **no decoded buffer**
+after a successful start, including on pre-mission main under bounded host
+load. The test now waits for genuine Fake output before exercising the unchanged
+receive budgets and requires a decoded forced-odd frame plus the profile-specific
+rejection. Controlled startup delay, missing delivery and odd acceptance
+separately validate that boundary. The original [SURFACE-002 finding](tasks/GIGE-MEL-SURFACE-002-validation.md#retained-attempts-and-open-findings)
+and R1 failure remain recorded; neither log captured the actual receive result.
+The demonstrated fixture-readiness defect is corrected, not attributed to a
+production defect or sanitizer finding. No MEL completeness change.
