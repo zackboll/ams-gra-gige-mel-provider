@@ -82,15 +82,15 @@ only claim physical camera optics/pointing after calibration evidence.
 
 ### GIGE-MEL-SURFACE-MISSION — Track and Stack scope and attachment
 
-Decide the required Stack/no-source boundary and generic mission attachment
-semantics. Track's seven declarations remain missing; start with a separate
-scope/closure review, then a Track façade with real no-source behavior and
-callbacks only for a defined source. Preserve source-formed Stack delivery;
-exercise Stack metadata and source-gated attachment separately from Track. Can
-proceed independently of physical qualification for semantics and recording
-tests; valid Track/TSI behavior depends on source and target Skill workflow.
-Acceptance: no false channel advertisement, owned source retirement, correct
-candidate routing and correlation; no invented tracker, stack or pointing data.
+**Audited; Path C for Track.** Track's seven declarations remain unimplemented.
+The [pinned design audit](tasks/GIGE-MEL-SURFACE-MISSION-design.md) records the
+contradictory `SystemTrackDataResponse` annotation/prose, unresolved pointing
+and candidate routing, and the minimum authority/source facts before proposing
+an optional companion. Stack remains source-gated; unsupported LOS3D
+registration now rejects invalid lifecycle contexts first. See the
+[validation record](tasks/GIGE-MEL-SURFACE-MISSION-validation.md) for the
+no-source, metadata and retirement regressions. No completeness increase.
+Track and physical TSI work require a qualified source and target Skill workflow.
 
 ### GIGE-MEL-SURFACE-INSTR — Instrumentation scope and minimum implementation
 

@@ -19,6 +19,10 @@ The [Instrumentation audit](tasks/GIGE-MEL-SURFACE-INSTR-design.md) and
 [no-source regression](tasks/GIGE-MEL-SURFACE-INSTR-validation.md) distinguish
 Control rejection from callable Instrumentation operations; all three remain missing.
 
+[SURFACE-MISSION](tasks/GIGE-MEL-SURFACE-MISSION-validation.md) records the
+same distinction for Track and qualifies the Stack LOS3D rejection boundary.
+The Track operation rows have no direct test evidence because none are callable.
+
 [QA-LIFETIME](tasks/GIGE-MEL-QA-LIFETIME-validation.md) adds direct SDK-free
 Manager and Buffer destruction evidence and strengthens Control retirement,
 Buffer capacity and flag qualification. MEL destination storage remains

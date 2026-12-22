@@ -18,7 +18,12 @@ and inherited surface, but discovers it only for an explicitly qualified source.
 `dynamic_pointer_cast`, the exact advertised stack identity and `StackedImage`
 type, and permits one attached stack channel per manager. Existing Image/C2/Health
 UUID suffixes 1/2/3 are unchanged; Stack uses 4 and `/stacked-image`.
-No alternative `IRFactory`/registry entry point is exported.
+No alternative `IRFactory`/registry entry point is exported. The
+[declaration audit](tasks/GIGE-MEL-SURFACE-MISSION-design.md) distinguishes the
+required class from conditional stack delivery; fixed Image products do not
+imply a Stack source. LOS3D registration returns `Return::NotSupported` on a
+live attachment without retaining the callable. Provider callback reentry,
+unavailable Control and detached handles instead return `Return::Fail`.
 
 ```cpp
 Return onImageStack(Channel&, const StackFrameHeader&, std::shared_ptr<Buffer>);

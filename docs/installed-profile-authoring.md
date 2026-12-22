@@ -211,6 +211,14 @@ native observation provenance (including absence and clock semantics). The
 common provider should own MEL admission, dispatch and retirement; do not copy
 its channel code or extend the matched module SPI to supply placeholder reports.
 
+Track has no installed source contract. The [mission-channel audit](tasks/GIGE-MEL-SURFACE-MISSION-design.md)
+identifies the workflow and source facts needed before adding one. An adapter
+that already produces a qualified Stack can use the existing source-level
+`IStackedImageSource` companion; see the [Stack contract](stacked-image-provider.md).
+Neither a matched profile nor a multi-product Image plan implies Stack or Track
+support. Keep formation and mission data in the external adapter and leave
+MEL discovery, attachment and retirement to the provider.
+
 ## 7. Qualify in stages
 
 Keep exact build/SDK identities, input configuration and observed results for
