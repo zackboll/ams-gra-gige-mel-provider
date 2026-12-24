@@ -83,7 +83,7 @@
           "symbol": "C2ChannelImpl::send(BIT_Command)"
         }
       ],
-      "behavior": "One synchronous observed-software test (ID 1), accepted and completed with software fault data; no hardware BIT.",
+      "behavior": "One synchronous provider-software test (ID 1). Command acceptance is independent of the two item results: committed configuration authorization and absence of observed acquisition-path failure (including unresolved prepared cleanup). No camera I/O or hardware BIT.",
       "evidence": [
         {
           "path": "tests/provider_bit_tests.inc",

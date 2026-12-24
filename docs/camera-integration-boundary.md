@@ -14,6 +14,23 @@ admission branches of the same operation, not extra entries in the denominator.
 | C | Generic MEL behavior with execution or live data delegated | Open/configure/readback/receive/retire, qualified time and live metadata, optional navigation ingestion, hardware BIT, source-defined stacks and tasks. |
 | D | Explicit unsupported when the selected camera does not supply a capability | Unavailable actuation, telemetry and source-dependent requests: preserve state and omit advertisement. |
 
+## Health and device diagnostics
+
+The provider owns Health publication, admission, callbacks, lifecycle, schema-1
+diagnostics, software BIT and subsystem correlation without camera-specific MEL
+code. Provider initialization, committed configuration, logical acquisition
+ownership, delivery history, terminal failure and unresolved retirement are
+different observations. Current device reachability/condition, physical BIT,
+discrete states, security audit events and NUC temperatures are unknown without
+genuine sources. Unsupported registrations stay unadvertised; software BIT is
+not hardware BIT. No new companion is required or available in this revision.
+
+The [Path B design](tasks/GIGE-MEL-SURFACE-HEALTH-design.md#future-optional-diagnostic-source-not-a-public-spi)
+specifies a future small read-only boundary: the adapter owns genuine,
+fresh observations and bounded native lifetime; the provider validates,
+constructs MEL reports, keeps independent provenance, and drains admitted
+sampling before retirement. Hardware BIT execution needs its own contract.
+
 ## Integration routes today and next
 
 | Area | Existing boundary and limitations | Proposed next step |

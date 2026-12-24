@@ -54,6 +54,11 @@ adds evidence for no-source Control admission and the existing Stack LOS3D
 rejection. No classifications change: Track remains unimplemented, and the
 reachable Stack LOS3D callback registration remains an unsupported stub.
 
+[SURFACE-HEALTH](tasks/GIGE-MEL-SURFACE-HEALTH-design.md#completeness-decision)
+strengthens provider-software timing/readiness and unsupported registration
+evidence. Health remains 1 generic, 4 partial, 4 stubbed; no row is promoted and
+the 94-operation denominator is unchanged.
+
 <!-- BEGIN GENERATED MEL COMPLETENESS -->
 
 | Pinned component | Revision | Tree |

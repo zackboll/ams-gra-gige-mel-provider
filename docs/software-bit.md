@@ -33,11 +33,14 @@ distributed identity allocation scheme, or physical inventory.
 
 Exactly two logical item names appear in the catalogue and each completion:
 
-1. `gige_mel.configuration_known_valid`: Pass only when initialized and current
-   configuration is known valid by the existing apply/readback contract.
-2. `gige_mel.owned_acquisition_without_terminal_failure`: Fail only when Image
-   acquisition is logically owned and its captured terminal-failure flag is set.
-   Idle and owned-without-observed-failure both Pass.
+1. `gige_mel.configuration_known_valid`: Pass only when initialized and the
+   last committed configuration authorization is valid. C2 execution serializes
+   with timing apply/readback; Health sampling does not execute this test.
+2. `gige_mel.owned_acquisition_without_terminal_failure`: Fail for an observed
+   terminal Image/Stack acquisition fault or an unresolved prepared acquisition
+   or cleanup fence (even after local ownership is removed). Ordinary idle and
+   ownership without such a fault both Pass. The stable item identifier is
+   not evidence of ownership, frame delivery, or healthy hardware.
 
 The overall result is Pass only if both pass. Failed items and overall failure
 have useful nonempty reasons; passing items/results have empty failure reasons.

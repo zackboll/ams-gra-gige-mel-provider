@@ -413,6 +413,82 @@ public:
     }
 };
 
+void check_unsupported_health(ir::HealthStatusChannel& channel, ir::Return expected) {
+    const auto check = [&]<class T>() {
+        using Callback = std::function<void(ir::Channel&, const T*)>;
+        CHECK(channel.registerMetadataCallback(Callback{}) == expected);
+        auto calls = std::make_shared<std::atomic<unsigned>>(0);
+        CHECK(channel.registerMetadataCallback(Callback{[calls](auto&, auto*) { ++*calls; }}) == expected);
+        CHECK(calls.use_count() == 1 && *calls == 0);
+    };
+    check.template operator()<ir::LFStatus>();
+    check.template operator()<mel::DiscreteStatus>();
+    check.template operator()<mel::MFA_SecurityAuditRecord>();
+    check.template operator()<ir::NUC_TempData>();
+}
+
+void health_unsupported_lifecycle() {
+    auto backend = std::make_shared<CountingBackend>();
+    Fixture f(true, backend), peer;
+    auto health = attach_health(f), other = attach_health(peer);
+    const auto calls = backend->calls->load();
+    check_unsupported_health(*health, ir::Return::NotSupported);
+    CHECK(health->enable() == ir::Return::Success);
+    check_unsupported_health(*health, ir::Return::NotSupported);
+    CHECK(health->disable() == ir::Return::Success);
+
+    std::exception_ptr reentry_error;
+    bool checked = false;
+    CHECK(health->registerMetadataCallback(CommsCallback{[&](auto&, auto*) {
+        try {
+            check_unsupported_health(*health, ir::Return::Fail);
+            check_unsupported_health(*other, ir::Return::Fail);
+        } catch (...) { reentry_error = std::current_exception(); }
+        checked = true;
+    }}) == ir::Return::Success);
+    CHECK(response(health->send(comms_request(403, 404)))->getRequestID() == 404);
+    CHECK(checked);
+    if (reentry_error) std::rethrow_exception(reentry_error);
+    CHECK(f.control->detachChannel(health) == ir::Return::Success);
+    auto replacement = attach_health(f);
+    check_unsupported_health(*health, ir::Return::Fail);
+    check_unsupported_health(*replacement, ir::Return::NotSupported);
+    CHECK(backend->calls->load() == calls);
+    f.control.reset();
+    check_unsupported_health(*replacement, ir::Return::Fail);
+}
+
+void health_unsupported_control_retiring() {
+    auto plan = std::make_shared<ReceivePlan>();
+    const auto destruction = std::make_shared<WatchdogGate>();
+    plan->destruction = destruction;
+    Fixture f(true, std::make_shared<TransformBackend>(Transform::none, plan));
+    auto health = attach_health(f); // Follows Image in Control's retirement order.
+    std::weak_ptr<ir::Control> control = f.control;
+    std::future<void> retired;
+    TestCleanup cleanup{[&] {
+        plan->open(); destruction->open();
+        if (retired.valid()) retired.wait();
+    }};
+    f.add_buffer();
+    CHECK(f.image->enable() == ir::Return::Success);
+    plan->wait_for(&ReceivePlan::entered);
+    retired = std::async(std::launch::async, [owner = std::move(f.control)]() mutable { owner.reset(); });
+    plan->wait_for(&ReceivePlan::stop_requested);
+    plan->open();
+    destruction->wait_for_entry();
+    // The last Control reference is gone, but destruction has not yet reached
+    // Health. Registration must refuse without waiting for the operation lock.
+    CHECK(control.expired());
+    check_unsupported_health(*health, ir::Return::Fail);
+    CHECK(retired.wait_for(0ms) == std::future_status::timeout);
+    destruction->open();
+    CHECK(retired.wait_for(2s) == std::future_status::ready);
+    retired.get();
+    destruction->check();
+    check_unsupported_health(*health, ir::Return::Fail);
+}
+
 void health_no_io() {
     auto backend = std::make_shared<CountingBackend>();
     Fixture f(true, backend);

@@ -47,8 +47,11 @@ callback succeeds; empty returns
 BadPointer on a usable channel; duplicate returns Fail. Registration on a
 detached channel or from **any provider callback on the thread**, including
 another manager's callback, fails. There is no replacement or unregister API.
-The other four registrations return NotSupported: LFStatus, DiscreteStatus,
-MFA_SecurityAuditRecord, and NUC_TempData.
+The other four registrations (LFStatus, DiscreteStatus,
+MFA_SecurityAuditRecord, NUC_TempData) return `NotSupported` on a live attached
+channel, enabled or disabled. Provider-wide callback reentry, unavailable
+Control and detached handles return `Fail` first. Neither form of rejection
+retains/invokes the callable or affects acquisition.
 
 ### Required metadata status (GIGE-MEL-041)
 
@@ -61,12 +64,11 @@ MFA_SecurityAuditRecord, and NUC_TempData.
 | `NUC_TempData` | Optional | NotSupported | No sensor source |
 
 The pinned `ChannelMetadataCapabilityType` has no enumerator for
-`DiscreteStatus` or `MFA_SecurityAuditRecord`, and `ChannelCapability` expects
-unadvertised registrations to return NotSupported. Reserved values are not
-repurposed. For these two blocked surfaces, NotSupported takes precedence over
-lifecycle state: empty, repeated, callback-context, detached and
-post-destruction calls all return NotSupported. Nothing is retained, invoked or
-recorded in diagnostics.
+`DiscreteStatus`, `MFA_SecurityAuditRecord`, or `NUC_TempData`, and
+`ChannelCapability` expects unadvertised registrations to return NotSupported
+on the usable path. Reserved values are not repurposed. The lifecycle-first
+rejection described above also applies to these three types. Nothing is
+retained, invoked or recorded in diagnostics.
 
 See the [GIGE-MEL-041 design](tasks/GIGE-MEL-041-design.md) for the contract
 analysis, event-source investigation and prepared upstream issue, and the
@@ -95,6 +97,12 @@ The settled-state mapping is evaluated from one captured core snapshot:
 | Valid configuration, owned Image acquisition without observed terminal failure | Operate |
 | Initialized, valid configuration, no owned Image acquisition | Standby |
 | Defensive uninitialized case (not normally publicly attachable) | Unknown |
+
+During timing apply/readback, a previously valid configuration reports
+`Unknown` and describes the in-flight transaction rather than idle readiness.
+An existing recovery requirement or acquisition-path failure stays `Degraded`.
+See the [full state and provenance matrix](tasks/GIGE-MEL-SURFACE-HEALTH-design.md#state-and-provenance-matrix)
+for Stack, virtual tasking, prepared ownership and retirement.
 
 All reports use `StateTransitionStatus::NotTransitioning`. State descriptions
 explain these observations; the human-readable mode describes the experimental
@@ -153,7 +161,7 @@ locale-independent unsigned decimal, without grouping or a sign.
 | `gige_mel.health_schema` | Literal `1` |
 | `gige_mel.backend_id` | Selected backend identifier, copied before publication starts |
 | `gige_mel.device_id` | Configured logical device selector |
-| `gige_mel.configuration_valid` | `true` or `false`: configuration authorizes acquisition, independently of ownership and native fences |
+| `gige_mel.configuration_valid` | `true` or `false`: last committed acquisition-authorization latch, independently of ownership and native fences; not current timing readback during `applying` |
 | `gige_mel.configuration_generation` | Current provider configuration generation; advances after attempted apply/readback, not schema rejection |
 | `gige_mel.acquisition_state` | `idle`, `running`, or `faulted`: acquisition ownership and observed failure, independent of configuration validity |
 | `gige_mel.delivered_frames` | Cumulative frames admitted to Image listener delivery (including a listener that subsequently throws) |

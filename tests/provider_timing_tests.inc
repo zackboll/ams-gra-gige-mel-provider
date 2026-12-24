@@ -84,9 +84,15 @@ using Outcome = std::variant<ir::Return, mel::ErrorCode>;
 bool is(const Outcome& o, ir::Return r) { return std::holds_alternative<ir::Return>(o) && std::get<ir::Return>(o) == r; }
 bool is(const Outcome& o, mel::ErrorCode c) { return std::holds_alternative<mel::ErrorCode>(o) && std::get<mel::ErrorCode>(o) == c; }
 
-using Sample = std::map<std::string, std::string>;
+struct Sample {
+    mel::MFA_Status status;
+    std::map<std::string, std::string> details;
+    ir::SubsystemStatusResp subsystem;
+    const std::string& at(const std::string& name) const { return details.at(name); }
+};
 
-// Persistent Detailed observer (GIGE-MEL-DEPLOY-003-R1).
+// Persistent observer of Status, Detailed and Subsystem from one cycle
+// (extends the GIGE-MEL-DEPLOY-003-R1 Detailed-only observer).
 //
 // Causal sequencing: the channel's single Health worker captures a snapshot,
 // dispatches it, and captures the next one only after that dispatch returns.
@@ -105,6 +111,9 @@ struct HealthObserver {
     std::mutex m;
     std::condition_variable cv;
     std::vector<Sample> samples; // capture order (one worker per enable)
+    // Staging fields are accessed only by the single Health publisher, in
+    // callback order. The test thread receives only complete batch copies.
+    Sample pending;
     Hold hold_state{Hold::idle};
     bool hold_expired{false};
     struct Attachment {
@@ -133,7 +142,14 @@ struct HealthObserver {
             if (c.getChannelTypes() == std::vector{ir::ChannelType::HealthAndStatus}) cfg.setChanID(c.getChanID());
         attachment.channel = std::dynamic_pointer_cast<ir::HealthStatusChannel>(f.control->attachChannel(cfg));
         CHECK(attachment.channel);
+        CHECK(attachment.channel->registerMetadataCallback(std::function<void(ir::Channel&, const mel::MFA_Status*)>{
+            [this](auto&, auto* msg) { pending.status = *msg; }}) == ir::Return::Success);
         CHECK(attachment.channel->registerMetadataCallback(std::function<void(ir::Channel&, const mel::MFA_StatusDetailed*)>{
+            [this](auto&, auto* msg) {
+                pending.details.clear();
+                for (const auto& p : msg->getStatus()) pending.details.emplace(p.getName(), p.getValue());
+            }}) == ir::Return::Success);
+        CHECK(attachment.channel->registerMetadataCallback(std::function<void(ir::Channel&, const ir::SubsystemStatusResp*)>{
             [this](auto&, auto* msg) { record(*msg); }}) == ir::Return::Success);
         CHECK(attachment.channel->enable() == ir::Return::Success);
     }
@@ -142,16 +158,15 @@ struct HealthObserver {
 
     std::shared_ptr<ir::HealthStatusChannel> channel() const { return attachment.channel; }
     // Health worker. A held dispatch waits (bounded) for release().
-    void record(const mel::MFA_StatusDetailed& msg) {
-        Sample s;
-        for (const auto& p : msg.getStatus()) s[p.getName()] = p.getValue();
+    void record(const ir::SubsystemStatusResp& msg) {
+        pending.subsystem = msg;
         std::unique_lock lock(m);
         if (hold_state == Hold::armed) {
             hold_state = Hold::holding;
             cv.notify_all();
             if (!cv.wait_for(lock, 4s, [&] { return hold_state == Hold::released; })) hold_expired = true;
         }
-        samples.push_back(std::move(s));
+        samples.push_back(std::move(pending));
         cv.notify_all();
     }
     // Hold the next dispatch before it is recorded; its snapshot is already captured.
@@ -218,7 +233,13 @@ std::string timing_state(const Sample& s) { return s.at("gige_mel.image_timing_s
 // Applying: no current or historical value of any product, no product count.
 void check_applying(const Sample& s) {
     CHECK(timing_state(s) == "applying" && s.at("gige_mel.image_timing_products") == "0");
-    CHECK(std::ranges::none_of(s, [](const auto& p) {
+    CHECK(s.at("gige_mel.configuration_valid") == "true"); // Last committed validity, not current readback.
+    CHECK(s.status.getMFAState() == mel::MFA_State::Unknown);
+    CHECK(s.status.getMFAStateDescription().find("in progress") != std::string::npos);
+    const auto csci = s.subsystem.getCSCI();
+    CHECK(csci.size() == 1 && csci.front().getMode() == ir::CSCIMode::Unknown);
+    CHECK(s.subsystem.getFailureLevel() == ir::Failure::Available); // No software fault introduced by applying.
+    CHECK(std::ranges::none_of(s.details, [](const auto& p) {
         return p.first.starts_with("gige_mel.image_timing.") || p.first.starts_with("gige_mel.image_timing_historical.");
     }));
 }
@@ -231,7 +252,7 @@ void check_current(const Sample& s, const TimingValues& v) {
         CHECK(s.at(prefix + ".frame_rate_hz") == std::to_string(v.rate));
         CHECK(s.at(prefix + ".exposure_ns") == std::to_string(exposure));
     }
-    CHECK(std::ranges::none_of(s, [](const auto& p) { return p.first.starts_with("gige_mel.image_timing_historical."); }));
+    CHECK(std::ranges::none_of(s.details, [](const auto& p) { return p.first.starts_with("gige_mel.image_timing_historical."); }));
 }
 // Any recorded sample: applying at a generation whose transaction was in
 // progress, or current with exactly the authoritative values of its generation.
@@ -362,8 +383,8 @@ void stopped_transaction() {
     const auto before = std::make_tuple(f.cap(100).getWidth(), f.cap(100).getBufferSize(), f.cap(300).getRowPitch(),
                                         f.cap(200).getBitDepth(), f.cap(200).getChanID().getUUID());
     auto h = health_detail(f);
-    CHECK(h["gige_mel.image_timing_state"] == "current" && h["gige_mel.image_timing.200.exposure_ns"] == "3000000");
-    const auto generation = std::stoull(h["gige_mel.configuration_generation"]);
+    CHECK(h.at("gige_mel.image_timing_state") == "current" && h.at("gige_mel.image_timing.200.exposure_ns") == "3000000");
+    const auto generation = generation_of(h);
     const auto before_responses = f.status_count();
     CHECK(is(f.send(UINT32_MAX, payload(20, 1'000'000, 2'000'000)), ir::Return::Success));
     CHECK(f.status_count() == before_responses + 1);
@@ -375,10 +396,10 @@ void stopped_transaction() {
     for (const auto& e : f.timing->events()) ops.push_back(e.op);
     CHECK((ops == std::vector{Op::read, Op::write_rate, Op::write_exposure_t0, Op::write_exposure_200, Op::read}));
     h = health_detail(f);
-    CHECK(std::stoull(h["gige_mel.configuration_generation"]) == generation + 1 && h["gige_mel.configuration_valid"] == "true");
-    CHECK(h["gige_mel.image_timing.100.frame_rate_hz"] == "20" && h["gige_mel.image_timing.300.exposure_ns"] == "1000000");
-    CHECK(h["gige_mel.image_timing.200.exposure_ns"] == "2000000" && h["gige_mel.image_timing_products"] == "3");
-    CHECK(std::ranges::none_of(h, [](const auto& p) { return p.first.find("historical") != std::string::npos; }));
+    CHECK(generation_of(h) == generation + 1 && h.at("gige_mel.configuration_valid") == "true");
+    CHECK(h.at("gige_mel.image_timing.100.frame_rate_hz") == "20" && h.at("gige_mel.image_timing.300.exposure_ns") == "1000000");
+    CHECK(h.at("gige_mel.image_timing.200.exposure_ns") == "2000000" && h.at("gige_mel.image_timing_products") == "3");
+    CHECK(std::ranges::none_of(h.details, [](const auto& p) { return p.first.find("historical") != std::string::npos; }));
     // The checked-in example document applies exactly to this fixture's scopes.
     std::ifstream file(GIGE_MEL_TIMING_EXAMPLE);
     const std::string example{std::istreambuf_iterator<char>(file), {}};
@@ -404,17 +425,17 @@ void failures_and_recovery() {
         CHECK(s.getCommandID() == 7 && s.getState() == ir::CommandState::Rejected);
         CHECK(s.getReasonDescription().find(text) != std::string::npos);
         auto h = health_detail(f);
-        CHECK(h["gige_mel.configuration_valid"] == (valid ? "true" : "false"));
-        CHECK(h["gige_mel.image_timing_state"] == (valid ? "current" : "invalid"));
+        CHECK(h.at("gige_mel.configuration_valid") == (valid ? "true" : "false"));
+        CHECK(h.at("gige_mel.image_timing_state") == (valid ? "current" : "invalid"));
         if (valid) {
             for (const auto& e : actual) {
-                CHECK(h["gige_mel.image_timing." + std::to_string(e.product.value) + ".exposure_ns"] == std::to_string(e.exposure.count()));
-                CHECK(h["gige_mel.image_timing." + std::to_string(e.product.value) + ".frame_rate_hz"] == std::to_string(e.frame_rate_hz));
+                CHECK(h.at("gige_mel.image_timing." + std::to_string(e.product.value) + ".exposure_ns") == std::to_string(e.exposure.count()));
+                CHECK(h.at("gige_mel.image_timing." + std::to_string(e.product.value) + ".frame_rate_hz") == std::to_string(e.frame_rate_hz));
             }
         } else {
             // Prior values are explicitly historical, never current.
-            CHECK(h.count("gige_mel.image_timing.100.exposure_ns") == 0);
-            CHECK(h["gige_mel.image_timing_historical.100.exposure_ns"] == "1000000");
+            CHECK(!h.details.contains("gige_mel.image_timing.100.exposure_ns"));
+            CHECK(h.at("gige_mel.image_timing_historical.100.exposure_ns") == "1000000");
         }
         auto ch = f.image(100, std::make_shared<Listener>());
         CHECK((ch->enable() == ir::Return::Success) == valid);
@@ -424,7 +445,7 @@ void failures_and_recovery() {
             // Explicit stopped-state recovery with a fresh complete transaction.
             f.timing->fault = Fault::none;
             CHECK(is(f.send(8, payload(15, 1'000'000, 2'000'000)), ir::Return::Success));
-            CHECK(health_detail(f)["gige_mel.configuration_valid"] == "true");
+            CHECK(health_detail(f).at("gige_mel.configuration_valid") == "true");
             CHECK(ch->enable() == ir::Return::Success && ch->disable() == ir::Return::Success);
         }
     };
@@ -473,7 +494,7 @@ void rejected_recovery(Fault fault, bool replace_control = false) {
     CHECK(enabled == ir::Return::Fail && batch->attempts == 0);
     CHECK(h.at("gige_mel.configuration_valid") == "false" && h.at("gige_mel.image_timing_state") == "invalid");
     CHECK(h.at("gige_mel.image_timing_recovery_required") == "true");
-    CHECK(!h.contains("gige_mel.image_timing.100.frame_rate_hz"));
+    CHECK(!h.details.contains("gige_mel.image_timing.100.frame_rate_hz"));
     CHECK(std::stoull(h.at("gige_mel.configuration_generation")) == initial + 2);
     CHECK(h.at("gige_mel.image_timing_historical.100.frame_rate_hz") ==
           (fault == Fault::missing_readback ? "10" : fault == Fault::first_setter ? "11" : "20"));
@@ -617,7 +638,7 @@ void acquisition_integration(bool whole_group) {
     f.control = ir::getControl("timing", f.manager);
     f.init();
     auto h = health_detail(f);
-    CHECK(h["gige_mel.image_timing.100.exposure_ns"] == "4000000" && h["gige_mel.image_timing_state"] == "current");
+    CHECK(h.at("gige_mel.image_timing.100.exposure_ns") == "4000000" && h.at("gige_mel.image_timing_state") == "current");
     CHECK(held.held->release() == ir::Return::Success);
     // Unresolved native retirement fence cannot be cleared by configuration.
     auto c = f.image(200, std::make_shared<Listener>());
@@ -634,7 +655,7 @@ void acquisition_integration(bool whole_group) {
           f.last_status().getReasonID() == ir::CannotComply::StateOrSettings);
     CHECK(f.writes() == writes && c->enable() == ir::Return::Fail);
     h = health_detail(f);
-    CHECK(h["gige_mel.acquisition_state"] == "retirement_unresolved");
+    CHECK(h.at("gige_mel.acquisition_state") == "retirement_unresolved");
     batch->unresolved = false;
 }
 
@@ -679,6 +700,7 @@ void concurrency() {
     std::map<std::uint64_t, TimingValues> authoritative{{g0, {10, 1'000'000, 1'000'000, 3'000'000}}};
     std::vector<std::uint64_t> applying;
     check_current(initial, authoritative.at(g0));
+    CHECK(initial.status.getMFAState() == mel::MFA_State::Standby);
     // Apply barrier: Health is "applying" with no values while it is closed.
     f.timing->in_apply = [&] { run.apply_gate.block(); };
     auto submit = run.spawn([&] { return f.send(60, payload(20, 2'000'000, 2'000'000)); });

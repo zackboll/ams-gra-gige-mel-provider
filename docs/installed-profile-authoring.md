@@ -181,6 +181,18 @@ capabilities. MEL uses its existing result/future/ack contracts (e.g.
 `Return::NotSupported` for admitted non-buffering channel buffer operations),
 not fake success, guessed metadata or an unsupported result for every error.
 
+### Device diagnostics are not inferred
+
+Health scheduling, reporting, software BIT and subsystem correlation are shared
+provider functions; ordinary camera profiles need no Health-specific code. There
+is no installed diagnostic companion to implement today. A device that opens,
+has valid configuration, or passes software BIT is not thereby reachable or
+healthy. Hardware BIT, local-function status, discrete status, security audits
+and NUC temperature are not supplied by this profile. A future optional source
+must provide genuine, bounded observations with explicit validity, freshness,
+identity, and retirement; the provider, not the profile, constructs MEL values.
+See the [camera responsibility boundary](camera-integration-boundary.md#health-and-device-diagnostics).
+
 ## 6. Add optional behavior only when needed
 
 The [authoring contract](camera-profile-authoring.md) defines ownership and API

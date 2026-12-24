@@ -4,7 +4,8 @@
 // namespace; reuses its Health/BIT/Subsystem collectors and fixtures.
 //
 // Classification BLOCKED_BY_UPSTREAM_CAPABILITY_ENUM: both registrations must
-// return Return::NotSupported, retain nothing, invoke nothing, change no
+// return NotSupported when usable (Fail for lifecycle violations), retain
+// nothing, invoke nothing, change no
 // provider state and remain absent from every advertised capability set, while
 // the established Health batch (MFA_Status, MFA_StatusDetailed, BIT_Status,
 // SubsystemStatusResp) is unchanged. See docs/tasks/GIGE-MEL-041-design.md.
@@ -84,22 +85,22 @@ struct RejectedProbe {
 // proves the provider neither stored, copied nor deferred the callback. The
 // callbacks throw, so an erroneous invocation would also change
 // callback_failures.
-void check_blocked(ir::HealthStatusChannel& health, const std::shared_ptr<RejectedProbe>& totals) {
+void check_blocked(ir::HealthStatusChannel& health, const std::shared_ptr<RejectedProbe>& totals,
+                   ir::Return expected = ir::Return::NotSupported) {
     auto discrete = std::make_shared<int>(0), audit = std::make_shared<int>(0);
     const std::weak_ptr<int> weak_discrete = discrete, weak_audit = audit;
     CHECK(health.registerMetadataCallback(DiscreteCallback{[owned = std::move(discrete), totals](auto&, auto*) {
         (void)owned; ++totals->invoked;
         throw std::runtime_error("blocked DiscreteStatus callback must never run");
-    }}) == ir::Return::NotSupported);
+    }}) == expected);
     CHECK(health.registerMetadataCallback(AuditCallback{[owned = std::move(audit), totals](auto&, auto*) {
         (void)owned; ++totals->invoked;
         throw std::runtime_error("blocked security-audit callback must never run");
-    }}) == ir::Return::NotSupported);
+    }}) == expected);
     CHECK(weak_discrete.expired() && weak_audit.expired());
-    // Empty and repeated registrations are also NotSupported: an unimplemented
-    // surface never answers BadPointer/Fail as if a callback slot existed.
-    CHECK(health.registerMetadataCallback(DiscreteCallback{}) == ir::Return::NotSupported);
-    CHECK(health.registerMetadataCallback(AuditCallback{}) == ir::Return::NotSupported);
+    // Empty and repeated registrations respect the same lifecycle precedence.
+    CHECK(health.registerMetadataCallback(DiscreteCallback{}) == expected);
+    CHECK(health.registerMetadataCallback(AuditCallback{}) == expected);
 }
 
 // Records the complete established Health batch from the worker.
@@ -292,7 +293,7 @@ void required_metadata_concurrency() {
 }
 
 // Inside admitted Health callbacks, against this and another provider: blocked
-// registrations still answer NotSupported (no deadlock, no admission), the
+// registrations answer Fail before capability validation (no deadlock, no admission), the
 // supported registrations retain their callback-context Fail, and a throwing
 // consumer callback remains contained exactly as before.
 void required_metadata_reentry() {
@@ -307,7 +308,7 @@ void required_metadata_reentry() {
     CHECK(health->registerMetadataCallback(HealthStatusCallback{[&](auto&, auto*) {
         try {
             for (auto* h : {health.get(), other.get()}) {
-                check_blocked(*h, totals);
+                check_blocked(*h, totals, ir::Return::Fail);
                 CHECK(h->registerMetadataCallback(SubsystemCallback{[](auto&, auto*) {}}) == ir::Return::Fail);
                 CHECK(h->enable() == ir::Return::Fail && h->disable() == ir::Return::Fail);
                 CHECK(h->getCapabilities().getChannelMetadataCapabilities() == expected_health_metadata());
@@ -352,7 +353,7 @@ void required_metadata_lifetime() {
     const auto delivered = recorder.size();
     check_blocked(*health, totals); // Disabled after publication.
     CHECK(f.control->detachChannel(health) == ir::Return::Success);
-    check_blocked(*health, totals); // Detached: still the unsupported result.
+    check_blocked(*health, totals, ir::Return::Fail); // Detached: lifecycle first.
     CHECK(health->registerMetadataCallback(HealthStatusCallback{[](auto&, auto*) {}}) == ir::Return::Fail);
     CHECK(health->enable() == ir::Return::Fail);
     recorder.quiet();
@@ -370,8 +371,8 @@ void required_metadata_lifetime() {
     CHECK(f.control->detachChannel(f.c2) == ir::Return::Success);
     f.image.reset(); f.c2.reset(); f.control.reset();
     CHECK(weak_control.expired());
-    check_blocked(*reattached, totals);
-    check_blocked(*health, totals);
+    check_blocked(*reattached, totals, ir::Return::Fail);
+    check_blocked(*health, totals, ir::Return::Fail);
     CHECK(totals->invoked == 0 && totals.use_count() == 1); // No retained capture anywhere.
     CHECK(recorder.size() == delivered);
     CHECK(gige_mel::provider_statistics(f.manager).callback_failures == 0);

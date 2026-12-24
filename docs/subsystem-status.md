@@ -55,6 +55,12 @@ existing MFA_Status/MFA_StatusDetailed reports in that publication.
 | Initialized, configuration known valid, no owned Image acquisition | `Idle` | `Available` | `true` |
 | Initialized, configuration known valid, owned acquisition without observed terminal failure | `Imaging` | `Available` | `true` |
 | Initialized, configuration invalid **or** currently owned acquisition failed | `Unknown` | `Major` | `true` |
+| Previously valid, timing apply/readback in progress (no acquisition fault) | `Unknown` | `Available` | `true` |
+
+The timing phase is not settled `Idle` and is not itself a fault. A previously
+invalid configuration still reports `Major` until recovery commits. A prepared
+cleanup fence also reports `Major`, including after local receivers are gone.
+See the [state matrix](tasks/GIGE-MEL-SURFACE-HEALTH-design.md#state-and-provenance-matrix).
 
 The aggregate subsystem and its single CSCI always carry the same Failure value.
 `Major` means this profile currently **cannot provide its image acquisition
