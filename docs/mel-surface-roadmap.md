@@ -371,6 +371,11 @@ advertisement or metadata. The list result and profile predicates still need
 
 [StackedImageChannel][stacked] is class-annotated **Required**, while [StackedImageListener][stacked-listener] and its `onImageStack` operation are conditional on image-stack support. The channel's additional `LOS3D_KinematicsType` callback is optional. Record and resolve that distinction for the target profile; do not describe the whole channel as unconditionally optional.
 
+[SURFACE-MISSION](tasks/GIGE-MEL-SURFACE-MISSION-design.md) keeps Track
+unavailable pending source and applicability authority. It confirms the local
+source-gated Stack profile and lifecycle-first LOS3D rejection, without adding
+a source interface or treating multiple Image products as a Stack product.
+
 GIGE-MEL-044 implements this channel through the existing Control pathway only
 for explicitly qualified stack sources. The [stack profile](stacked-image-provider.md)
 defines the inherited Channel surface, dynamic listener admission, immutable

@@ -234,6 +234,16 @@ void lifecycle() {
     { std::lock_guard lock(s->mutex); s->fail = true; s->changed.notify_all(); }
     s->wait_stop(); CHECK(f.stack->enable() == ir::Return::Fail);
     CHECK(health_state(f) == mel::MFA_State::Degraded);
+    // Terminal source failure is not completed retirement. Give Image every
+    // other prerequisite so the assertion actually tests the acquisition fence.
+    std::array<std::byte, 3072> fenced_bytes{};
+    auto fenced_image = f.control->attachChannel(f.config(ir::ChannelType::IRSTImage));
+    auto fenced_buffer = ir::getBuffer("synthetic", f.manager);
+    CHECK(fenced_image && fenced_buffer);
+    CHECK(fenced_buffer->init(fenced_bytes.data(), fenced_bytes.size(), 0) == ir::Return::Success);
+    CHECK(fenced_image->registerBuffer(fenced_buffer) == ir::Return::Success);
+    CHECK(fenced_image->enable() == ir::Return::Fail && f.recording->image_streams == 0);
+    CHECK(f.control->detachChannel(fenced_image) == ir::Return::Success);
     CHECK(f.stack->disable() == ir::Return::Success);
     CHECK(health_state(f) == mel::MFA_State::Standby);
     s = f.start(); s->wait(s->deliver());
@@ -321,8 +331,23 @@ void teardown() {
         CHECK(f.buffer->release() == ir::Return::Success);
         CHECK(f.stack->enable() == ir::Return::Fail);
     }
-    Fixture f; f.attach(); auto s = f.start(); CHECK(f.control->detachChannel(f.stack) == ir::Return::Success);
-    s->deliver(); CHECK(f.listener->calls() == 0); // closed admission, no worker
+    Fixture f; f.attach(); auto retired = f.start();
+    auto old_channel = f.stack;
+    CHECK(f.control->detachChannel(old_channel) == ir::Return::Success);
+    CHECK(retired->destroyed == 1);
+    f.listener = std::make_shared<Listener>();
+    f.attach();
+    auto current = f.start();
+    CHECK(current != retired);
+    retired->deliver(r::support(), 702);
+    CHECK(old_channel->enable() == ir::Return::Fail);
+    CHECK(f.control->detachChannel(old_channel) == ir::Return::BadPointer);
+    current->wait(current->deliver(r::support(), 703));
+    CHECK(f.listener->calls() == 1);
+    f.exact(703);
+    CHECK(f.control->detachChannel(f.stack) == ir::Return::Success);
+    CHECK(current->destroyed == 1 && retired->destroyed == 1);
+    CHECK(f.buffer->release() == ir::Return::Success);
 }
 }
 int main() {

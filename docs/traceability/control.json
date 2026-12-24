@@ -219,6 +219,13 @@
           "result": "positive",
           "level": "simulated transport",
           "demonstrates": "Asserts exact Image product count, identity, format, depth, dimensions, pitch and extent; verifies empty discovery for failed agreement admission. QE-DEPLOY-005-R1-QUALIFICATION, isolated factory."
+        },
+        {
+          "path": "tests/provider_mission_tests.cpp",
+          "scenario": "mission_admission",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Checks Track and Stack absence and no mission metadata on legacy and fixed multi-product Image-only profiles."
         }
       ],
       "gap": null,
@@ -333,6 +340,13 @@
           "result": "positive",
           "level": "simulated transport",
           "demonstrates": "Asserts attachment and registration succeed for each discovered Image product with its own listener and buffer. QE-DEPLOY-005-R1-QUALIFICATION, no new channel family."
+        },
+        {
+          "path": "tests/provider_mission_tests.cpp",
+          "scenario": "mission_admission",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Rejects fabricated, cross-family and foreign mission IDs with no opens, writes, listener retention or observed disturbance of fixed Image acquisition."
         }
       ],
       "gap": null,
@@ -397,6 +411,13 @@
           "result": "positive",
           "level": "simulated transport",
           "demonstrates": "Asserts detach success after disable and buffer unregistration, followed by verified source retirement. QE-DEPLOY-005-R1-QUALIFICATION; concurrent drain covered separately SDK-free."
+        },
+        {
+          "path": "tests/provider_mission_tests.cpp",
+          "scenario": "stack_metadata_boundary",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Retained old Stack handle cannot detach its replacement; differently scoped Stack descriptor is rejected."
         }
       ],
       "gap": null,

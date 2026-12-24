@@ -1,6 +1,5 @@
 #include "channels.hpp"
 #include "channel_core.hpp"
-#include "unsupported_callbacks.hpp"
 #include <irmel/library/stacked-image/StackedImageChannel.h>
 
 namespace gige_mel {
@@ -17,8 +16,12 @@ class StackedImageChannelImpl final : public ChannelCore, public ir::StackedImag
 public:
     using ChannelCore::ChannelCore;
     using ChannelCore::registerMetadataCallback;
-    /// Return NotSupported without retaining the LOS3D callable or invoking it.
+    /// Reject lifecycle violations first; otherwise reject the unadvertised
+    /// capability without retaining the callable or taking the operation lock.
     ir::Return registerMetadataCallback(const Callback<ir::LOS3D_KinematicsType>&) override {
+        if (in_provider_callback()) return ir::Return::Fail;
+        const auto control_pin = runtime_->control.load().lock();
+        if (!control_pin || is_detached()) return ir::Return::Fail;
         return ir::Return::NotSupported;
     }
 };

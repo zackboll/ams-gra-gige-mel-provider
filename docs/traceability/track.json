@@ -28,7 +28,7 @@
       "implementation": [],
       "behavior": "No implementation or attachable channel.",
       "evidence": [],
-      "gap": "Define worker teardown and track-source cancellation.",
+      "gap": "Establish the target Skill attachment predicate and a source lifecycle with bounded cancellation, retirement and callback drain. See the SURFACE-MISSION design audit.",
       "responsibility": "provider",
       "gap_groups": [
         "conditional-decision"
@@ -65,7 +65,7 @@
       "implementation": [],
       "behavior": "No implementation or attachable channel.",
       "evidence": [],
-      "gap": "Define correlation and actual consumption of system tracks.",
+      "gap": "Resolve @Optional vs mandatory prose, C2 vs Track routing and source consumption, request lifetime and terminal correlation before defining a source contract.",
       "responsibility": "detector/sensor",
       "gap_groups": [
         "interface-decision"
@@ -102,7 +102,7 @@
       "implementation": [],
       "behavior": "No implementation or attachable channel.",
       "evidence": [],
-      "gap": "Define track identity, accepted update semantics and ordering.",
+      "gap": "Define source acceptance, track identity/order/time and CommandStatus correlation for an update without a CommandID.",
       "responsibility": "detector/sensor",
       "gap_groups": [
         "conditional-decision"
@@ -142,7 +142,7 @@
       "implementation": [],
       "behavior": "No implementation or attachable channel.",
       "evidence": [],
-      "gap": "Supply a candidate-detection source; resolve which channel receives it.",
+      "gap": "Resolve routing relative to Image and qualify a candidate source and product provenance.",
       "responsibility": "detector/sensor",
       "gap_groups": [
         "conditional-decision"
@@ -182,7 +182,7 @@
       "implementation": [],
       "behavior": "No implementation or attachable channel.",
       "evidence": [],
-      "gap": "Implement qualified track output and identity/time mapping.",
+      "gap": "Qualify an IRST task/report source including activity association, validity, timing and retirement.",
       "responsibility": "detector/sensor",
       "gap_groups": [
         "conditional-decision"
@@ -222,7 +222,7 @@
       "implementation": [],
       "behavior": "No implementation or attachable channel.",
       "evidence": [],
-      "gap": "Define the service request/response workflow for pointing.",
+      "gap": "Resolve which channel non-tracking pointing MFAs use; define request identity, expiry and response consumption.",
       "responsibility": "detector/sensor",
       "gap_groups": [
         "optional-unimplemented"
@@ -262,7 +262,7 @@
       "implementation": [],
       "behavior": "No implementation or attachable channel.",
       "evidence": [],
-      "gap": "Supply actual preprocessed candidate product.",
+      "gap": "Qualify an actual preprocessed candidate product and route relative to Image.",
       "responsibility": "detector/sensor",
       "gap_groups": [
         "optional-unimplemented"

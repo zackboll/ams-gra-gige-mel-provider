@@ -82,7 +82,7 @@
           "symbol": "StackedImageChannelImpl::registerMetadataCallback(LOS3D_KinematicsType)"
         }
       ],
-      "behavior": "NotSupported even with attachable Stack and a working stack source.",
+      "behavior": "Unadvertised; returns NotSupported without retaining the callable on a live attachment, Fail for provider callback reentry, unavailable Control or detach.",
       "evidence": [
         {
           "path": "tests/provider_stack_tests.cpp",
@@ -90,6 +90,13 @@
           "result": "negative",
           "level": "SDK-free",
           "demonstrates": "Attempts Stack LOS3D registration and checks NotSupported."
+        },
+        {
+          "path": "tests/provider_mission_tests.cpp",
+          "scenario": "stack_metadata_boundary",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Asserts lifecycle-first Fail including cross-Control reentry, NotSupported for empty/nonempty live registration and no retained callback."
         }
       ],
       "gap": "Supply stack-associated LOS3D with qualified sensor kinematic provenance if selected.",

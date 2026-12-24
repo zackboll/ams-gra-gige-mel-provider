@@ -166,6 +166,10 @@ and software Health reflects actual acquisition ownership. Explicit buffer relea
 is mandatory on all callback outcomes. See the [stack profile](stacked-image-provider.md),
 [design](tasks/GIGE-MEL-044-design.md) and [validation](tasks/GIGE-MEL-044-validation.md).
 This is fixture-qualified publication, not TSI/sensor/time or full MEL conformance.
+[SURFACE-MISSION](tasks/GIGE-MEL-SURFACE-MISSION-design.md) retains that source
+boundary and leaves Track unavailable. Stack LOS3D is unadvertised and returns
+`NotSupported` on a live attachment, or `Fail` for callback reentry, unavailable
+Control or a retired handle. No kinematics or pointing data is synthesized.
 
 ## GenTL producer qualification tooling (GIGE-MEL-GENTL-003)
 

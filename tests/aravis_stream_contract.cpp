@@ -1281,7 +1281,12 @@ void selected_profile_stream_lifetime(bool dynamic = false) {
     namespace selection = gige_mel::selection;
     ModuleUnloadProbe unload(dynamic);
     auto counts = std::make_shared<alternate_profile::Counts>();
-    auto force_odd = std::make_shared<std::atomic<bool>>(false);
+    // These observations are synchronous: start creates the native stream;
+    // each receive decodes on this thread. The borrowed pointer is used only
+    // while the selected run is active and never during retirement.
+    ArvStream* native_stream = nullptr;
+    bool force_odd = false;
+    unsigned forced_complete_frames = 0;
     auto camera = [&] {
         selection::BackendCatalog catalog;
         if (dynamic) {
@@ -1292,9 +1297,14 @@ void selected_profile_stream_lifetime(bool dynamic = false) {
             CHECK(catalog.register_profile(std::string(alternate_profile::id), [counts] { return alternate_profile::make(counts); }));
         }
         CHECK(catalog.register_backend("aravis", std::vector<std::string>{std::string(alternate_profile::id)},
-            [force_odd](selection::BackendCatalog::Profile p) {
+            [&](selection::BackendCatalog::Profile p) {
                 aravis::TestHooks hooks;
-                hooks.decoded_facts = [force_odd](auto& facts) { if (force_odd->load()) facts.frame_id = 1; };
+                hooks.after_stream_created = [&](ArvStream* s) { native_stream = s; };
+                hooks.decoded_facts = [&](auto& facts) {
+                    if (!force_odd) return;
+                    if (facts.raw_status == ARV_BUFFER_STATUS_SUCCESS) ++forced_complete_frames;
+                    facts.frame_id = 1;
+                };
                 return aravis::make_backend_for_interface({"Fake", &arv_fake_interface_get_instance}, hooks, std::move(p));
             }));
         auto selected = catalog.create("aravis", alternate_profile::id);
@@ -1310,13 +1320,31 @@ void selected_profile_stream_lifetime(bool dynamic = false) {
     auto made = device->create_stream();
     CHECK(made);
     auto stream = std::move(made).value();
-    CHECK(stream->start(1));
-    force_odd->store(true);
+    const auto started = stream->start(1);
+    if (!started) throw std::runtime_error("selected profile stream start: " + started.error().message);
+    CHECK(native_stream);
+    // AcquisitionStart acknowledges the command, not delivery from the Fake
+    // worker. Bound fixture startup separately from the receive under test.
+    // This observes the SDK queue without consuming or altering its buffer.
+    wait_until([&] {
+        gint ready = 0;
+        arv_stream_get_n_buffers(native_stream, nullptr, &ready);
+        return ready > 0;
+    }, 2s, "first Fake output buffer for selected profile");
+    force_odd = true;
     auto rejected = stream->receive(150ms);
-    CHECK(!rejected && contains(rejected.error().message, "test profile rejects odd"));
-    force_odd->store(false);
+    if (rejected)
+        throw std::runtime_error("selected profile delivered forced-odd frame " +
+                                 std::to_string(rejected.value().descriptor().native_frame_id));
+    if (forced_complete_frames == 0 || rejected.error().code != backend::ErrorCode::timeout ||
+        !contains(rejected.error().message, "test profile rejects odd frame IDs"))
+        throw std::runtime_error("selected profile odd-frame receive (forced complete frames=" +
+                                 std::to_string(forced_complete_frames) + ", error=" +
+                                 std::to_string(static_cast<int>(rejected.error().code)) + "): " + rejected.error().message);
+    force_odd = false;
     auto frame = stream->receive(500ms);
-    CHECK(frame && frame.value().descriptor().native_frame_id % 2 == 0);
+    if (!frame) throw std::runtime_error("selected profile even-frame receive: " + frame.error().message);
+    CHECK(frame.value().descriptor().native_frame_id % 2 == 0);
     const std::vector<std::byte> saved(frame.value().bytes().begin(), frame.value().bytes().end());
     stream->stop();
     CHECK(device->close());

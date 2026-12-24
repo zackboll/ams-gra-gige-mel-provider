@@ -49,6 +49,11 @@ only the Image navigation receipt callback from partial to generic. The send
 remains partial: device-wide sinks cannot target fixed products and no physical
 source processing or frame association is qualified.
 
+[SURFACE-MISSION](tasks/GIGE-MEL-SURFACE-MISSION-design.md#completeness-decision)
+adds evidence for no-source Control admission and the existing Stack LOS3D
+rejection. No classifications change: Track remains unimplemented, and the
+reachable Stack LOS3D callback registration remains an unsupported stub.
+
 <!-- BEGIN GENERATED MEL COMPLETENESS -->
 
 | Pinned component | Revision | Tree |
