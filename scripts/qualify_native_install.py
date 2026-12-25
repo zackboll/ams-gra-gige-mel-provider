@@ -260,6 +260,12 @@ cmake_language(DEFER CALL inspect_profile_import)
     with header.open("a") as file:
         file.write("\n// Qualification: different transitive interface header bytes.\n")
     compile_module(changed, "standalone-closure-mismatch", expect_mismatch=True)
+    defects = work / "changed-static-defect-closure"
+    shutil.copytree(installed, defects, symlinks=True)
+    header, = defects.glob("**/gige_mel/static_defect_list.hpp")
+    with header.open("a") as file:
+        file.write("\n// Qualification: different static defect-list interface bytes.\n")
+    compile_module(defects, "standalone-static-defect-closure-mismatch", expect_mismatch=True)
     unmarked = work / "archive-without-identity"
     shutil.copytree(installed, unmarked, symlinks=True)
     archive, = unmarked.glob("**/libgige_mel_profile_sdk.a")

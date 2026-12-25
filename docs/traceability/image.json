@@ -223,7 +223,7 @@
         "current": "applies"
       },
       "status": "partial",
-      "availability": "Image attachable; BadPixelList only if known_empty_defect_map (synthetic default)",
+      "availability": "Legacy explicitly known empty, or a valid fixed-product static source snapshot",
       "metadata": {
         "enumerator": "BadPixelList",
         "advertisement": "source-gated"
@@ -234,8 +234,15 @@
           "symbol": "ImageChannelImpl::registerMetadataCallback(BadPixelList)"
         }
       ],
-      "behavior": "One immediate known-empty list only when backend capability explicitly declares defect-map evidence; not a hardware map.",
+      "behavior": "One immediate call-owned snapshot of the independently admitted logical product list. Unknown or invalid facts do not advertise. Detach drains admitted delivery.",
       "evidence": [
+        {
+          "path": "tests/provider_static_optical_tests.inc",
+          "scenario": "run_static_defects",
+          "result": "positive",
+          "level": "SDK-free",
+          "demonstrates": "Exact nonempty values and native byte count, shared-receiver isolation, known empty, malformed facts fail closed, retained buffers, callback drain and replacement."
+        },
         {
           "path": "tests/provider_bad_pixel_tests.inc",
           "scenario": "bad_pixels_sessions",
@@ -251,7 +258,7 @@
           "demonstrates": "Checks discovery and attached capability gated by known-empty source fact."
         }
       ],
-      "gap": "Implement an actual sensor/profile defect-map source; distinguish unknown from known empty.",
+      "gap": "No qualified physical source or nonempty maps for offset, reconfigurable or legacy rasters; resolve upstream indexing for broader use.",
       "responsibility": "detector/sensor",
       "gap_groups": [
         "required-incomplete",
@@ -292,11 +299,18 @@
       "implementation": [
         {
           "path": "src/provider/image_channel.cpp",
-          "symbol": "ImageChannelImpl::GIGE_UNSUPPORTED_CALLBACK(ir::OpticalDistortionMap)"
+          "symbol": "ImageChannelImpl::registerMetadataCallback(OpticalDistortionMap)"
         }
       ],
-      "behavior": "Registration returns NotSupported; no product published.",
+      "behavior": "NotSupported on a live channel; Fail on callback reentry, unavailable Control or detach. No publication or callable retention.",
       "evidence": [
+        {
+          "path": "tests/provider_static_optical_tests.inc",
+          "scenario": "run_lifecycle",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Checks lifecycle-first and non-retention for the unsupported optical overloads."
+        },
         {
           "path": "tests/provider_tests.cpp",
           "scenario": "unsupported_surfaces_return_real_errors",
@@ -305,7 +319,7 @@
           "demonstrates": "Registers ODM and expects NotSupported."
         }
       ],
-      "gap": "Supply calibrated optical distortion data and qualify image mapping.",
+      "gap": "Require authoritative forward/inverse grid origins, ordering, sampling and raster association plus a calibrated source.",
       "responsibility": "detector/sensor",
       "gap_groups": [
         "optional-unimplemented",
@@ -412,11 +426,18 @@
       "implementation": [
         {
           "path": "src/provider/image_channel.cpp",
-          "symbol": "ImageChannelImpl::GIGE_UNSUPPORTED_CALLBACK(ir::LineOfSightQuaternion)"
+          "symbol": "ImageChannelImpl::registerMetadataCallback(LineOfSightQuaternion)"
         }
       ],
-      "behavior": "Registration returns NotSupported; no product published.",
+      "behavior": "NotSupported on a live channel; Fail on callback reentry, unavailable Control or detach. No publication or callable retention.",
       "evidence": [
+        {
+          "path": "tests/provider_static_optical_tests.inc",
+          "scenario": "run_lifecycle",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Checks lifecycle-first and non-retention for the unsupported optical overloads."
+        },
         {
           "path": "tests/provider_los_tests.cpp",
           "scenario": "capabilities",
@@ -681,8 +702,15 @@
           "symbol": "ImageChannelImpl::registerMetadataCallback(LOS3D_KinematicsType)"
         }
       ],
-      "behavior": "Registration returns NotSupported; no product published.",
+      "behavior": "NotSupported on a live channel; Fail on callback reentry, unavailable Control or detach. No publication or callable retention.",
       "evidence": [
+        {
+          "path": "tests/provider_static_optical_tests.inc",
+          "scenario": "run_lifecycle",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Checks lifecycle-first and non-retention for the unsupported optical overloads."
+        },
         {
           "path": "tests/provider_los_tests.cpp",
           "scenario": "capabilities",

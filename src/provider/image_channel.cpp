@@ -11,7 +11,7 @@ namespace [[gnu::visibility("hidden")]] provider_detail {
 
 /** @brief Delivers copied monochrome frames and attachment-local Image metadata.
  * Camera responses, navigation receipts and communications are available without
- * image enable. Known-empty bad pixels and source-backed LOS are optional. No
+ * image enable. Admitted static bad pixels and source-backed LOS are optional. No
  * distortion map, quaternion, candidate/preprocessed objects, NUC temperature
  * or LOS3D kinematics are supplied. LOS is not derived from navigation or
  * associated with a particular image, and implies no physical alignment.
@@ -101,19 +101,25 @@ public:
         invoke(callback, reply, nullptr, true);
         return result;
     }
-    /// With explicit known-empty defect-map support, install the slot and
-    /// reserve one empty snapshot for inline dispatch after unlocking. No
+    /// With an admitted defect list, install the slot and reserve one private
+    /// snapshot for inline dispatch after unlocking. No
     /// calibration or recurring defect detection; otherwise NotSupported.
     ir::Return registerMetadataCallback(Callback<ir::BadPixelList> callback) override {
         if (in_provider_callback()) return ir::Return::Fail;
         const auto control_pin = runtime_->control.load().lock();
         if (!control_pin) return ir::Return::Fail;
         const auto self = shared_from_this();
-        const ir::BadPixelList snapshot; // Pinned defaults: zero bytes/count, empty vector.
+        ir::BadPixelList snapshot;
         {
             std::lock_guard operation(runtime_->operations);
             if (is_detached()) return ir::Return::Fail;
-            if (!runtime_->legacy_image || !runtime_->camera_capabilities.known_empty_defect_map) return ir::Return::NotSupported;
+            const auto* admitted = runtime_->bad_pixel_list(image_product_id());
+            if (!admitted) return ir::Return::NotSupported;
+            if (!callback) return ir::Return::BadPointer;
+            if (bad_pixel_callback_) return ir::Return::Fail;
+            // Prepare the call-owned copy before a failed allocation could
+            // leave a slot installed without its initial publication.
+            try { snapshot = *admitted; } catch (const std::bad_alloc&) { return ir::Return::Fail; }
             const auto result = register_callback(bad_pixel_callback_, std::move(callback));
             if (result != ir::Return::Success) return result;
             // The slot is immutable after registration. Admit before releasing
@@ -133,8 +139,8 @@ public:
     ir::Return registerMetadataCallback(Callback<ir::LineOfSightEuler> callback) override {
         return register_los(euler_callback_, std::move(callback), runtime_->los_support.euler);
     }
-    GIGE_UNSUPPORTED_CALLBACK(ir::OpticalDistortionMap)
-    GIGE_UNSUPPORTED_CALLBACK(ir::LineOfSightQuaternion)
+    ir::Return registerMetadataCallback(Callback<ir::OpticalDistortionMap>) override { return unsupported_optical_registration(); }
+    ir::Return registerMetadataCallback(Callback<ir::LineOfSightQuaternion>) override { return unsupported_optical_registration(); }
     /// Serialize installation of the single receipt slot with submission and
     /// detach; no replay of previously accepted navigation.
     ir::Return registerMetadataCallback(Callback<ir::NavigationReportResp> callback) override {
@@ -151,8 +157,8 @@ public:
     GIGE_UNSUPPORTED_CALLBACK(ir::CandidateObjectPreProcMessage)
     GIGE_UNSUPPORTED_CALLBACK(ir::NUC_TempData)
     /// Reject LOS3D kinematics registration without retaining the callable.
-    ir::Return registerMetadataCallback(const std::function<void(ir::Channel&, const ir::LOS3D_KinematicsType* const)>&) override {
-        return ir::Return::NotSupported;
+    ir::Return registerMetadataCallback(const Callback<ir::LOS3D_KinematicsType>&) override {
+        return unsupported_optical_registration();
     }
     /// Install the slot for typed Image camera responses, including C2-originated
     /// responses. No initial dispatch or callback for error-only outcomes.
@@ -162,6 +168,13 @@ public:
     }
 
 private:
+    /// Same lifecycle-first rejection as Stack LOS3D. No operation lock or callback slot.
+    ir::Return unsupported_optical_registration() const {
+        if (in_provider_callback()) return ir::Return::Fail;
+        const auto control_pin = runtime_->control.load().lock();
+        if (!control_pin || is_detached()) return ir::Return::Fail;
+        return ir::Return::NotSupported;
+    }
     /// Serialize capability-gated LOS slot installation with lifecycle via operations.
     template<class T> ir::Return register_los(Callback<T>& slot, Callback<T> callback, bool supported) {
         if (in_provider_callback()) return ir::Return::Fail;

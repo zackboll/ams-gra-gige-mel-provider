@@ -72,12 +72,12 @@ acceptance, and separately establish any navigation-to-frame association.
 
 ### GIGE-MEL-SURFACE-OPTICS — Source-backed geometry and metadata
 
-Cover Image defect/ODM/LOS, Stack LOS3D and associated geometry; keep disabled
-registrations as stubs until provenance exists. Independent fixture work once
-units/coordinates, installation, state and timestamp association are specified;
-actual calibration/LOS depends on an external source. Acceptance: source-gated
-discovery, correct exact values and absence handling, rejection/retirement tests;
-only claim physical camera optics/pointing after calibration evidence.
+[Path A](tasks/GIGE-MEL-SURFACE-OPTICS-design.md) adds static source-backed
+defect lists for fixed zero-offset products without mutable timing. Legacy
+known-empty is unchanged; absent or invalid calibration is not known empty.
+Nonempty legacy/offset support, ODM, Quaternion, Image and Stack LOS3D, NUC
+and C2 calibration remain open pending the source/authority requirements in
+the audit. Fixture qualification is not physical calibration or pointing.
 
 ### GIGE-MEL-SURFACE-MISSION — Track and Stack scope and attachment
 

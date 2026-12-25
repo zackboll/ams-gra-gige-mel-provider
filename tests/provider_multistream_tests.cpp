@@ -16,6 +16,7 @@
 #include <map>
 #include <cmath>
 #include <condition_variable>
+#include <cstring>
 #include <fstream>
 #include <variant>
 
@@ -1470,7 +1471,11 @@ void product_optics(bool geometry_only = false) {
 #include "provider_timing_tests.inc"
 #include "provider_deployment_agreement_tests.inc"
 
+#include "provider_static_optical_tests.inc"
+
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "optical-lifecycle") return optical_tests::run_lifecycle();
+    if (argc == 2 && std::string_view(argv[1]) == "static-defects") return optical_tests::run_static_defects();
     if (argc == 2 && std::string_view(argv[1]) == "navigation") return navigation_tests::run();
     if (argc == 2 && std::string_view(argv[1]) == "timing") {
         const std::pair<const char*, void (*)()> tests[]{

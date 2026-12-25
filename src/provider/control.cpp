@@ -5,12 +5,42 @@
 #include "software_identity.hpp"
 #include "tasking.hpp"
 #include "test_hooks.hpp"
+#include <gige_mel/static_defect_list.hpp>
 #include <irmel/library/stacked-image/StackedImageListener.h>
 #include <algorithm>
 
 namespace gige_mel {
 namespace [[gnu::visibility("hidden")]] provider_detail {
 namespace {
+
+std::optional<ir::BadPixelList> admit_bad_pixel_list(const backend::ImageProductDescriptor& product,
+                                                     const backend::StaticDefectList& source) {
+    using State = backend::StaticDefectListState;
+    const auto& c = product.configuration;
+    if (source.product != product.id || source.configuration != c || source.representation != product.representation ||
+        c.offset_x != 0 || c.offset_y != 0) return std::nullopt;
+    if (source.state == State::known_empty && source.pixels.empty()) return ir::BadPixelList{};
+    const auto count = source.pixels.size();
+    // The pinned size counts bytes of the native vector elements, not a wire format.
+    constexpr auto max = std::numeric_limits<std::uint32_t>::max();
+    if (source.state != State::populated || count == 0 || count > backend::max_static_defect_pixels ||
+        count > max / sizeof(ir::BadPixel)) return std::nullopt;
+    std::vector<std::uint64_t> coordinates;
+    coordinates.reserve(count);
+    for (const auto& pixel : source.pixels) {
+        if (pixel.row >= c.height || pixel.column >= c.width || pixel.reason != backend::StaticDefectReason::unknown)
+            return std::nullopt;
+        coordinates.push_back((static_cast<std::uint64_t>(pixel.row) << 32) | pixel.column);
+    }
+    std::ranges::sort(coordinates);
+    if (std::ranges::adjacent_find(coordinates) != coordinates.end()) return std::nullopt;
+
+    std::vector<ir::BadPixel> pixels;
+    pixels.reserve(count);
+    for (const auto& pixel : source.pixels) pixels.emplace_back(pixel.row, pixel.column, ir::BadPixelReason::Unknown);
+    return ir::BadPixelList{static_cast<std::uint32_t>(count * sizeof(ir::BadPixel)),
+                            static_cast<std::uint32_t>(count), pixels};
+}
 
 backend::Status validate_image_agreements(const backend::StreamTopology& topology,
     const std::vector<ImageRepresentationAgreement>& agreements) {
@@ -146,6 +176,17 @@ ir::Return ControlImpl::init(const std::string& aperture_config_id) {
                 }
                 actual_timing = std::make_shared<const backend::ImageTimingSnapshot>(std::move(actual).value());
             }
+            Runtime::BadPixelLists bad_pixel_lists;
+            if (legacy) {
+                if (caps.known_empty_defect_map) bad_pixel_lists.emplace_back(topology.products.front().id, ir::BadPixelList{});
+            } else if (!timing_device && topology.products.size() <= 32) {
+                if (const auto* source = dynamic_cast<const backend::IStaticDefectListSource*>(device.get())) {
+                    for (const auto& product : topology.products) {
+                        if (auto list = admit_bad_pixel_list(product, source->static_defect_list(product.id)))
+                            bad_pixel_lists.emplace_back(product.id, std::move(*list));
+                    }
+                }
+            }
             std::vector<std::shared_ptr<ImageTransport>> receivers;
             if (coordination == backend::ImageReceiverCoordination::IndependentReceivers)
                 receivers.resize(topology.streams.size());
@@ -186,6 +227,7 @@ ir::Return ControlImpl::init(const std::string& aperture_config_id) {
                     runtime_->prepared_retirement = retirement;
                 runtime_->legacy_image = legacy;
                 runtime_->camera_capabilities = caps;
+                runtime_->bad_pixel_lists = std::move(bad_pixel_lists);
                 runtime_->los_support = std::move(los);
                 runtime_->stack_support = std::move(stacks);
                 runtime_->task_support = std::move(tasks);

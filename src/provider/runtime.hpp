@@ -3,6 +3,7 @@
 #include "mel_types.hpp"
 #include <gige_mel/task_execution.hpp>
 #include <mel/library/CompletedBIT.h>
+#include <irmel/library/irmel-types/BadPixelList.h>
 #include <array>
 #include <atomic>
 #include <mutex>
@@ -32,7 +33,7 @@ struct PreparedImageGroup;
  * State | Synchronization
  * ----- | ---------------
  * Settings, backend identity, backend and affinity | Fixed before publication by the manager
- * Device, camera capabilities and optional LOS/Stack/task declarations | Published at initialization, then fixed
+ * Device, camera capabilities, static defect lists and optional LOS/Stack/task declarations | Published at initialization, then fixed
  * Attachment and acquisition ownership changes, memory reservations, LOS subscription IDs, task session and duplicate history | operations
  * Initialization, actual configuration/validity/generation, acquisition publication, tasking flag, diagnostics and retained BIT/subsystem state | state_mutex for snapshots and updates; lifecycle/configuration writers also serialize via operations
  * Control publication, counters | Atomic; counters are sampled individually, not as one atomic tuple
@@ -53,6 +54,12 @@ struct Runtime {
     mutable std::mutex state_mutex;
     backend::CameraConfiguration configuration;
     backend::CameraCapabilities camera_capabilities;
+    using BadPixelLists = std::vector<std::pair<backend::ImageProductId, ir::BadPixelList>>;
+    BadPixelLists bad_pixel_lists; // owned and immutable after init
+    const ir::BadPixelList* bad_pixel_list(backend::ImageProductId product) const noexcept {
+        const auto found = std::ranges::find(bad_pixel_lists, product, &BadPixelLists::value_type::first);
+        return found == bad_pixel_lists.end() ? nullptr : &found->second;
+    }
     backend::LosSupport los_support; // immutable after init, before discovery
     backend::StackSupport stack_support;
     backend::TaskExecutionSupport task_support;

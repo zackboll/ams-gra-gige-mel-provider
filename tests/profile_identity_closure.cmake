@@ -7,7 +7,8 @@ cmake_minimum_required(VERSION 3.24)
 include("${SOURCE_ROOT}/cmake/ProfileBuildIdentity.cmake")
 file(GLOB_RECURSE headers RELATIVE "${SOURCE_ROOT}" "${SOURCE_ROOT}/include/gige_mel/profile/*.hpp")
 list(APPEND headers include/gige_mel/backend.hpp include/gige_mel/pixel_representation.hpp
-  include/gige_mel/navigation.hpp include/gige_mel/line_of_sight.hpp include/gige_mel/image_field_of_view.hpp)
+  include/gige_mel/navigation.hpp include/gige_mel/line_of_sight.hpp include/gige_mel/image_field_of_view.hpp
+  include/gige_mel/static_defect_list.hpp)
 file(REMOVE_RECURSE "${WORK}")
 foreach(path IN LISTS headers)
   get_filename_component(directory "${WORK}/tree/${path}" DIRECTORY)

@@ -107,6 +107,9 @@ public:
     void detach_locked();
 
 protected:
+    /// Admitted Image identity (requires an Image channel).
+    backend::ImageProductId image_product_id() const noexcept { return product_->id; }
+
     /// Consumer callable with a borrowed channel and payload valid during invocation.
     template <class T> using Callback = std::function<void(ir::Channel&, const T*)>;
 
