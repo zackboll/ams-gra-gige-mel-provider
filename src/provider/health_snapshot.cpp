@@ -68,11 +68,12 @@ constexpr std::uint32_t unassigned_version_source = 0;
 // Pure mapping from one captured core state; no I/O, no runtime reads. The
 // caller assigns statusSeqNum only after this payload has been formed.
 ir::SubsystemStatusResp subsystem_report(const HealthSnapshot& s) {
-    // Major: this profile currently cannot provide its image acquisition
-    // function. It is not a hardware diagnosis; Critical is never substituted.
+    // Major describes a provider acquisition-path impediment, not a hardware
+    // diagnosis. An in-progress timing transaction alone is not a fault, but
+    // it must not be reported as settled Idle (or as current timing).
     const bool unable = !s.configuration_valid || s.failed;
     const auto failure = !s.initialized ? ir::Failure::NA : unable ? ir::Failure::Major : ir::Failure::Available;
-    const auto mode = !s.initialized || unable || s.prepared_starting ? ir::CSCIMode::Unknown :
+    const auto mode = !s.initialized || unable || s.timing_applying || s.prepared_starting ? ir::CSCIMode::Unknown :
         s.tasking ? ir::CSCIMode::Operational : s.active ? ir::CSCIMode::Imaging : ir::CSCIMode::Idle;
     ir::SubsystemCSCIInfo csci;
     csci.setCsci(ProviderSoftware::name);

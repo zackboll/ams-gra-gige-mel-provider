@@ -2812,6 +2812,8 @@ int main(int argc, char** argv) {
         {"Health failed acquisition teardown publication", health_teardown_publication},
         {"Health shutdown scheduler-delay counterexample", health_shutdown_scheduler_delay},
         {"Health discovery and supported surface", health_surface},
+        {"Health unsupported registration lifecycle and reentry", health_unsupported_lifecycle},
+        {"Health unsupported registration while Control retires", health_unsupported_control_retiring},
         {"Health periodic lifecycle and report ordering", health_lifecycle},
         {"Health observed faults and explicit recovery", health_fault_recovery},
         {"Health configuration validity and history", health_configuration},

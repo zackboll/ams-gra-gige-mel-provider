@@ -52,15 +52,14 @@ behavior without a qualified source.
 
 ### GIGE-MEL-SURFACE-HEALTH — Required Health/BIT disposition and real sources
 
-Separate wire-independent status/diagnostic mapping from source integration.
-Resolve missing discrete/security enumerators or obtain an explicit deployment
-disposition; keep required-unfulfilled and unadvertised until then. Define
-hardware BIT catalogue, state, fault and genuine event inputs while preserving
-software reports. Independent for semantic/evidence work; implementation of
-positive device delivery depends on approved inputs. Acceptance: distinguish
-unknown, observed and unsupported, test correlation, replay, no-I/O rejection,
-coherent snapshots and retirement; qualify actual hardware results only with an
-authorized source and a pinned camera/SDK.
+Path B in the [Health design](tasks/GIGE-MEL-SURFACE-HEALTH-design.md) corrects
+lifecycle-first unsupported registration and timing-in-progress readiness.
+No classification changes. Remaining work: resolve missing discrete/security
+enumerators or obtain explicit deployment disposition; until then both are
+required-unfulfilled and unadvertised. Agree identity, freshness, bounded
+retirement and unavailable/stale/failure representation for a read-only
+diagnostic source before implementing it. Hardware BIT catalogue, commands and
+genuine events need separate contracts and authorized SDK/device qualification.
 
 ### GIGE-MEL-SURFACE-NAV — Navigation receipt complete for sink-free fixed Images
 

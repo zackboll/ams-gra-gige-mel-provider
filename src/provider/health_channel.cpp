@@ -1,6 +1,5 @@
 #include "channels.hpp"
 #include "channel_core.hpp"
-#include "unsupported_callbacks.hpp"
 #include "health_snapshot.hpp"
 #include "software_identity.hpp"
 #include <irmel/library/health-status/HealthStatusChannel.h>
@@ -64,7 +63,9 @@ public:
         if (result == ir::Return::Success) prompt();
         return result;
     }
-    GIGE_UNSUPPORTED_CALLBACK(ir::LFStatus)
+    ir::Return registerMetadataCallback(Callback<ir::LFStatus>) override {
+        return unsupported_health_registration();
+    }
     /// Subscribe to periodic current faults and latest completion; never execute BIT here.
     ir::Return registerMetadataCallback(Callback<mel::BIT_Status> callback) override {
         const auto control_pin = runtime_->control.load().lock();
@@ -86,9 +87,15 @@ public:
         if (result == ir::Return::Success) prompt();
         return result;
     }
-    GIGE_UNSUPPORTED_CALLBACK(mel::DiscreteStatus)
-    GIGE_UNSUPPORTED_CALLBACK(mel::MFA_SecurityAuditRecord)
-    GIGE_UNSUPPORTED_CALLBACK(ir::NUC_TempData)
+    ir::Return registerMetadataCallback(Callback<mel::DiscreteStatus>) override {
+        return unsupported_health_registration();
+    }
+    ir::Return registerMetadataCallback(Callback<mel::MFA_SecurityAuditRecord>) override {
+        return unsupported_health_registration();
+    }
+    ir::Return registerMetadataCallback(Callback<ir::NUC_TempData>) override {
+        return unsupported_health_registration();
+    }
 
 private:
     /// Wake the current publication state if present; prompts can coalesce.
@@ -134,13 +141,14 @@ private:
                                        want_subsystem);
         const auto state = !s.initialized ? mel::MFA_State::Unknown :
             !s.configuration_valid || s.failed ? mel::MFA_State::Degraded :
-            s.prepared_starting ? mel::MFA_State::Unknown :
+            s.timing_applying || s.prepared_starting ? mel::MFA_State::Unknown :
             s.active || s.tasking ? mel::MFA_State::Operate : mel::MFA_State::Standby;
         const auto description = !s.initialized ? "Provider not initialized" :
             !s.configuration_valid ? (s.timing_supported ? "Exact timing configuration recovery is required" :
                                        "Actual camera configuration is not known valid") :
             s.prepared_cleanup_fault ? "Prepared native acquisition or cleanup unresolved; retire the manager session" :
             s.failed ? "Owned Image/Stack acquisition has observed a terminal failure; explicitly disable before recovery" :
+            s.timing_applying ? "Timing configuration apply or readback in progress; actual timing is not yet current" :
             s.prepared_starting ? "Prepared Image startup is in progress; no receiver group is published" :
             s.prepared_retiring ? "Prepared Image acquisition is retiring locally" :
             s.tasking ? "Virtual task-admission session owned; no physical sensor operation claimed" :
@@ -248,6 +256,15 @@ private:
     Callback<ir::SubsystemStatusResp> subsystem_callback_;
     std::shared_ptr<Publisher> publisher_; // writes under callback_mutex AND operations
     std::thread worker_; // operations; defensive destructor on its own worker
+
+    /// Same lifecycle-first policy as unsupported Stack LOS3D registration.
+    /// No callback slot, worker or operation lock is needed to reject the type.
+    ir::Return unsupported_health_registration() const {
+        if (in_provider_callback()) return ir::Return::Fail;
+        const auto control_pin = runtime_->control.load().lock();
+        if (!control_pin || is_detached()) return ir::Return::Fail;
+        return ir::Return::NotSupported;
+    }
 };
 
 std::shared_ptr<ChannelCore> make_health_channel(const std::shared_ptr<Runtime>& runtime, const ir::Config& config) {

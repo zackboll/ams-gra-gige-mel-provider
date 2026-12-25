@@ -425,7 +425,10 @@ reference; do not race discovery reads with initialization.
 
 The default singleton returns three discovery entries: `IRSTImage`, `CommandAndControl`, and
 `HealthAndStatus`. The partial Health surface and its state/sampling semantics
-are specified in [Health status](health-status.md).
+are specified in [Health status](health-status.md). Timing in flight is not
+settled idle readiness. Unsupported Health registration follows lifecycle-first
+rejection and never advertises a missing capability; no device health source is
+inferred from provider software BIT.
 Use the advertised UUID and channel type in `Config`; invented IDs are rejected.
 There may be one attached channel per Image UUID and one of each other type. Image attachment
 requires a non-null listener. IDs are local to the manager and are not globally

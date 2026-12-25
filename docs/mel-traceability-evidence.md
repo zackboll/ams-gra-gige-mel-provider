@@ -23,6 +23,10 @@ Control rejection from callable Instrumentation operations; all three remain mis
 same distinction for Track and qualifies the Stack LOS3D rejection boundary.
 The Track operation rows have no direct test evidence because none are callable.
 
+SURFACE-HEALTH adds [deterministic lifecycle and timing evidence](tasks/GIGE-MEL-SURFACE-HEALTH-validation.md#deterministic-before-and-after)
+without promoting any Health or C2 BIT operation. The device-source and missing
+capability requirements remain open.
+
 [QA-LIFETIME](tasks/GIGE-MEL-QA-LIFETIME-validation.md) adds direct SDK-free
 Manager and Buffer destruction evidence and strengthens Control retirement,
 Buffer capacity and flag qualification. MEL destination storage remains

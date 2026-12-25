@@ -79,17 +79,24 @@
       "implementation": [
         {
           "path": "src/provider/health_channel.cpp",
-          "symbol": "HealthChannelImpl::GIGE_UNSUPPORTED_CALLBACK(ir::LFStatus)"
+          "symbol": "HealthChannelImpl::registerMetadataCallback(LFStatus)"
         }
       ],
-      "behavior": "Registration returns NotSupported; unadvertised.",
+      "behavior": "Unadvertised. Live attached registration returns NotSupported; callback reentry, unavailable Control or detach return Fail without retaining or invoking a callable.",
       "evidence": [
         {
           "path": "tests/provider_health_tests.inc",
           "scenario": "health_surface",
           "result": "negative",
           "level": "SDK-free",
-          "demonstrates": "Checks LFStatus NotSupported on Health."
+          "demonstrates": "Checks LFStatus NotSupported on Health and exact discovery metadata."
+        },
+        {
+          "path": "tests/provider_health_tests.inc",
+          "scenario": "health_unsupported_lifecycle",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Checks lifecycle-first results for all four unsupported overloads, both callable forms, same- and cross-Control reentry, no retention and no backend calls."
         }
       ],
       "gap": "Select MFA local functions and map actual status.",
@@ -343,10 +350,10 @@
       "implementation": [
         {
           "path": "src/provider/health_channel.cpp",
-          "symbol": "HealthChannelImpl::GIGE_UNSUPPORTED_CALLBACK(mel::DiscreteStatus)"
+          "symbol": "HealthChannelImpl::registerMetadataCallback(DiscreteStatus)"
         }
       ],
-      "behavior": "NotSupported and unadvertised; missing exact ChannelMetadataCapabilityType enumerator.",
+      "behavior": "Live attached NotSupported, lifecycle violations Fail; unadvertised because the exact capability enumerator is missing.",
       "evidence": [
         {
           "path": "tests/provider_required_metadata_tests.inc",
@@ -409,10 +416,10 @@
       "implementation": [
         {
           "path": "src/provider/health_channel.cpp",
-          "symbol": "HealthChannelImpl::GIGE_UNSUPPORTED_CALLBACK(mel::MFA_SecurityAuditRecord)"
+          "symbol": "HealthChannelImpl::registerMetadataCallback(MFA_SecurityAuditRecord)"
         }
       ],
-      "behavior": "NotSupported and unadvertised; missing exact ChannelMetadataCapabilityType enumerator.",
+      "behavior": "Live attached NotSupported, lifecycle violations Fail; unadvertised because the exact capability enumerator is missing.",
       "evidence": [
         {
           "path": "tests/provider_required_metadata_tests.inc",
@@ -541,17 +548,24 @@
       "implementation": [
         {
           "path": "src/provider/health_channel.cpp",
-          "symbol": "HealthChannelImpl::GIGE_UNSUPPORTED_CALLBACK(ir::NUC_TempData)"
+          "symbol": "HealthChannelImpl::registerMetadataCallback(NUC_TempData)"
         }
       ],
-      "behavior": "Registration returns NotSupported; unadvertised.",
+      "behavior": "Unadvertised. Live attached registration returns NotSupported; callback reentry, unavailable Control or detach return Fail without retaining or invoking a callable.",
       "evidence": [
         {
           "path": "tests/provider_health_tests.inc",
           "scenario": "health_surface",
           "result": "negative",
           "level": "SDK-free",
-          "demonstrates": "Checks NUC_TempData NotSupported on Health."
+          "demonstrates": "Checks NUC_TempData NotSupported on Health and exact discovery metadata."
+        },
+        {
+          "path": "tests/provider_health_tests.inc",
+          "scenario": "health_unsupported_control_retiring",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Checks all four registrations refuse expired Control before Health detaches, without waiting for the operation lock."
         }
       ],
       "gap": "Supply NUC calibration/temperature source and resolve missing advertisement enum.",

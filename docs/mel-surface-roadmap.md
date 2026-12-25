@@ -31,6 +31,11 @@ remain; no proprietary interface, ICD or implementation is on the critical path.
 
 ## Selected milestone history
 
+[SURFACE-HEALTH](tasks/GIGE-MEL-SURFACE-HEALTH-design.md) records the generic
+state and software BIT mapping, fixes lifecycle-first unsupported registration
+and timing readiness, and specifies the unresolved read-only diagnostic-source
+boundary without adding a device SPI or claiming physical health.
+
 [SURFACE-002](tasks/GIGE-MEL-SURFACE-002-design.md) gives C2, Health and
 Scheduling the same no-buffer-pool rejection without changing Image/Stack Host
 ownership or acquisition. The upstream inherited scope and optional memory
