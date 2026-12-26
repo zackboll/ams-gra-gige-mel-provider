@@ -70,7 +70,25 @@ generation, so the provider correctly rejected the fixture's Stack product. That
 failure was in the test fixture, not the rejection contract, and is retained
 above. After the fixture correction, `focused-r2/` passed 91/91.
 
-NEGATIVE_CONTROLS_PENDING
+The disposable negative-control runner (`build/surface-optional/negative-controls.py`)
+extracts a `git archive` copy of the candidate, never the worktree. It first
+rejects its own self-test samples: missing mutation, unexpected pass, unrelated
+assertion, wrong test, compilation failure, JUnit timeout, runner timeout,
+missing and malformed results. Then, on one Debug build, it requires:
+
+| Run | Mutation | Required result |
+| --- | --- | --- |
+| `positive` | none | CTest 0 with the completion marker |
+| `unconditional-helper` | `reject_unadvertised_metadata` returns `NotSupported` unconditionally (the merged-baseline policy for all six) | CTest 8, `[reentry]: mel::CalibrationConfiguration … expected Fail` |
+| `unconditional-image` | Only the three Image overloads return `NotSupported` unconditionally | CTest 8, `[reentry]: ir::CandidateObjectMessage … expected Fail` |
+| `retained-callable` | `NUC_TempData` stores the callable in a static, otherwise correct | CTest 8, `[non-retention]: ir::NUC_TempData callable invoked 0 times, use_count 2` |
+| `restored` | none, after a byte-identical restoration check | CTest 0 |
+
+No mutation touches the callback reservation counter or admission, and every
+scenario releases its gates through scope guards. Preflight on the
+pre-documentation commit `944a2cf0e46c11f87b95c37b46590d2f3053d240` met every
+requirement (`build/surface-optional/negative-preflight/`). The qualification
+campaign reruns these controls on the immutable candidate.
 
 ## Qualification record
 

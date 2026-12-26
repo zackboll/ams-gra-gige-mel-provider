@@ -141,7 +141,9 @@ UTC/PTP, navigation, production reliability or full MEL conformance.
   factory/registry path are unimplemented.
 - Calibration, protection, erase and tracking commands remain unsupported.
   Five unsupported C2 commands also issue correlated rejected CommandStatus;
-  rejection reporting does not advertise support.
+  rejection reporting does not advertise support. Calibration, protection,
+  candidate-object and NUC metadata registrations reject lifecycle first
+  ([SURFACE-OPTIONAL](tasks/GIGE-MEL-SURFACE-OPTIONAL-design.md)).
 - Health DiscreteStatus and MFA_SecurityAuditRecord remain unsupported and
   unadvertised, with pinned-enum/event-source blockers recorded in the
   [Health gap classification](tasks/GIGE-MEL-041-design.md).
