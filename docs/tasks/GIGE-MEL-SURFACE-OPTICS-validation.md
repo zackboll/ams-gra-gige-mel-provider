@@ -45,7 +45,14 @@ itself compiled. The consumer now includes the declaration directly.
 
 The initial campaign under `build/surface-optics/candidate/` failed at the
 no-reservation control. See the [R1 record](GIGE-MEL-SURFACE-OPTICS-R1-validation.md)
-for the retained failure, diagnosis, corrected test and continuation of local
-qualification. No unexecuted checks, hosted CI or physical source are claimed.
+for the retained failure, diagnosis, corrected test and the **26/26 passing**
+local gate ledger on `e22e036ed54010e87dd4301c0e82c9ccace00516` (tree
+`1f949ad4b7989a8e1ec9896363ea82b4f257f6cf`). In particular, the unsuppressed
+instrumented Aravis/GLib matrix passed all 15 targets with zero reports.
+The standalone relocated integration witnesses explicit selection and exact
+nonempty publication with no camera SDK; the separate native package gate
+rejected a mismatched static-defect interface archive. Neither establishes
+physical calibration or camera qualification. Hosted CI is separate from
+these local results.
 The denominator is 94, functional 40/94 (42.6%), surface 66/94 (70.2%).
 `BadPixelList` remains PARTIAL; the three lifecycle corrections remain STUBBED.

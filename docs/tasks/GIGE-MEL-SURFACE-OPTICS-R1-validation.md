@@ -92,13 +92,79 @@ retain their original definitions and assertion requirements; they are rerun
 once because the test executable changed. Malformed mutations and diagnostic
 runs are never credited as passing qualification.
 
-## Qualification applicability
+## Executed negative controls
 
-Raw preflight, control and campaign results live under
-`build/surface-optics-r1/`. The candidate identity and expected/actual 26-gate
-inventory are recorded in `candidate/`. The original failed campaign remains
-separate. Qualification and delivery require a passing terminal record and
-applicable inputs for every gate; no unexecuted gate is claimed here.
+| Case | Result |
+| --- | --- |
+| Unmodified and restored | Both passed; 750 source files verified byte-for-byte before the restored run. |
+| Geometry mismatch | CTest exit 8; mismatched dimensions were advertised and the capability assertion rejected it. |
+| Incorrect payload count | CTest exit 8; exact snapshot validation rejected the count. |
+| Sibling routing | CTest exit 8; product-local callback validation rejected the sibling snapshot. |
+| Deferred admission | Executable exit 1 and CTest exit 8 at the exact expected assertion. Detach had completed before release, ordinary dispatch suppressed the callback, and both workers joined; no timeout. |
+
+The runner checks rejected unapplied mutations, unexpected passes, unrelated
+assertions, compilation failures, timeouts and missing or malformed JUnit.
+Control results and exact patches are in `build/surface-optics-r1/preflight/negative/`.
+
+## Integrated qualification
+
+**26/26 gates passed** on `e22e036ed54010e87dd4301c0e82c9ccace00516`,
+tree `1f949ad4b7989a8e1ec9896363ea82b4f257f6cf`.
+The service `gige-surface-optics-r1-qualification.service` recorded
+`TERMINAL_QUALIFICATION_EXIT=0` in `build/surface-optics-r1/candidate/terminal.txt`.
+The integrated ledger, exact configurations, compiler and SDK identities,
+JUnit results, per-gate logs/exits and before/after identities are retained
+there. Records from the first three gates were verified against the executed
+R1 preflight, not substituted from the failed original campaign.
+
+| Gate | Passed evidence |
+| --- | --- |
+| `integrity` | Pinned bytes, proprietary guard, JSON, traceability and completeness checks. |
+| `documentation` | 116/116 rendered evidence links; three existing Doxygen warnings unchanged after verified normalization. |
+| `negative-controls` | Unmodified and restored pass; all four mutants detected and runner rejection controls verified. |
+| `dev` | SDK-free GCC Debug, 90/90. |
+| `release` | SDK-free GCC Release, 90/90. |
+| `clang` | SDK-free Clang Debug, 90/90. |
+| `asan` | SDK-free ASan/UBSan with leak detection, 90/90. |
+| `tsan` | SDK-free TSan, 90/90. |
+| `installed-dev` | GCC Debug package consumers and standalone examples. |
+| `installed-release` | GCC Release package consumers and standalone examples. |
+| `installed-clang` | Clang Debug package consumers and standalone examples. |
+| `installed-profile-sdk` | Isolated, relocated SDK-free authoring; matched C++ identity and module ELF/closure checks. |
+| `installed-static-defects` | Separate backend/source and MEL consumer; exact populated snapshot on explicit selection, no capability on plain selection; no camera SDK dependency. |
+| `stock-dev` | Stock Aravis/native GCC Debug, 105/105. |
+| `isolation-dev` | SDK-free package isolation. |
+| `isolation-stock-dev` | Stock Aravis Debug package isolation. |
+| `stock-release` | Stock Aravis/native GCC Release, 105/105. |
+| `isolation-stock-release` | Stock Aravis Release package isolation. |
+| `stock-clang` | Stock Aravis/native Clang Debug, 105/105. |
+| `isolation-stock-clang` | Stock Aravis Clang package isolation. |
+| `stock-asan` | Stock Aravis/native ASan/UBSan with leak detection, 105/105. |
+| `stock-tsan` | Hosted-equivalent stock Aravis TSan with the existing compatibility settings, 101/101. |
+| `instrumented` | Unsuppressed Aravis 0.8.36 / GLib 2.84.4 matrix, 15/15 passed, zero sanitizer reports, cleanup complete. |
+| `matrix-independent` | Matrix manifest and verdict independently verified (149 files, 146,707,177 bytes). |
+| `relocated-native` | Native factory, explicit profile selection, common isolation and rejection of archive mismatches, including changed static defect-list interface bytes. Expected unqualified timestamp rejection preserved. |
+| `verify` | Integrated gate inventory, identities, exits, logs and retained original failure checksums verified. |
+
+The independent verification under `build/surface-optics-r1/delivery/`
+compared the exact named test inventories and JUnit runs for every CTest
+lane, including both optical regressions, with no omissions or skips.
+It independently rechecked the exact 15-target matrix and its manifest.
+The original 75-entry manifest, retained-failure manifest and R1 preflight
+and negative-control manifests also verified. These were software-fixture
+and loopback tests only; no physical camera was contacted.
+
+## Delivery applicability and remaining limits
+
+Refreshed `origin/main` remained the PR #103 merge
+`49b7f31523e0a5cff5612232d0f3620a5d1d5735`; the pre-delivery prospective
+merge tree exactly matched the qualified tree. The delivery commit changes
+only this record and the original task's validation Markdown. The affected-input
+audit compares all other tree entries, including code, installed headers,
+CMake, tests, workflows and dependency pins, with the qualified candidate.
+The executable results apply to the resulting merge tree. Documentation and
+integrity checks are rerun for the delivered commit; installed documentation
+text changes, not the qualified binary or interface inputs.
 
 Path A remains fixed, zero-offset Image only with no mutable timing. Legacy
 known-empty behavior, unsupported optical operation dispositions, and Track,
