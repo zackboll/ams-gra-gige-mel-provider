@@ -765,7 +765,7 @@
           "demonstrates": "Calls check_unadvertised; checks absence and NotSupported for all three metadata stubs."
         }
       ],
-      "gap": "Implement and test real CalibrationConfiguration delivery only with agreed device behavior; resolve missing enum before advertising.",
+      "gap": "Require a genuine subsystem calibration catalogue with applicable IDs/interfaces and authority on discovery (missing enum). Static Image defect facts are not a catalogue.",
       "responsibility": "detector/sensor",
       "gap_groups": [
         "optional-unimplemented",
@@ -876,7 +876,7 @@
           "demonstrates": "Calls check_unadvertised; checks absence and NotSupported for all three metadata stubs."
         }
       ],
-      "gap": "Implement and test real CalibrationStatus delivery only with agreed device behavior; resolve missing enum before advertising.",
+      "gap": "Require genuine active/completed calibration state, time and result provenance, plus discovery authority (missing enum). Static Image defect facts are not status.",
       "responsibility": "detector/sensor",
       "gap_groups": [
         "optional-unimplemented",

@@ -99,7 +99,7 @@
           "demonstrates": "Asserts lifecycle-first Fail including cross-Control reentry, NotSupported for empty/nonempty live registration and no retained callback."
         }
       ],
-      "gap": "Supply stack-associated LOS3D with qualified sensor kinematic provenance if selected.",
+      "gap": "Require a source explicitly associated with the Stack product and its time/reference, target, units and uncertainty; Image LOS or static optical facts do not substitute.",
       "responsibility": "detector/sensor",
       "gap_groups": [
         "optional-unimplemented",

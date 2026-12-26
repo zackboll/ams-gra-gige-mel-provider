@@ -81,9 +81,9 @@ ir::ChannelCapability capability(const Runtime& runtime, ir::ChannelType type,
         metadata.insert(ir::ChannelMetadataCapabilityType::CameraCommandResp);
         if (runtime.los_support.euler) metadata.insert(ir::ChannelMetadataCapabilityType::LineOfSightEuler);
         if (runtime.los_support.report) metadata.insert(ir::ChannelMetadataCapabilityType::LineOfSightReport);
-        if (runtime.camera_capabilities.known_empty_defect_map)
-            metadata.insert(ir::ChannelMetadataCapabilityType::BadPixelList);
     }
+    if (type == ir::ChannelType::IRSTImage && product && runtime.bad_pixel_list(product->id))
+        metadata.insert(ir::ChannelMetadataCapabilityType::BadPixelList);
     if (type == ir::ChannelType::CommandAndControl) {
         metadata.insert(ir::ChannelMetadataCapabilityType::CommandStatus);
         metadata.insert(ir::ChannelMetadataCapabilityType::BITConfiguration);

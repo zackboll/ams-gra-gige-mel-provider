@@ -3,6 +3,7 @@
 #include "recording_stack_backend.hpp"
 #include "recording_task_backend.hpp"
 #include "float32_bits.hpp"
+#include <gige_mel/static_defect_list.hpp>
 #include <array>
 #include <deque>
 #include <functional>
@@ -75,6 +76,8 @@ struct Recording {
     std::atomic<unsigned> opens{0}, closes{0}, reads{0}, applies{0}, stack_opens{0}, task_opens{0};
     bool refuse_join{false}; // caller changes only between enable calls
     bool device_navigation_sink{false}; // opt-in before open; intentionally not product-aware
+    std::function<b::StaticDefectList(b::ImageProductId)> static_defects; // opt-in before open
+    std::function<void()> stop_hook; // configured before receiver start
     std::atomic<unsigned> navigation_submissions{0}, legacy_stream_creations{0};
     std::shared_ptr<Batch> batch;
     std::function<b::Result<std::optional<b::ImageFieldOfView>>(b::ImageProductId, const b::CameraConfiguration&)> product_optics;
@@ -154,6 +157,7 @@ public:
     void stop() noexcept override {
         { std::lock_guard lock(source_.mutex); ++source_.stop_calls; }
         if (group_token_) { request_stop(); return; }
+        if (owner_ && owner_->stop_hook) owner_->stop_hook();
         retire();
     }
     b::StreamStatistics statistics() const override { return {}; }
@@ -193,6 +197,7 @@ public:
     b::Result<b::StreamTopology> stream_topology() const override { return r_->declaration; }
     b::Result<b::ImageFieldOfView> image_field_of_view(const b::CameraConfiguration& c) const override {
         ++r_->legacy_optics_calls;
+        if (r_->static_defects || r_->stop_hook) return b::ImageFieldOfView{0.01, 0.02};
         return b::ImageFieldOfView{c.offset_x / 100., c.offset_y / 100.};
     }
     b::StackSupport stacked_image_support() const override { return recording_stack::support(); }
@@ -222,7 +227,7 @@ public:
         if (source.live || (other.live && r_->refuse_join))
             return b::Error{b::ErrorCode::busy, "fixture refused acquisition join"};
         if (source.fail_starts) { --source.fail_starts; return b::Error{b::ErrorCode::io_error, "fixture failed start"}; }
-        auto stream = std::make_unique<Stream>(source);
+        auto stream = std::make_unique<Stream>(source, nullptr, 0, r_);
         std::vector<std::unique_ptr<b::IFrameStream>> result;
         result.reserve(2);
         source.live = true;
@@ -239,6 +244,19 @@ public:
 private:
     static b::Error unsupported() { return {b::ErrorCode::unsupported, "fixture fixed product configuration"}; }
     std::shared_ptr<Recording> r_;
+};
+
+template<class Base>
+class StaticDefectDevice final : public Base, public b::IStaticDefectListSource {
+public:
+    template<class... Args>
+    explicit StaticDefectDevice(std::shared_ptr<Recording> r, Args&&... args)
+        : Base(r, std::forward<Args>(args)...), recording_(std::move(r)) {}
+    b::StaticDefectList static_defect_list(b::ImageProductId id) const noexcept override {
+        return recording_->static_defects(id);
+    }
+private:
+    std::shared_ptr<Recording> recording_;
 };
 
 class NavigationDevice final : public Device, public b::INavigationSink {
@@ -470,7 +488,7 @@ private:
 // any fixture receiver is live (independent ownership enforcement). Each
 // receiver start freezes the device's actual timing into its descriptors.
 template<class Base>
-class TimingDevice final : public Base, public b::IMultiImageTimingConfiguration {
+class TimingDevice : public Base, public b::IMultiImageTimingConfiguration {
 public:
     TimingDevice(std::shared_ptr<Recording> r, std::shared_ptr<Timing> t) : Base(r), rec_(std::move(r)), t_(std::move(t)) {}
     const b::ImageTimingSupport& image_timing_support() const noexcept override { return t_->support; }
@@ -538,6 +556,10 @@ private:
 
 inline b::Result<std::shared_ptr<b::ICameraDevice>> Backend::open(std::string_view) {
         ++r_->opens;
+        if (r_->static_defects) {
+            if (timing_) return std::shared_ptr<b::ICameraDevice>(std::make_shared<StaticDefectDevice<TimingDevice<Device>>>(r_, timing_));
+            return std::shared_ptr<b::ICameraDevice>(std::make_shared<StaticDefectDevice<Device>>(r_));
+        }
         if (timing_) {
             if (r_->batch && r_->batch->group_companion && r_->batch->policy == b::ImageReceiverCoordination::PreparedWholeGroup)
                 return std::shared_ptr<b::ICameraDevice>(std::make_shared<TimingDevice<GroupDevice>>(r_, timing_));

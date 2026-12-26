@@ -44,6 +44,11 @@ unmet; its count does not certify the overall profile.
 
 ## Measured inventory
 
+[SURFACE-OPTICS](tasks/GIGE-MEL-SURFACE-OPTICS-design.md#completeness-decision)
+adds nonempty static defect lists for a bounded fixed profile. `BadPixelList`
+remains partial: legacy nonempty, offset and mutable profiles are outside that
+contract. Lifecycle-first rejection does not promote unsupported operations.
+
 [SURFACE-NAV](tasks/GIGE-MEL-SURFACE-NAV-design.md#completeness-decision) moves
 only the Image navigation receipt callback from partial to generic. The send
 remains partial: device-wide sinks cannot target fixed products and no physical

@@ -195,6 +195,27 @@ See the [camera responsibility boundary](camera-integration-boundary.md#health-a
 
 ## 6. Add optional behavior only when needed
 
+### Static Image defect facts (source-level embedding)
+
+When supplying an opened device for a fixed Image topology, implement the
+optional `IStaticDefectListSource` alongside `ICameraDevice` from the installed
+`gige_mel/static_defect_list.hpp`. Explicitly select that backend in the
+source-level manager composition. Native Aravis/Pleora profile-module state is
+not a `ICameraDevice`: it is not forwarded for this companion. Do not add MEL
+code to the adapter to emulate the companion. See the SDK-free
+[source fixture](../tests/install_static_defects/profile.cpp) and
+[fixed-product contract](implementation-profile.md#fixed-product-static-defect-lists).
+
+Select calibration for the exact opened device, product, geometry and
+configuration. Return a stable read-only view of the ordered pixel facts from
+the opened device; the provider copies it once at admission. Report `unknown`
+when provenance or applicability is missing. `known_empty` explicitly asserts
+that the raster has no known defects from the qualified source; an empty list
+alone does not assert that. No SDK, MEL payload construction, callback or
+synchronization is required in the companion. Rebuild installed profile archives,
+modules and hosts against the matched interface closure; this is not a stable
+cross-version or cross-toolchain C++ ABI.
+
 The [authoring contract](camera-profile-authoring.md) defines ownership and API
 details. These are existing seams, not a checklist of features every device owes:
 

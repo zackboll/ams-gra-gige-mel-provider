@@ -533,6 +533,27 @@ admitted callback, including one not yet entered, and no callback occurs after
 detach completes. This is limited required Image functionality, **not** sensor
 calibration, pixel correction, NUC, a defect mask or complete MEL conformance.
 
+### Fixed-product static defect lists
+
+An external device can opt into `IStaticDefectListSource` for fixed Image
+topologies of at most 32 products with no timing-configuration companion.
+Each declaration must name the expected logical product and exactly match its
+admitted configuration and representation. Both offsets must be zero.
+Coordinates are zero-based published raster row/column, down/right. The
+source attests that the facts apply to this opened device and fixed raster;
+the provider does not crop, bin, flip, or remap coordinates. Distinct products
+sharing a receiver are validated and admitted independently. Unknown and
+malformed lists are unadvertised, not presumed empty, and do not block Image
+acquisition. Legacy devices still use only the explicit known-empty bit.
+
+The provider captures ordered, unique entries (at most 65,536 per product)
+at admission, checks coordinates and reason, and delivers one call-owned
+snapshot using the same callback reservation/retirement as the legacy path.
+For this native profile the size counts `sizeof(BadPixel)` per vector element;
+it is not a wire size. The only supported reason is pinned `Unknown` (a known
+bad pixel with no specified cause). See the
+[declaration audit and local profile](tasks/GIGE-MEL-SURFACE-OPTICS-design.md).
+
 ## Time conventions
 
 The synthetic frame timestamp is a host steady-clock value in nanoseconds,

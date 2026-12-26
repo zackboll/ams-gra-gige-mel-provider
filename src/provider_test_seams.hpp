@@ -28,10 +28,12 @@ using UnsupportedStatusHook = void (*)(UnsupportedStatusPoint, void* context) no
 /// is borrowed, not owned. Pass nullptr to clear.
 void set_unsupported_status_hook(UnsupportedStatusHook hook, void* context) noexcept;
 
-// Calling thread only. Configuration and navigation submission points run
+// Calling thread only. Submission and initial static metadata dispatch points run
 // outside provider locks. The shared metadata drain point runs under the
 // callback mutex: signal an observer, never block or reenter.
-enum class ConfigurationResponsePoint { before_admission, before_dispatch, detach_waiting, navigation_before_dispatch };
+enum class ConfigurationResponsePoint {
+    before_admission, before_dispatch, detach_waiting, navigation_before_dispatch, bad_pixel_before_dispatch
+};
 using ConfigurationResponseHook = void (*)(ConfigurationResponsePoint, void*) noexcept;
 void set_configuration_response_hook(ConfigurationResponseHook hook, void* context) noexcept;
 
