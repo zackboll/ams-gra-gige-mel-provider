@@ -257,7 +257,7 @@ Paths below are relative to `src/`:
 | `provider/channels.hpp` | Private channel factories that keep concrete channel classes local to their implementations |
 | `provider/callback_context.hpp/.cpp` | Shared callback ancestry and submission context for reentry and teardown guards |
 | `provider/capabilities.hpp/.cpp`, `provider/results.hpp/.cpp`, `provider/health_snapshot.hpp/.cpp`, `provider/navigation_translation.hpp/.cpp`, `provider/tasking.hpp/.cpp`, `provider/software_identity.hpp` | Focused capability, result, health, navigation, tasking and software-identity helpers |
-| `provider/mel_types.hpp`, `provider/unsupported_callbacks.hpp` | Private MEL includes/type aliases and shared unsupported-callback definitions |
+| `provider/mel_types.hpp` | Private MEL includes/type aliases (unadvertised metadata rejection lives in `ChannelCore::reject_unadvertised_metadata`) |
 | `provider/test_hooks.hpp/.cpp` | Private synchronization hooks enabled only in the dedicated test build |
 
 `callback_context.cpp` owns the thread-local context shared by all provider

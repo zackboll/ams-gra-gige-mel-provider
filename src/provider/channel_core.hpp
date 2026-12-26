@@ -125,6 +125,16 @@ protected:
         slot = std::move(callback);
         return ir::Return::Success;
     }
+    /// Reject an unadvertised metadata type, lifecycle first: Fail on provider
+    /// callback/sink reentry, unavailable Control or detach, else NotSupported.
+    /// The callable is not inspected or retained; no slot, operation lock,
+    /// publication reservation, backend call or worker is involved.
+    ir::Return reject_unadvertised_metadata() const {
+        if (in_provider_callback()) return ir::Return::Fail;
+        const auto control_pin = runtime_->control.load().lock();
+        if (!control_pin || is_detached()) return ir::Return::Fail;
+        return ir::Return::NotSupported;
+    }
     /** @brief Reserve a nonempty callback before releasing operations.
      * @pre Caller holds operations and has checked attachment. Arrange no
      * throwing or early exit after reservation before invoke(..., true) takes

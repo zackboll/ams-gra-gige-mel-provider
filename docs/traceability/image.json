@@ -760,11 +760,44 @@
       "implementation": [
         {
           "path": "src/provider/image_channel.cpp",
-          "symbol": "ImageChannelImpl::GIGE_UNSUPPORTED_CALLBACK(ir::CandidateObjectMessage)"
+          "symbol": "ImageChannelImpl::registerMetadataCallback(CandidateObjectMessage)"
+        },
+        {
+          "path": "src/provider/channel_core.hpp",
+          "symbol": "ChannelCore::reject_unadvertised_metadata"
         }
       ],
-      "behavior": "Registration returns NotSupported; no product published.",
-      "evidence": [],
+      "behavior": "Unadvertised. Live attached registration returns NotSupported whether enabled or not, for empty and nonempty callables; provider callback/sink reentry, unavailable Control or detach return Fail. No callable retained or invoked, no slot, operation lock, publication, backend or state change.",
+      "evidence": [
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "live_rejection",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Typed CandidateObjectMessage registration: absent from discovery and attached capabilities, NotSupported before/while/after enable, repeated, with a shared-ownership sentinel proving no retention or invocation."
+        },
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "lifecycle_and_reentry",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Fail from same- and cross-runtime C2/Image callbacks, including while detach holds the operation lock draining that callback; Fail after detach; NotSupported on the replacement; manager-first usable; Fail after Control retirement."
+        },
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "control_retiring",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Fail while the expired Control's destructor is gated before reaching this attachment."
+        },
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "no_side_effects",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "During running Image acquisition with held Image and Stack buffers: no device, configuration, acquisition, task, BIT/Health or held-byte change; buffers released explicitly afterwards."
+        }
+      ],
       "gap": "Decide candidate detection independently of tracking and implement real detections.",
       "responsibility": "detector/sensor",
       "gap_groups": [
@@ -806,11 +839,44 @@
       "implementation": [
         {
           "path": "src/provider/image_channel.cpp",
-          "symbol": "ImageChannelImpl::GIGE_UNSUPPORTED_CALLBACK(ir::CandidateObjectPreProcMessage)"
+          "symbol": "ImageChannelImpl::registerMetadataCallback(CandidateObjectPreProcMessage)"
+        },
+        {
+          "path": "src/provider/channel_core.hpp",
+          "symbol": "ChannelCore::reject_unadvertised_metadata"
         }
       ],
-      "behavior": "Registration returns NotSupported; no product published.",
-      "evidence": [],
+      "behavior": "Unadvertised. Live attached registration returns NotSupported whether enabled or not, for empty and nonempty callables; provider callback/sink reentry, unavailable Control or detach return Fail. No callable retained or invoked, no slot, operation lock, publication, backend or state change.",
+      "evidence": [
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "live_rejection",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Typed CandidateObjectPreProcMessage registration: absent from discovery and attached capabilities, NotSupported before/while/after enable, repeated, with a shared-ownership sentinel proving no retention or invocation."
+        },
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "lifecycle_and_reentry",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Fail from same- and cross-runtime C2/Image callbacks, including while detach holds the operation lock draining that callback; Fail after detach; NotSupported on the replacement; manager-first usable; Fail after Control retirement."
+        },
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "control_retiring",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Fail while the expired Control's destructor is gated before reaching this attachment."
+        },
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "no_side_effects",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "During running Image acquisition with held Image and Stack buffers: no device, configuration, acquisition, task, BIT/Health or held-byte change; buffers released explicitly afterwards."
+        }
+      ],
       "gap": "Provide mission-specific candidate preprocessing products if selected.",
       "responsibility": "detector/sensor",
       "gap_groups": [
@@ -852,11 +918,44 @@
       "implementation": [
         {
           "path": "src/provider/image_channel.cpp",
-          "symbol": "ImageChannelImpl::GIGE_UNSUPPORTED_CALLBACK(ir::NUC_TempData)"
+          "symbol": "ImageChannelImpl::registerMetadataCallback(NUC_TempData)"
+        },
+        {
+          "path": "src/provider/channel_core.hpp",
+          "symbol": "ChannelCore::reject_unadvertised_metadata"
         }
       ],
-      "behavior": "Registration returns NotSupported; no product published.",
-      "evidence": [],
+      "behavior": "Unadvertised. Live attached registration returns NotSupported whether enabled or not, for empty and nonempty callables; provider callback/sink reentry, unavailable Control or detach return Fail. No callable retained or invoked, no slot, operation lock, publication, backend or state change.",
+      "evidence": [
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "live_rejection",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Typed NUC_TempData registration: absent from discovery and attached capabilities, NotSupported before/while/after enable, repeated, with a shared-ownership sentinel proving no retention or invocation."
+        },
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "lifecycle_and_reentry",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Fail from same- and cross-runtime C2/Image callbacks, including while detach holds the operation lock draining that callback; Fail after detach; NotSupported on the replacement; manager-first usable; Fail after Control retirement."
+        },
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "control_retiring",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Fail while the expired Control's destructor is gated before reaching this attachment."
+        },
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "no_side_effects",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "During running Image acquisition with held Image and Stack buffers: no device, configuration, acquisition, task, BIT/Health or held-byte change; buffers released explicitly afterwards."
+        }
+      ],
       "gap": "Supply real NUC temperatures and resolve missing enum before advertising.",
       "responsibility": "detector/sensor",
       "gap_groups": [
