@@ -126,6 +126,7 @@ public:
             // operations so concurrent detach drains even not-yet-entered dispatch.
             admit_callback(bad_pixel_callback_);
         }
+        GIGE_MEL_CONFIGURATION_RESPONSE_SEAM(bad_pixel_before_dispatch);
         invoke(bad_pixel_callback_, snapshot, nullptr, true);
         return ir::Return::Success;
     }

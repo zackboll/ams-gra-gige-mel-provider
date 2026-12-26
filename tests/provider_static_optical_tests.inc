@@ -245,41 +245,74 @@ void drain_and_replace() {
     Session cross(fixture);
     CHECK(cross.control->init("") == R::Success);
     const auto cross_image = cross.image(100, listener, false);
-    Gate dispatch;
-    std::promise<void> draining;
-    auto drain_entered = draining.get_future();
+    Gate dispatch, consumer;
+    enum class DetachProgress { draining, completed };
+    struct DetachObservation {
+        std::promise<DetachProgress> signal;
+        bool draining{}; // written and read only by the detach worker
+    } observation;
+    auto detach_progress = observation.signal.get_future();
+    using Point = gige_mel::test_seams::ConfigurationResponsePoint;
+    bool barrier_failed = false, exact_payload = false, exact_on_exit = false;
+    unsigned calls = 0;
     std::future<R> registration, detach, independent_op;
-    struct Release { Gate& gate; ~Release() { gate.open(); } } release{dispatch};
-    bool exact_on_exit = false;
+    struct Release {
+        Gate& dispatch;
+        Gate& consumer;
+        ~Release() { dispatch.open(); consumer.open(); }
+    } release{dispatch, consumer};
     registration = std::async(std::launch::async, [&] {
-        return old->registerMetadataCallback(Defects{[&](auto& channel, auto* list) {
-            CHECK(&channel == old.get() && exact(list, {}));
+        auto hook_context = std::pair{&dispatch, &barrier_failed};
+        gige_mel::test_seams::set_configuration_response_hook([](auto point, void* arg) noexcept {
+            if (point != Point::bad_pixel_before_dispatch) return;
+            const auto [gate, failed] = *static_cast<std::pair<Gate*, bool*>*>(arg);
+            try { gate->block(); } catch (...) { *failed = true; }
+        }, &hook_context);
+        const auto result = old->registerMetadataCallback(Defects{[&](auto& channel, auto* list) {
+            ++calls;
+            exact_payload = &channel == old.get() && exact(list, {});
             rejected<ir::BadPixelList>(*other, R::Fail);
             rejected<ir::BadPixelList>(*cross_image, R::Fail);
-            dispatch.block();
+            consumer.block();
             exact_on_exit = exact(list, {});
         }});
-    });
-    dispatch.wait();
-    independent_op = std::async(std::launch::async, [&] { return other->disable(); });
-    CHECK(independent_op.wait_for(2s) == std::future_status::ready); // operation lock not held by callback
-    CHECK(independent_op.get() == R::Success);
-    detach = std::async(std::launch::async, [&] {
-        gige_mel::test_seams::set_configuration_response_hook([](auto point, void* context) noexcept {
-            if (point == gige_mel::test_seams::ConfigurationResponsePoint::detach_waiting)
-                static_cast<std::promise<void>*>(context)->set_value();
-        }, &draining);
-        const auto result = s.control->detachChannel(old);
         gige_mel::test_seams::set_configuration_response_hook(nullptr, nullptr);
         return result;
     });
-    CHECK(drain_entered.wait_for(2s) == std::future_status::ready);
-    CHECK(detach.wait_for(0ns) == std::future_status::timeout);
+    dispatch.wait(); // reservation point passed, but consumer not yet entered
+    independent_op = std::async(std::launch::async, [&] { return other->disable(); });
+    CHECK(independent_op.wait_for(2s) == std::future_status::ready); // operation lock not held by dispatch
+    CHECK(independent_op.get() == R::Success);
+    detach = std::async(std::launch::async, [&] {
+        gige_mel::test_seams::set_configuration_response_hook([](auto point, void* context) noexcept {
+            if (point != Point::detach_waiting) return;
+            auto& progress = *static_cast<DetachObservation*>(context);
+            progress.draining = true;
+            progress.signal.set_value(DetachProgress::draining);
+        }, &observation);
+        const auto result = s.control->detachChannel(old);
+        gige_mel::test_seams::set_configuration_response_hook(nullptr, nullptr);
+        if (!observation.draining) observation.signal.set_value(DetachProgress::completed);
+        return result;
+    });
+    const bool observed = detach_progress.wait_for(2s) == std::future_status::ready;
+    const bool draining = observed && detach_progress.get() == DetachProgress::draining;
+    const bool detach_pending = detach.wait_for(0ns) == std::future_status::timeout;
     dispatch.open();
+    // For the deferred-admission control, detach has already returned. It is
+    // correct for ordinary dispatch not to enter the consumer on that path.
+    const bool consumer_entered = draining && consumer.waiting.wait_for(2s) == std::future_status::ready;
+    const bool detach_pending_in_consumer = detach.wait_for(0ns) == std::future_status::timeout;
+    consumer.open();
     CHECK(registration.wait_for(3s) == std::future_status::ready && registration.get() == R::Success);
     CHECK(detach.wait_for(3s) == std::future_status::ready && detach.get() == R::Success);
-    CHECK(exact_on_exit && s.stats().callback_failures == 0);
+    CHECK(observed && !barrier_failed && s.stats().callback_failures == 0);
     rejected<ir::BadPixelList>(*old, R::Fail);
+    if (!draining) {
+        CHECK(calls == 0); // ordinary dispatch must have suppressed a retired attachment
+        throw std::runtime_error("reservation violation: detach completed before dispatch; callback suppressed; workers joined");
+    }
+    CHECK(detach_pending && consumer_entered && detach_pending_in_consumer && calls == 1 && exact_payload && exact_on_exit);
     auto replacement = s.image(100, listener, false);
     bool correct = false;
     CHECK(replacement->registerMetadataCallback(Defects{[&](auto& channel, auto* list) {

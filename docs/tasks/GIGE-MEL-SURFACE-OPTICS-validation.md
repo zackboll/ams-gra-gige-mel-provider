@@ -43,8 +43,9 @@ itself compiled. The consumer now includes the declaration directly.
 
 ## Qualification record
 
-The required campaign is recorded under `build/surface-optics/candidate/`.
-Its per-gate records and explicit `terminal.txt` determine qualification status;
-this document does not claim unexecuted checks, hosted CI or a physical source.
+The initial campaign under `build/surface-optics/candidate/` failed at the
+no-reservation control. See the [R1 record](GIGE-MEL-SURFACE-OPTICS-R1-validation.md)
+for the retained failure, diagnosis, corrected test and continuation of local
+qualification. No unexecuted checks, hosted CI or physical source are claimed.
 The denominator is 94, functional 40/94 (42.6%), surface 66/94 (70.2%).
 `BadPixelList` remains PARTIAL; the three lifecycle corrections remain STUBBED.
