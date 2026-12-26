@@ -90,6 +90,14 @@ pre-documentation commit `944a2cf0e46c11f87b95c37b46590d2f3053d240` met every
 requirement (`build/surface-optional/negative-preflight/`). The qualification
 campaign reruns these controls on the immutable candidate.
 
+The first docs/integrity preflight on candidate
+`ac5b2c1285ad95cc3762fa844626a39594b0339f` stopped at
+`check_mel_completeness.py --self-test`: the backlog contained a second
+`GIGE-MEL-SURFACE-OPTIONAL` heading next to the existing follow-up entry. That
+duplicate was a documentation defect. The status text moved into the existing
+entry and a new candidate was committed. The first attempt is retained under
+`build/surface-optional/preflight-attempt1/`.
+
 ## Qualification record
 
 QUALIFICATION_PENDING

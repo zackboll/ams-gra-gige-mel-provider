@@ -79,20 +79,6 @@ Nonempty legacy/offset support, ODM, Quaternion, Image and Stack LOS3D, NUC
 and C2 calibration remain open pending the source/authority requirements in
 the audit. Fixture qualification is not physical calibration or pointing.
 
-### GIGE-MEL-SURFACE-OPTIONAL — Optional-operation rejection contracts
-
-**Local rejection contract complete; positive behavior source-blocked.** The
-[design audit](tasks/GIGE-MEL-SURFACE-OPTIONAL-design.md) gives the C2
-calibration/protection and Image candidate-object/NUC registrations the same
-lifecycle-first rejection as Health and optics, and removes the unconditional
-macro. The unsupported C2 commands keep their typed rejection and correlated
-status. See the [validation record](tasks/GIGE-MEL-SURFACE-OPTIONAL-validation.md).
-No row is promoted. Any positive implementation needs the
-[minimum source facts](tasks/GIGE-MEL-SURFACE-OPTIONAL-design.md#minimum-facts-for-a-future-positive-implementation),
-and calibration-status/configuration and NUC metadata also need upstream
-enumerators. Erase/zeroization and protection need a separately authorized
-device contract and remain out of scope.
-
 ### GIGE-MEL-SURFACE-MISSION — Track and Stack scope and attachment
 
 **Audited; Path C for Track.** Track's seven declarations remain unimplemented.
@@ -121,12 +107,24 @@ REF-TIME; a detector source alone does not establish the MEL semantics.
 
 ### GIGE-MEL-SURFACE-OPTIONAL — Keep optional rejections correct
 
+**Local rejection contract complete; positive behavior source-blocked.** The
+[design audit](tasks/GIGE-MEL-SURFACE-OPTIONAL-design.md) gives the C2
+calibration/protection and Image candidate-object/NUC registrations the same
+lifecycle-first rejection as Health and optics, and removes the unconditional
+macro. The unsupported C2 commands keep their typed rejection and correlated
+status. See the [validation record](tasks/GIGE-MEL-SURFACE-OPTIONAL-validation.md).
+No row is promoted.
+
 Maintain calibration, protection, erase, LF and NUC rejection coverage now.
-Positive work gated on a selected user/device, exact contract, authorization
-where needed, and metadata enum resolution where applicable. Each source can
-be its own independent task. Acceptance: no retained unsupported callback,
-synthetic success, fake health, or state mutation; if enabled, verify genuine
-source outcomes/readback and scope qualification to that device.
+Positive work is gated on a selected user/device, exact contract, authorization
+where needed, and metadata enum resolution where applicable (calibration
+configuration/status and NUC have no pinned enumerator); see the
+[minimum source facts](tasks/GIGE-MEL-SURFACE-OPTIONAL-design.md#minimum-facts-for-a-future-positive-implementation).
+Each source can be its own independent task. Erase/zeroization and protection
+need a separately authorized device contract. Acceptance: no retained
+unsupported callback, synthetic success, fake health, or state mutation; if
+enabled, verify genuine source outcomes/readback and scope qualification to
+that device.
 
 ## B — External integration (highest)
 
