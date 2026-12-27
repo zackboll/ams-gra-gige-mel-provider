@@ -126,6 +126,20 @@ unsupported callback, synthetic success, fake health, or state mutation; if
 enabled, verify genuine source outcomes/readback and scope qualification to
 that device.
 
+### GIGE-MEL-SURFACE-CAMERA-RESP-LIFECYCLE — Image CameraCommandResp lifecycle precedence
+
+**Open; not part of SURFACE-OPTIONAL.** On fixed Image products the
+legacy-only `CameraCommandResp` registration returns `NotSupported` before the
+lifecycle checks in `register_callback`. Callback reentry, unavailable or
+retiring Control and detached handles therefore get `NotSupported` instead of
+the `Fail` used by every other unsupported registration
+([audit](tasks/GIGE-MEL-SURFACE-OPTIONAL-design.md#remaining-macro-and-unconditional-overloads)).
+Acceptance: lifecycle-first `Fail`/`NotSupported` on unsupported fixed products
+without retaining the callable. Supported legacy registration (including
+duplicate `Fail`) and correlated C2/Image `CameraCommandResp` delivery stay
+unchanged. Include a baseline failure, negative controls and no-side-effect
+evidence. No classification change is expected.
+
 ## B — External integration (highest)
 
 ### GIGE-MEL-INTEGRATE-001 — Installed profile authoring contract

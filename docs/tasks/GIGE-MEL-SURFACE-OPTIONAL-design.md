@@ -49,6 +49,15 @@ the lifecycle checks in `register_callback`. It is a partially supported,
 capability-gated operation, not a deliberate stub, so it is outside this task
 and left unchanged.
 
+That ordering is a real, **unresolved** consistency issue. It is recorded as
+the follow-up `GIGE-MEL-SURFACE-CAMERA-RESP-LIFECYCLE` in the
+[backlog](../mel-completion-backlog.md)
+and is not one of the six corrected registrations. The follow-up must make
+unsupported fixed Image products reject reentry, unavailable Control and detach
+with `Fail` before `NotSupported`. It must preserve the supported legacy
+`CameraCommandResp` slot registration and its correlated C2/Image response
+delivery.
+
 ## Declaration-level audit
 
 "Enum" is the exact `ChannelMetadataCapabilityType` enumerator; "none" means

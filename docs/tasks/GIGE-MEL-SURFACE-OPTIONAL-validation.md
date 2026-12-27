@@ -100,4 +100,57 @@ entry and a new candidate was committed. The first attempt is retained under
 
 ## Qualification record
 
-QUALIFICATION_PENDING
+The qualified candidate is `10febcff3743c463bcd755a3ed881cc44969226d`, tree
+`c5f461024c4b4f188c7df8253edb2878a2129e4d`. Its parent chain from the baseline
+PR #104 merge `452075e33399ff80089dcd83515b2d09d35363a9` contains only this
+task. The supervised service `gige-surface-optional-qualification.service`
+(invocation `230985a81dff429297d722a76f445e23`) ran from 2026-12-26 13:23 to
+14:28 -05:00 on a clean worktree. It recorded `TERMINAL_QUALIFICATION_EXIT=0`,
+and every gate recorded identical before and after identities. Debian 13 x86-64
+(Linux 6.12.122), GCC 14.2.0, Clang 19.1.7, CMake/CTest 3.31.6, Ninja 1.12.1,
+Doxygen 1.14.0, stock Aravis 0.8.36. Every lane used `-j1` CTest with
+`halt_on_error=1`; ASan lanes also used `detect_leaks=1`.
+
+| Gate | Result |
+| --- | --- |
+| integrity | Pass on the candidate: ancestry, whitespace, unchanged `third_party`/CI, bounded changed paths, no macro or header reference, vendor/JSON/proprietary/evidence/traceability/completeness checks and self-tests, totals asserted, `completeness.json` unchanged |
+| documentation | Pass: 1208 HTML pages, exactly 3 unchanged Doxygen warnings, 118/118 rendered evidence rows at exact original URLs |
+| negative-controls | Pass: runner self-test plus positive, three mutants (exit 8 at their intended lines) and byte-identical restoration on the candidate |
+| dev, release, clang, asan, tsan (SDK-free) | 91/91 each, all run and passed, none disabled or skipped |
+| installed-dev, -release, -clang | Pass: installed, stack and task consumers plus examples (`capture_one`, `capture_multi`, `capture_mixed`) |
+| installed-profile-sdk | Pass: standalone CMake import, identity and module hashes |
+| installed-static-defects | Pass: relocated, sandboxed source build, no SDK in include/loader closure |
+| stock-dev, stock-release, stock-clang, stock-asan | 106/106 each |
+| stock-tsan (hosted-equivalent) | 102/102 |
+| isolation-dev, -stock-dev, -stock-release, -stock-clang | Pass: no Aravis symbols in installed binaries; consumer built and ran without `PKG_CONFIG_PATH` |
+| instrumented | 15/15 matrix targets PASS, 0 sanitizer reports, 11 E3 native children, analyzer validated (unsuppressed instrumented Aravis/GLib, GCC 14 TSan) |
+| matrix-independent | Pass: 149 evidence files (147,016,416 bytes) verified against `MANIFEST.sha256`; recorded verdict PASS |
+| relocated-native | Pass: relocated native factory, profile modules, admission/policy rejection and isolation (the expected missing-SDK dlopen diagnostic is asserted) |
+| verify | Pass: every gate exit and identity, ledger order, retained failures, preflight and negative-control hashes |
+
+Every inventory matched the exact expected names: the prior SURFACE-OPTICS-R1
+inventory plus `provider_optional_metadata_lifecycle`. The required set includes
+`provider_status_admission` and `native_loader_c2_unsupported`, so the
+unchanged C2 command contract ran in every lane. The adapted driver changes
+only paths, the baseline, expected counts, this task's controls and new
+assertions. No existing check was removed or weakened. The reused originals are
+hashed in `build/surface-optional/reused-from-optics-r1.sha256`.
+
+## Completeness
+
+Unchanged: 94 applicable, 32 generic, 8 delegated, 18 partial, 26 stubbed, 10
+unimplemented; functional 40/94 (42.6%), surface 66/94 (70.2%); classification
+delta zero. `docs/traceability/completeness.json` is byte-identical to the
+baseline. The list of rows with no cited contract test drops from 13 to 10
+only because the three Image rows now cite `provider_optional_metadata_tests.inc`.
+
+## Limitations and follow-up
+
+- `GIGE-MEL-SURFACE-CAMERA-RESP-LIFECYCLE` (open): on fixed products, the legacy-only Image
+  `CameraCommandResp` registration still returns `NotSupported` before lifecycle
+  checks. It is not one of the six corrected registrations.
+- All evidence is SDK-free, simulated transport or the instrumented software matrix.
+  No physical or production camera was contacted. Nothing here qualifies
+  calibration, protection, erase, NUC, LF status, candidate detection, Track,
+  Instrumentation, Cognex timestamp provenance or hardware Health/BIT; those
+  blockers are unchanged.
