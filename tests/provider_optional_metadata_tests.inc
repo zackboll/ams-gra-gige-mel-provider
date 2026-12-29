@@ -20,6 +20,40 @@ template<class T> using Callback = std::function<void(ir::Channel&, const T*)>;
 }
 #define OPTIONAL_CHECK(stage, e) do { if (!(e)) fail(stage, #e); } while (false)
 
+std::string describe(const std::exception_ptr& error) {
+    try { std::rethrow_exception(error); }
+    catch (const std::exception& e) { return e.what(); }
+    catch (...) { return "non-standard exception"; }
+}
+
+// Gate (barrier) and witness failures raised on provider or fixture threads,
+// where they must not propagate, are kept here. The scenario reports them only
+// after releasing its gates and joining its workers. A gate failure takes
+// precedence: it invalidates any ordering the witness appeared to observe.
+class Recorded {
+public:
+    // Call only from a catch handler; keeps the first original exception.
+    void barrier() noexcept { keep(barrier_); }
+    void witness() noexcept { keep(witness_); }
+    void report(const char* scenario) {
+        std::exception_ptr barrier, witness;
+        {
+            std::lock_guard lock(mutex_);
+            barrier = barrier_;
+            witness = witness_;
+        }
+        if (barrier) fail("barrier", std::string(scenario) + ": " + describe(barrier));
+        if (witness) std::rethrow_exception(witness);
+    }
+private:
+    void keep(std::exception_ptr& slot) noexcept {
+        std::lock_guard lock(mutex_);
+        if (!slot) slot = std::current_exception();
+    }
+    std::mutex mutex_;
+    std::exception_ptr barrier_, witness_;
+};
+
 const char* text(R value) {
     switch (value) {
     case R::Success: return "Success";
@@ -134,6 +168,7 @@ void lifecycle_and_reentry() {
 
     // Reentry while detach holds the operation lock and waits for this very
     // callback: rejection must not need that lock (a lock would deadlock here).
+    // A failed consumer gate is recorded and never credited as ordering evidence.
     {
         Session c;
         CHECK(c.control->init("") == R::Success);
@@ -143,38 +178,48 @@ void lifecycle_and_reentry() {
         Gate consumer;
         std::promise<void> draining;
         auto drain_observed = draining.get_future();
-        std::exception_ptr failure;
-        bool checked = false;
+        Recorded recorded; // written on the provider callback thread
+        std::atomic<bool> draining_seen{false}, under_detach{false}, checked{false};
         std::future<mel::ErrorOr<std::shared_ptr<ir::ChannelCommsTestRep>>> sent;
         std::future<R> detach;
         struct Release { Gate& gate; ~Release() { gate.open(); } } release{consumer};
         CHECK(gated->registerMetadataCallback(Callback<ir::ChannelCommsTestRep>{[&](auto&, auto*) {
-            try { consumer.block(); } catch (...) {}
+            try { consumer.block(); } catch (...) { recorded.barrier(); return; } // No witness without the hold.
+            under_detach = draining_seen.load(); // Published before the gate opened.
             try {
                 c2_all(*peer, R::Fail, "reentry under detach");
                 image_all(*gated, R::Fail, "reentry under detach");
-            } catch (...) { failure = std::current_exception(); }
-            checked = true;
+                checked = true;
+            } catch (...) { recorded.witness(); }
         }}) == R::Success);
         sent = std::async(std::launch::async, [&] { return gated->send(ir::ChannelCommsTestReq{}).get(); });
-        consumer.wait();
-        detach = std::async(std::launch::async, [&] {
-            using Point = gige_mel::test_seams::ConfigurationResponsePoint;
-            gige_mel::test_seams::set_configuration_response_hook([](Point point, void* context) noexcept {
-                if (point != Point::detach_waiting) return;
-                try { static_cast<std::promise<void>*>(context)->set_value(); } catch (...) {}
-            }, &draining);
-            const auto result = c.control->detachChannel(gated);
-            gige_mel::test_seams::set_configuration_response_hook(nullptr, nullptr);
-            return result;
-        });
-        const bool observed = drain_observed.wait_for(3s) == std::future_status::ready;
-        const bool pending = detach.wait_for(0ns) == std::future_status::timeout;
+        std::exception_ptr ordering; // main-thread witness failure, reported after cleanup
+        bool observed = false, pending = false;
+        try {
+            consumer.wait();
+            detach = std::async(std::launch::async, [&] {
+                using Point = gige_mel::test_seams::ConfigurationResponsePoint;
+                gige_mel::test_seams::set_configuration_response_hook([](Point point, void* context) noexcept {
+                    if (point != Point::detach_waiting) return;
+                    try { static_cast<std::promise<void>*>(context)->set_value(); } catch (...) {}
+                }, &draining);
+                const auto result = c.control->detachChannel(gated);
+                gige_mel::test_seams::set_configuration_response_hook(nullptr, nullptr);
+                return result;
+            });
+            observed = drain_observed.wait_for(3s) == std::future_status::ready;
+            pending = detach.wait_for(0ns) == std::future_status::timeout;
+            draining_seen = observed && pending;
+        } catch (...) { ordering = std::current_exception(); }
         consumer.open();
-        CHECK(sent.wait_for(3s) == std::future_status::ready && static_cast<bool>(sent.get()));
-        CHECK(detach.wait_for(3s) == std::future_status::ready && detach.get() == R::Success);
-        if (failure) std::rethrow_exception(failure);
-        CHECK(observed && pending && checked);
+        // Join the send and detach workers before reporting anything.
+        const bool sent_done = sent.wait_for(3s) == std::future_status::ready;
+        const bool detach_done = detach.valid() && detach.wait_for(3s) == std::future_status::ready;
+        recorded.report("reentry under detach");
+        if (ordering) std::rethrow_exception(ordering);
+        CHECK(sent_done && static_cast<bool>(sent.get()));
+        CHECK(detach_done && detach.get() == R::Success);
+        CHECK(observed && pending && under_detach && checked);
     }
 
     // Detach, replacement and retained old handles.
@@ -207,10 +252,19 @@ void lifecycle_and_reentry() {
 
 // Control has expired, but its destructor is held stopping the first Image,
 // before it reaches the later Image and C2 attachments (still not detached).
+// The hook runs inside the fixture's noexcept Stream::stop(): a gate failure is
+// recorded there and reported after the retirement worker is joined. Only the
+// first stop is held; retirement stops again after the gate opens, and a
+// second block() on the one-shot Gate would itself be a gate error.
 void control_retiring() {
     Gate stop;
+    Recorded recorded;
+    std::atomic<bool> held{false};
     auto fixture = optical_tests::fixed_rasters();
-    fixture->stop_hook = [&] { try { stop.block(); } catch (...) {} };
+    fixture->stop_hook = [&] {
+        if (held.exchange(true)) return;
+        try { stop.block(); } catch (...) { recorded.barrier(); }
+    };
     Session s(fixture);
     CHECK(s.control->init("") == R::Success);
     const auto listener = std::make_shared<Listener>();
@@ -225,13 +279,19 @@ void control_retiring() {
     std::future<void> retirement;
     struct Release { Gate& gate; ~Release() { gate.open(); } } release{stop};
     retirement = std::async(std::launch::async, [control = std::move(s.control)]() mutable { control.reset(); });
-    stop.wait();
-    CHECK(owner.expired());
-    c2_all(*c2, R::Fail, "control retiring");
-    image_all(*second, R::Fail, "control retiring");
-    CHECK(retirement.wait_for(0ns) == std::future_status::timeout); // Not yet detached individually.
+    std::exception_ptr witness; // reported after the retirement worker is joined
+    try {
+        stop.wait();
+        CHECK(owner.expired());
+        c2_all(*c2, R::Fail, "control retiring");
+        image_all(*second, R::Fail, "control retiring");
+        CHECK(retirement.wait_for(0ns) == std::future_status::timeout); // Not yet detached individually.
+    } catch (...) { witness = std::current_exception(); }
     stop.open();
-    CHECK(retirement.wait_for(3s) == std::future_status::ready);
+    const bool retired = retirement.wait_for(3s) == std::future_status::ready;
+    recorded.report("control retiring");
+    if (witness) std::rethrow_exception(witness);
+    CHECK(retired);
     retirement.get();
     c2_all(*c2, R::Fail, "control retired");
     image_all(*second, R::Fail, "control retired");
