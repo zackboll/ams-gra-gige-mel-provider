@@ -1,0 +1,307 @@
+# GIGE-MEL-SURFACE-OPTIONAL-R1 — Fail-closed regression qualification
+
+## Scope and identities
+
+Independent review of PR #105 accepted the six production registration
+corrections ([original record](GIGE-MEL-SURFACE-OPTIONAL-validation.md)). It
+raised two findings against the regression itself. This correction changes
+only the test registration and the regression. Production code, public
+interfaces, capability advertisement, dependency pins, sanitizer settings and
+completeness classifications are unchanged.
+
+| Role | Commit | Tree |
+| --- | --- | --- |
+| Baseline `main` (PR #104 merge) | `452075e33399ff80089dcd83515b2d09d35363a9` | `d8a0fd39a1e32fb85dfddce9288dc72f7c01a22f` |
+| Previously qualified candidate | `10febcff3743c463bcd755a3ed881cc44969226d` | `c5f461024c4b4f188c7df8253edb2878a2129e4d` |
+| Reviewed HEAD | `e80e51f7055d0a77afa6a40db83fc4b9ac369578` | `a0d063fc58c88dbbd0c754100af3aa58727ebf13` |
+| Corrected candidate | `1ec57bacbcc680529aaa9465e373bf935f56ee6f` | `f6988f0112d856b6832b53c7499dbd4a55ff20c4` |
+
+The delivered HEAD is the documentation-only child of the corrected candidate
+that adds this record; its identity is in the PR. Evidence is retained under
+`build/surface-optional-r1/` in the task worktree (not committed). Before any
+R1 work, the complete earlier evidence under `build/surface-optional/` was
+hashed: 5,570 files, all verified, in `previous-evidence.sha256` (SHA-256
+`dc6dc27e…`). That excludes 38 CMake build trees, listed in
+`previous-evidence-excluded-build-trees.txt`.
+
+## P2: exit status ignored by PASS_REGULAR_EXPRESSION
+
+The reviewed registration required only
+`PASS_REGULAR_EXPRESSION "SURFACE_OPTIONAL_METADATA_COMPLETE 4 scenarios"`.
+[CMake 3.31 documents](https://cmake.org/cmake/help/v3.31/prop_test/PASS_REGULAR_EXPRESSION.html)
+that the process exit code is then ignored. Because the original mutants
+failed before printing the marker, none of them could detect this.
+
+**Reproduction** (`p2-reproduction/`, disposable CTest project; CMake/CTest
+3.31.6, no tracked files changed). The project registers four shell children
+with exactly the reviewed properties:
+
+| Child | Child exit | CTest exit | JUnit |
+| --- | --- | --- | --- |
+| Marker, exit 0 | 0 | 0 | `run` (pass) |
+| Marker, exit 1 | 1 | **0** | **`run` (pass)** |
+| Marker, exit 66 | 66 | **0** | **`run` (pass)** |
+| No marker, exit 0 | 0 | 8 | `fail` |
+
+A marker followed by a nonzero exit, as an exit-time sanitizer or leak report
+would produce, was credited as a pass.
+
+**Correction.** `provider_optional_metadata_lifecycle` keeps its name and
+its 30 s CTest `TIMEOUT`. It now runs
+`cmake "-DMARKER=SURFACE_OPTIONAL_METADATA_COMPLETE 4 scenarios"
+-DCHILD_TIMEOUT=25 -P tests/run_with_marker.cmake --
+$<TARGET_FILE:provider_multistream_tests> optional-metadata`, with no
+`PASS_REGULAR_EXPRESSION`. The launcher's behavior:
+
+- It runs the child through `execute_process` with `TIMEOUT 25`, inside the
+  outer 30 s budget.
+- It echoes stdout and stderr as they arrive, so CTest logs and JUnit keep the
+  child's output, including sanitizer reports.
+- It passes only if `RESULT_VARIABLE` is exactly the string `0` *and* the exact
+  marker appears once as a whole stdout line.
+- Anything else (a nonzero status, signal text such as `Segmentation fault`,
+  `Process terminated due to timeout`, or a launch error) ends in
+  `message(FATAL_ERROR)`, so the test fails.
+
+**Controls** (`wrapper-controls/run/`). The disposable project registers each
+child exactly like the real test: the same launcher file from a `git archive`
+of the corrected candidate, the same `MARKER`, `CHILD_TIMEOUT=25` and outer
+`TIMEOUT 30`. The two timeout cases use `CHILD_TIMEOUT=2` so they stay fast.
+Each case also requires the launcher's own diagnostic.
+
+| Child behavior | CTest exit | Result | Launcher diagnostic |
+| --- | --- | --- | --- |
+| Marker, exit 0 | 0 | Pass | child exit 0 and marker verified |
+| Marker, exit 1 | 8 | Fail | `result: 1` |
+| Marker, exit 66 | 8 | Fail | `result: 66` |
+| Marker, LeakSanitizer report on stderr, exit 23 | 8 | Fail | `result: 23`; report retained in the log |
+| Wrong marker (`… 3 scenarios`), exit 0 | 8 | Fail | marker absent |
+| Marker embedded in a longer line, exit 0 | 8 | Fail | marker absent |
+| No marker, exit 0 | 8 | Fail | marker absent |
+| Marker on stderr only, exit 0 | 8 | Fail | marker absent from stdout |
+| Marker printed twice, exit 0 | 8 | Fail | printed more than once |
+| Marker, then SIGSEGV | 8 | Fail | `result: Segmentation fault` |
+| Marker, then SIGABRT | 8 | Fail | `result: Subprocess aborted` |
+| Marker, then hang | 8 | Fail, 2.1 s | `Process terminated due to timeout` |
+| Hang before marker | 8 | Fail, 2.1 s | `Process terminated due to timeout` |
+| Missing executable | 8 | Fail | `No such file or directory` |
+
+These were run with CMake/CTest 3.31.6 (host), 3.24.3 (the project minimum)
+and 3.28.3 (the Ubuntu 24.04 CI release); all 14 cases were accepted under each
+(`cmake-compat/run2-*`). The first matcher compared the diagnostic
+case-sensitively, which rejected 3.24.3/3.28.3's `No such file or directory`.
+The verdicts were already correct; that run is kept as `run-matcher-v1/` and
+`cmake-compat/run-*`.
+
+## P3: gate failures ignored by the witnesses
+
+`Gate::block()` waits at most 4 s and throws on timeout. In the reviewed code
+the reentry-under-detach callback ran `try { consumer.block(); } catch (...) {}`,
+and the `control_retiring` stop hook swallowed the same way.
+
+**Root cause found while correcting.** With the reviewed swallow removed, the
+first corrected run (`focused-dev-attempt1/`, CTest exit 8) failed in
+`control_retiring` with `std::future_error: Promise already satisfied`.
+Diagnostic instrumentation, applied to a disposable copy and retained in
+`p3-stop-diagnosis/`, showed why. Control retirement invokes the recording
+fixture's stop operation (`Stream::stop()`) twice for the first Image: once
+while held, and again after the gate opens. The reviewed fixture hook tried to
+reuse its one-shot gate on the second call and silently swallowed the resulting
+exception. This is a test-fixture defect, not a production Stack or Control
+retirement defect. The corrected hook gates only the first stop and records any
+genuine gate error.
+
+**Correction.**
+
+- A small `Recorded` holder keeps the first original barrier exception and the
+  first witness exception under a mutex. The callback and the hook run on
+  provider and fixture threads (the hook inside the noexcept `Stream::stop()`),
+  so neither throws there.
+- The main-thread witness steps run inside `try`; the scenario then releases
+  its gates, waits (bounded) for the send, detach and retirement workers, and
+  only then reports. A barrier failure takes precedence and is reported as
+  `optional metadata [barrier]: <scenario>: <original diagnostic>`.
+- A failed consumer gate returns before any reentry check, so it can never be
+  credited. The callback now also records whether detach drain had already been
+  observed when it was released (`under_detach`), and the scenario requires
+  that, `observed`, `pending` and a completed check.
+- The release guards, existing bounded waits and test budgets are unchanged; no
+  sleeps were added.
+
+**Controls** (`barrier/`, separate from the lifecycle regression). Each run
+builds a `git archive` copy with one test-only `Gate::block()` fault selected
+by `OPTIONAL_GATE_FAULT`: `<role>:early` throws immediately, without holding;
+`<role>:late` holds and is released, then throws. The only other edit tags the
+two gates.
+
+| Revision | Fault | Exit | Marker | Diagnostic |
+| --- | --- | --- | --- | --- |
+| Reviewed `e80e51f` | none | 0 | yes | — |
+| Reviewed | consumer late | **0** | **yes** | none (finding reproduced) |
+| Reviewed | stop late | **0** | **yes** | none (finding reproduced) |
+| Reviewed | consumer early / stop early | 0 / 0 | yes / yes | none |
+| Corrected `1ec57ba` | none | 0 | yes | — |
+| Corrected | consumer early | 1 | no | `[barrier]: reentry under detach: … injected gate failure before hold` |
+| Corrected | consumer late | 1 | no | `[barrier]: reentry under detach: … injected gate failure after hold` |
+| Corrected | stop early | 1 | no | `[barrier]: control retiring: … injected gate failure before hold` |
+| Corrected | stop late | 1 | no | `[barrier]: control retiring: … injected gate failure after hold` |
+
+Every corrected faulted run finished in at most 0.03 s, with orderly cleanup
+and no hang. The unfaulted corrected run still observes detach drain entry while
+the consumer callback is held, and Control expiry before the later attachments
+are individually retired (`retirement` still pending).
+
+## Original negative controls
+
+The original runner (`build/surface-optional/negative-controls.py`, SHA-256
+`11dc6698…`) was first rerun unchanged on the corrected candidate
+(`negative-attempt1/`). Its verdict check required the passing output to be
+exactly the marker. The corrected launcher appends its own success line, so the
+runner rejected the passing case. That is a runner limitation, not a test
+failure, and the evidence is retained.
+
+The adapted runner (`negative-controls-r1.diff`) separates the child's output
+from the launcher's verdict. It still requires the child's output to be exactly
+the marker, or exactly the intended assertion, and it now also requires:
+
+- the launcher's success line on the passing runs;
+- on each mutant, the exact failure `result: 1` with the marker absent.
+
+The original nine self-test rejections are unchanged. Four were added, and each
+is rejected: marker then nonzero exit (as positive and as mutant), pass without
+the launcher's verdict, and a signal instead of the assertion exit.
+
+| Run | CTest exit | Child output |
+| --- | --- | --- |
+| positive | 0 | marker |
+| unconditional-helper | 8 | `[reentry]: mel::CalibrationConfiguration empty registration returned NotSupported, expected Fail` |
+| unconditional-image | 8 | `[reentry]: ir::CandidateObjectMessage empty registration returned NotSupported, expected Fail` |
+| retained-callable | 8 | `[non-retention]: ir::NUC_TempData callable invoked 0 times, use_count 2` |
+| restored | 0 | marker, after byte-identical restoration (`source-before.sha256` = `source-restored.sha256`) |
+
+## Focused compiler and sanitizer qualification
+
+In every configuration from the previous full campaign, `focused-lanes.sh`
+reconfigured with the same preset, compiler and options. It then checked six
+things before running:
+
+- the registered CTest names are identical to the previous campaign's inventory
+  for that lane;
+- the key cache values are identical: compiler, build type, sanitizers,
+  Aravis, native factory/qualification, control authority, warnings-as-errors
+  and the stock Aravis library;
+- the new registration has `TIMEOUT 30`;
+- it has no `PASS_REGULAR_EXPRESSION`, `WILL_FAIL` or `DISABLED`;
+- its command is exactly the launcher form above;
+- the working tree is clean.
+
+It then rebuilt `provider_multistream_tests` and ran the test through CTest in
+an isolated loopback namespace, with `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1`,
+`UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1` and `TSAN_OPTIONS=halt_on_error=1`.
+A lane passes only with CTest exit 0, JUnit `run`, child output exactly the
+marker plus the launcher's success line, and no sanitizer report text.
+
+### First focused campaign (failed; retained)
+
+The first campaign (`lanes/`, systemd unit `gige-optional-r1-lanes`,
+2026-12-29 00:30:27–00:43:39) ran on `1ec57ba` and ended with
+`FOCUSED_LANES_EXIT=1`. It remains **QUALIFICATION_FAILED**, even though all ten
+individual lane rows reported passing results.
+
+The clean-worktree before/after identity requirement detected documentation
+edits made during the campaign: this record, the evidence index, the backlog
+and the original validation record. Executable and build inputs did not change,
+but the campaign's immutability contract was violated, so no lane result from
+that run is credited. The evidence is kept: `lanes/` (54 files hashed in
+`lanes-evidence.sha256`, SHA-256 `135556ce…`) and `lanes-FAILED.txt`
+(`e1ba9e4f…`).
+
+### Recovery campaign
+
+The documentation was committed first, freezing the recovery candidate. A
+single authorized recovery campaign then ran on that commit, with the tree left
+untouched, in `recovery-02/`.
+
+LANE_RESULTS_PENDING
+
+## Affected-input audit and integrated ledger
+
+`affected-input-audit.txt` compares both the reviewed HEAD and the previously
+qualified candidate with the corrected candidate. Apart from documentation,
+the only changes are:
+
+- `CMakeLists.txt`: one hunk, the `provider_optional_metadata_lifecycle`
+  registration inside `if(BUILD_TESTING)`;
+- `tests/provider_optional_metadata_tests.inc`, included only by the uninstalled
+  `provider_multistream_tests`;
+- the new `tests/run_with_marker.cmake`, referenced only by that registration.
+
+The following are unchanged since the qualified candidate: `src`, `include`,
+`cmake`, `examples`, `third_party`, `scripts`, `.github`, `CMakePresets.json`,
+`tests/support`, `tests/provider_multistream_tests.cpp`, the installed task
+consumer, controlled profile module, native agreement and qualification
+consumers, and `docs/traceability/completeness.json`. No target, source list,
+option, `install()` rule or instrumented-matrix registration changed, and
+`provider_multistream_tests` is not one of the 15 matrix executables.
+
+The installed package does include `docs/`. Package isolation skips the
+documentation tree, and native installation qualification allows Markdown under
+`share/doc`. The only new installed content is therefore Markdown: this record
+and the backlog entries. On that basis the gates below are retained from the
+previous campaign. They were produced by `10febcf`, not by the corrected
+revision.
+
+| Gate | Evidence | Commit | Basis |
+| --- | --- | --- | --- |
+| P2 reproduction | `p2-reproduction/` | reviewed property | new |
+| Wrapper controls (14 cases; 3 CMake releases) | `wrapper-controls/`, `cmake-compat/` | `1ec57ba` | new |
+| Barrier controls (10 runs) | `barrier/` | `e80e51f`, `1ec57ba` | new |
+| Original negative controls (adapted runner) | `negative/` | `1ec57ba` | replacement |
+| Focused regression, 10 lanes | `lanes/` | `1ec57ba` | replacement for this test |
+| Remaining tests in the 10 full lanes (91/106/102) | `build/surface-optional/candidate/*-results.xml` | `10febcf` | retained: inputs unchanged |
+| Installed consumers/examples, profile SDK, static defects | `build/surface-optional/candidate/` | `10febcf` | retained: inputs unchanged |
+| Package isolation (4), relocated native | `build/surface-optional/candidate/` | `10febcf` | retained: inputs unchanged; docs-only package delta |
+| Instrumented 15-target matrix and independent verification | `build/surface-optional/candidate/matrix-evidence/` | `10febcf` | retained: no matrix input changed |
+| Integrity, traceability, completeness, documentation, evidence links, whitespace | `final/` | delivered HEAD | FINAL_PENDING |
+
+## Retained development failures
+
+- `focused-dev-attempt1/`: the first corrected Debug run, before the
+  double-stop finding (CTest exit 8,
+  `[barrier]: control retiring: std::future_error: Promise already satisfied`),
+  plus the diagnosis in `p3-stop-diagnosis/`.
+- `negative-attempt1/`: the original runner's exact-output check rejecting the
+  launcher's success line.
+- `wrapper-controls/run-matcher-v1/` and `cmake-compat/run-*`: case-sensitive
+  diagnostic matching.
+
+Hashes for all of these are in `retained-development-failures.sha256`.
+
+## Remaining PASS_REGULAR_EXPRESSION registrations
+
+The audit found six other registrations, unchanged here and recorded as
+`GIGE-MEL-QA-PASS-REGEX` in the [backlog](../mel-completion-backlog.md):
+
+- `provider_multi_image_timing`, `provider_timing_health_observation`,
+  `provider_deployment_image_agreements` and the instrumented-matrix target
+  `native_deployment_image_agreements` (`CMakeLists.txt`);
+- `gentl_backend_example_profile_refusal` (expects exit 3) and
+  `gentl_backend_example_fixture` (`cmake/GigeMelGenTLBackend.cmake`).
+
+## Completeness and limitations
+
+Completeness is unchanged: 94 applicable, 32 generic, 8 delegated, 18 partial,
+26 stubbed, 10 unimplemented; functional 40/94 (42.6%), surface 66/94 (70.2%).
+
+- `GIGE-MEL-SURFACE-CAMERA-RESP-LIFECYCLE` remains open and separate.
+- The focused lanes rerun only the affected regression. The other suite results
+  and the installed, isolation, relocated and instrumented gates come from
+  `10febcf` under the audit above.
+- The barrier controls inject faults in disposable copies; they do not
+  reproduce a natural 4 s scheduler stall.
+- The launcher runs through `cmake -P`; `CROSSCOMPILING_EMULATOR` and
+  `TEST_LAUNCHER` are not applied automatically (neither is used here).
+- No physical or production camera was contacted, and nothing here qualifies
+  calibration, protection, NUC or detection. The Track, Instrumentation,
+  Cognex timestamp provenance, physical calibration and hardware Health/BIT
+  blockers are unchanged.

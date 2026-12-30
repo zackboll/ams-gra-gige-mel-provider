@@ -12,6 +12,12 @@ simulated. Evidence is retained under
 
 ## Focused regressions
 
+> **R1:** review found that this registration's `PASS_REGULAR_EXPRESSION` ignored
+> the exit status, and that two witnesses swallowed gate failures. Both are
+> corrected, with fresh evidence, in the
+> [R1 record](GIGE-MEL-SURFACE-OPTIONAL-R1-validation.md); the results below
+> are for the reviewed registration.
+
 `provider_optional_metadata_lifecycle` (new CTest, `provider_multistream_tests
 optional-metadata`, 30 s timeout, completion marker required) covers every
 typed overload: C2 `CalibrationConfiguration`, `CameraProtectCmdResp`,
