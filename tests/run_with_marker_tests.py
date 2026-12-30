@@ -39,6 +39,8 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = ROOT / "tests" / "run_with_marker.cmake"
+# --inventory-only may check a build tree configured from another checkout of
+# the same commit; its registrations must refer to that checkout's launcher.
 sys.path.insert(0, str(ROOT / "scripts"))
 import instrumented_tsan_lane as lane  # noqa: E402
 
@@ -451,24 +453,46 @@ def properties(test: dict) -> dict:
     return {p["name"]: p["value"] for p in test.get("properties", [])}
 
 
+def argument_matches(actual: str, wanted: str, build: Path) -> bool:
+    if not wanted.startswith("{build}/"):
+        return actual == wanted
+    name = wanted.removeprefix("{build}/")
+    path = Path(actual)
+    if not path.is_absolute() or Path(os.path.realpath(path.parent)) != build:
+        return False
+    return path.name == name or (name.endswith(".so") and re.fullmatch(re.escape(name) + r"(\.\d+)+", path.name))
+
+
+def configured_source(build: Path) -> Path:
+    found = re.search(r"^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$", (build / "CMakeCache.txt").read_text(encoding="utf-8"),
+                      re.M)
+    if not found:
+        raise Failure(f"{build}: no CMAKE_HOME_DIRECTORY")
+    return Path(os.path.realpath(found[1]))
+
+
 def check_registration(registration: Registration, test: dict, build: Path) -> list[str]:
     problems = []
     command = list(test.get("command") or [])
     if not command:
         return [f"{registration.name}: no resolved command (is the build tree built?)"]
-    head = registration.launcher_arguments(os.path.realpath(LAUNCHER))
+    source = configured_source(build)
+    if not filecmp.cmp(source / "tests" / LAUNCHER.name, LAUNCHER, shallow=False):
+        return [f"{registration.name}: {source} has a different launcher than {LAUNCHER}"]
+    head = registration.launcher_arguments(str(source / "tests" / LAUNCHER.name))
     actual_head = command[1:1 + len(head)]
     if len(actual_head) == len(head):
         script = head.index("-P") + 1
         actual_head[script] = os.path.realpath(actual_head[script])
     if Path(command[0]).name != "cmake" or actual_head != head:
         problems.append(f"{registration.name}: launcher command {command[:1 + len(head)]} != cmake {head}")
+    # Compare the registered values themselves, independent of what is built:
+    # a "{build}" argument is that file in the build tree, where a shared
+    # library's $<TARGET_FILE> may carry its version suffix (.so.0.1.0).
     inner = command[1 + len(head):]
-    wanted = [str(build / registration.executable),
-              *(os.path.realpath(a.format(build=build)) if "{build}" in a else a for a in registration.arguments)]
-    actual = [os.path.realpath(a) if a.startswith("/") else a for a in inner]
-    if actual != wanted:
-        problems.append(f"{registration.name}: child command {inner} != {wanted}")
+    wanted = [f"{{build}}/{registration.executable}", *registration.arguments]
+    if len(inner) != len(wanted) or not all(argument_matches(a, w, build) for a, w in zip(inner, wanted)):
+        problems.append(f"{registration.name}: child command {inner} != {wanted} with {{build}}={build}")
     wanted_props = {"TIMEOUT": registration.timeout}
     if registration.labels:
         wanted_props["LABELS"] = list(registration.labels)
@@ -534,7 +558,18 @@ def inventory_controls(tests: list[dict], build: Path) -> int:
             (f"{name}: unwrapped", mutated(name, lambda test: test.__setitem__(
                 "command", test["command"][1 + len(registration.launcher_arguments("")):]))),
             (f"{name}: child argument", mutated(name, edit_command(-1, "other"))),
+            (f"{name}: child executable", mutated(name, edit_command(
+                1 + len(registration.launcher_arguments("")), str(build / "other_executable")))),
         ]
+        for index, argument in enumerate(registration.arguments):
+            if argument.startswith("{build}/"):
+                position = 2 + len(registration.launcher_arguments("")) + index
+                cases += [
+                    (f"{name}: argument {index} outside the build tree", mutated(name, edit_command(
+                        position, str(Path("/elsewhere") / argument.removeprefix("{build}/"))))),
+                    (f"{name}: argument {index} renamed", mutated(name, edit_command(
+                        position, str(build / ("x" + argument.removeprefix("{build}/") + ".1"))))),
+                ]
         if registration.expected_exit:
             cases.append((f"{name}: expected exit dropped", mutated(name, lambda test: test["command"].remove(
                 f"-DEXPECTED_EXIT={registration.expected_exit}"))))
@@ -582,8 +617,10 @@ def check_tests(tests: list[dict], build: Path, baseline: Path | None) -> dict:
             checked.append(registration.name)
             problems += check_registration(registration, test, build)
     own = (by_name.get(SELF) or {}).get("command") or []
-    if len(own) < 3 or Path(own[2]).resolve() != Path(__file__).resolve():
-        problems.append(f"{SELF} is not registered with this script")
+    script = configured_source(build) / "tests" / Path(__file__).name
+    if len(own) < 3 or Path(os.path.realpath(own[2])) != script or \
+            not filecmp.cmp(script, Path(__file__).resolve(), shallow=False):
+        problems.append(f"{SELF} is not registered with this script ({script})")
     comparison = compare_baseline(tests, baseline) if baseline else None
     if comparison:
         problems += comparison.pop("problems")
