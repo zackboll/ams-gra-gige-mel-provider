@@ -401,6 +401,12 @@ CTEST_EQUIVALENTS = {
 CTEST_SOURCES = {"native_deployment_image_agreements": "CMakeLists.txt",
                  "native_qualification_image_delivery": "CMakeLists.txt"}
 ARAVIS_CMAKE = "cmake/GigeMelAravis.cmake"
+# GIGE-MEL-QA-PASS-REGEX: registrations that CTest runs through the fail-closed
+# launcher (child exit 0 and the target's exact completion line once). The
+# runner still launches the contract's executable itself; the matrix unwraps
+# exactly this form and checks the inner command as before.
+CTEST_LAUNCHER = "tests/run_with_marker.cmake"
+CTEST_LAUNCHED = {"native_deployment_image_agreements": 110}  # registration -> CHILD_TIMEOUT (s)
 
 
 def ctest_source(registration: str) -> str:

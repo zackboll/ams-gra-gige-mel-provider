@@ -208,17 +208,24 @@ production defect or sanitizer finding. No MEL completeness change.
 
 ### GIGE-MEL-QA-PASS-REGEX — Exit-status-blind completion markers
 
-**Open.** [SURFACE-OPTIONAL-R1](tasks/GIGE-MEL-SURFACE-OPTIONAL-R1-validation.md#p2-exit-status-ignored-by-pass_regular_expression)
+**Implemented; qualification pending.** [SURFACE-OPTIONAL-R1](tasks/GIGE-MEL-SURFACE-OPTIONAL-R1-validation.md#p2-exit-status-ignored-by-pass_regular_expression)
 showed that CTest credits a test whose output matches `PASS_REGULAR_EXPRESSION`
 even when the process then exits 1 or 66. That task moved only
 `provider_optional_metadata_lifecycle` to the fail-closed
-`tests/run_with_marker.cmake` launcher. These registrations still use the
-property and are unchanged: `provider_multi_image_timing`,
-`provider_timing_health_observation`, `provider_deployment_image_agreements`
-and `native_deployment_image_agreements` (`CMakeLists.txt`), plus
-`gentl_backend_example_profile_refusal` and `gentl_backend_example_fixture`
-(`cmake/GigeMelGenTLBackend.cmake`). For each, decide whether exit 0 must also
-be required and, if so, move it to the launcher with a marker-plus-nonzero
-control. The profile-refusal example deliberately exits 3, so it needs an
-expected-status variant rather than a plain conversion. Requalify any
-instrumented-matrix registration through its own runner. No MEL completeness change.
+`tests/run_with_marker.cmake` launcher.
+
+This task moves the remaining six registrations to the same launcher:
+
+- `CMakeLists.txt`: `provider_multi_image_timing`,
+  `provider_timing_health_observation`, `provider_deployment_image_agreements`
+  and `native_deployment_image_agreements` (exit 0 and the exact marker line);
+- `cmake/GigeMelGenTLBackend.cmake`: `gentl_backend_example_fixture` (exit 0)
+  and `gentl_backend_example_profile_refusal` (exactly exit 3), each with one
+  whole stdout line matching the former requirement.
+
+No active `PASS_REGULAR_EXPRESSION` remains. The new SDK-free
+`run_with_marker_contract` test covers the launcher and the effective
+registrations. The instrumented matrix accepts only the exact wrapped native
+form. See the [design](tasks/GIGE-MEL-QA-PASS-REGEX-design.md) and
+[validation](tasks/GIGE-MEL-QA-PASS-REGEX-validation.md). No MEL completeness
+change.
