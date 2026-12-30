@@ -14,10 +14,15 @@ completeness classifications are unchanged.
 | Baseline `main` (PR #104 merge) | `452075e33399ff80089dcd83515b2d09d35363a9` | `d8a0fd39a1e32fb85dfddce9288dc72f7c01a22f` |
 | Previously qualified candidate | `10febcff3743c463bcd755a3ed881cc44969226d` | `c5f461024c4b4f188c7df8253edb2878a2129e4d` |
 | Reviewed HEAD | `e80e51f7055d0a77afa6a40db83fc4b9ac369578` | `a0d063fc58c88dbbd0c754100af3aa58727ebf13` |
-| Corrected candidate | `1ec57bacbcc680529aaa9465e373bf935f56ee6f` | `f6988f0112d856b6832b53c7499dbd4a55ff20c4` |
+| Corrected test candidate | `1ec57bacbcc680529aaa9465e373bf935f56ee6f` | `f6988f0112d856b6832b53c7499dbd4a55ff20c4` |
+| Frozen recovery candidate (documentation committed) | `dd1e3c9bcb302a08e2f8bc7244e03aaba24c5e0f` | `51be4f676f4729d1161639b9ce829ab4e60bc71e` |
 
-The delivered HEAD is the documentation-only child of the corrected candidate
-that adds this record; its identity is in the PR. Evidence is retained under
+The recovery candidate differs from the corrected test candidate only in
+documentation. `CMakeLists.txt`, `tests/run_with_marker.cmake` and
+`tests/provider_optional_metadata_tests.inc` are byte-identical in both. The
+delivered HEAD is the documentation-only child of the recovery candidate that
+completes this record. Its identity is in the PR, and the final checks verify
+that these three inputs are still byte-identical there. Evidence is retained under
 `build/surface-optional-r1/` in the task worktree (not committed). Before any
 R1 work, the complete earlier evidence under `build/surface-optional/` was
 hashed: 5,570 files, all verified, in `previous-evidence.sha256` (SHA-256
@@ -222,12 +227,56 @@ The documentation was committed first, freezing the recovery candidate. A
 single authorized recovery campaign then ran on that commit, with the tree left
 untouched, in `recovery-02/`.
 
-LANE_RESULTS_PENDING
+The supervisor was the durable user service
+`gige-surface-optional-r1-recovery-02` (2026-12-29 20:41:31–20:47:38;
+invocation `1908f3a2…`). Before launch it checked:
+
+- no qualification unit or process was active;
+- the compilers, CMake/CTest and stock Aravis 0.8.36 were present;
+- the frozen identity and a clean worktree;
+- the registration appears exactly once in the source;
+- the output paths were new.
+
+The supervisor also refused to start unless HEAD and tree matched the frozen
+identity. It recorded the source identity before and after every lane and
+required each to match the campaign start. It ended with
+`FOCUSED_LANES_EXIT=0`, the same identity at start and end, and a clean tree.
+
+`verify-lanes.py` then re-derived every requirement from the saved
+artifacts, independently of the supervisor's exit status, and reported
+`VERIFY_LANES ACCEPTED 10`. For each lane it checked the inventory size and
+exact names against the original full campaign, and that the registration
+appears exactly once. It checked the launcher command and `TIMEOUT 30`, with no
+`PASS_REGULAR_EXPRESSION`, `FAIL_REGULAR_EXPRESSION`, `WILL_FAIL` or `DISABLED`.
+It checked the configured compiler, build type, sanitizers, Aravis and native
+options against both the expected values and the original cache, and the
+successful build. On the run itself it required CTest exit 0 and JUnit `run`,
+child output of exactly one marker line plus the launcher's success line, no
+sanitizer text, and matching per-lane identities.
+
+| Lane | Registered CTests | Compiler / build | Sanitizers | CTest exit | Test time |
+| --- | --- | --- | --- | --- | --- |
+| SDK-free GCC Debug (`dev`) | 91 | g++ 14.2 Debug | — | 0 | 0.014 s |
+| SDK-free GCC Release (`release`) | 91 | g++ 14.2 Release | — | 0 | 0.011 s |
+| SDK-free Clang Debug (`clang`) | 91 | clang++ 19.1.7 Debug | — | 0 | 0.012 s |
+| SDK-free ASan/UBSan (`asan`) | 91 | g++ 14.2 Debug | address,undefined; leak detection on | 0 | 0.073 s |
+| SDK-free TSan (`tsan`) | 91 | g++ 14.2 Debug | thread | 0 | 0.028 s |
+| Stock Aravis/native GCC Debug (`stock-dev`) | 106 | g++ 14.2 Debug | — | 0 | 0.013 s |
+| Stock Aravis/native GCC Release (`stock-release`) | 106 | g++ 14.2 Release | — | 0 | 0.012 s |
+| Stock Aravis/native Clang Debug (`stock-clang`) | 106 | clang++ 19.1.7 Debug | — | 0 | 0.012 s |
+| Stock Aravis/native ASan/UBSan (`stock-asan`) | 106 | g++ 14.2 Debug | address,undefined; leak detection on | 0 | 0.054 s |
+| Hosted-equivalent stock Aravis TSan (`stock-tsan`) | 102 | g++ 14.2 Debug | thread | 0 | 0.026 s |
+
+Only `provider_optional_metadata_lifecycle` was run in these lanes; the other
+registered tests are counted only as an unchanged inventory, not as rerun
+qualification. Evidence: `recovery-02/lanes/`, `verify-lanes.log`, and
+`recovery-02/lanes-evidence.sha256` (83 entries).
 
 ## Affected-input audit and integrated ledger
 
-`affected-input-audit.txt` compares both the reviewed HEAD and the previously
-qualified candidate with the corrected candidate. Apart from documentation,
+`recovery-02/affected-input-audit-final.txt` compares the previously
+qualified candidate, the reviewed HEAD and the corrected candidate with the
+recovery candidate. The earlier `affected-input-audit.txt` is retained. Apart from documentation,
 the only changes are:
 
 - `CMakeLists.txt`: one hunk, the `provider_optional_metadata_lifecycle`
@@ -236,20 +285,27 @@ the only changes are:
   `provider_multistream_tests`;
 - the new `tests/run_with_marker.cmake`, referenced only by that registration.
 
+The corrected-to-recovery delta is documentation only.
+
 The following are unchanged since the qualified candidate: `src`, `include`,
 `cmake`, `examples`, `third_party`, `scripts`, `.github`, `CMakePresets.json`,
 `tests/support`, `tests/provider_multistream_tests.cpp`, the installed task
 consumer, controlled profile module, native agreement and qualification
 consumers, and `docs/traceability/completeness.json`. No target, source list,
 option, `install()` rule or instrumented-matrix registration changed, and
-`provider_multistream_tests` is not one of the 15 matrix executables.
+`provider_multistream_tests` is not one of the 15 matrix executables. Neither
+the matrix runner nor its lane script refers to the launcher, so no matrix
+target consumes the modified test or wrapper.
 
 The installed package does include `docs/`. Package isolation skips the
 documentation tree, and native installation qualification allows Markdown under
 `share/doc`. The only new installed content is therefore Markdown: this record
 and the backlog entries. On that basis the gates below are retained from the
-previous campaign. They were produced by `10febcf`, not by the corrected
-revision.
+previous campaign. They were produced by `10febcf`, not by any R1 revision.
+That campaign's ledger shows all 26 gates at exit 0, and its terminal result is
+`TERMINAL_QUALIFICATION_EXIT=0`. Its full-lane JUnit files show 91/91, 106/106
+and 102/102 passing, and its 149-file matrix manifest still verifies. The
+integrated ledger is `recovery-02/integrated-ledger.tsv`.
 
 | Gate | Evidence | Commit | Basis |
 | --- | --- | --- | --- |
@@ -257,12 +313,13 @@ revision.
 | Wrapper controls (14 cases; 3 CMake releases) | `wrapper-controls/`, `cmake-compat/` | `1ec57ba` | new |
 | Barrier controls (10 runs) | `barrier/` | `e80e51f`, `1ec57ba` | new |
 | Original negative controls (adapted runner) | `negative/` | `1ec57ba` | replacement |
-| Focused regression, 10 lanes | `lanes/` | `1ec57ba` | replacement for this test |
+| First focused campaign, 10 lanes | `lanes/` | `1ec57ba` | **failed** (identity contract); not credited |
+| Focused regression, 10 lanes | `recovery-02/lanes/` | `dd1e3c9` | replacement for this test |
 | Remaining tests in the 10 full lanes (91/106/102) | `build/surface-optional/candidate/*-results.xml` | `10febcf` | retained: inputs unchanged |
 | Installed consumers/examples, profile SDK, static defects | `build/surface-optional/candidate/` | `10febcf` | retained: inputs unchanged |
 | Package isolation (4), relocated native | `build/surface-optional/candidate/` | `10febcf` | retained: inputs unchanged; docs-only package delta |
 | Instrumented 15-target matrix and independent verification | `build/surface-optional/candidate/matrix-evidence/` | `10febcf` | retained: no matrix input changed |
-| Integrity, traceability, completeness, documentation, evidence links, whitespace | `final/` | delivered HEAD | FINAL_PENDING |
+| Integrity, traceability, completeness, documentation, evidence links, whitespace | `recovery-02/final/` | delivered HEAD | run after this record was committed; result in the external ledger and PR |
 
 ## Retained development failures
 
@@ -275,7 +332,8 @@ revision.
 - `wrapper-controls/run-matcher-v1/` and `cmake-compat/run-*`: case-sensitive
   diagnostic matching.
 
-Hashes for all of these are in `retained-development-failures.sha256`.
+Hashes for all of these are in `retained-development-failures.sha256`. The
+failed first focused campaign is described above.
 
 ## Remaining PASS_REGULAR_EXPRESSION registrations
 
