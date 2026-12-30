@@ -17,6 +17,7 @@ completeness classifications are unchanged.
 | Corrected test candidate | `1ec57bacbcc680529aaa9465e373bf935f56ee6f` | `f6988f0112d856b6832b53c7499dbd4a55ff20c4` |
 | Frozen recovery candidate (documentation committed) | `dd1e3c9bcb302a08e2f8bc7244e03aaba24c5e0f` | `51be4f676f4729d1161639b9ce829ab4e60bc71e` |
 | Recovery-02 final-check candidate (failed) | `6a982e0ef4a80dba6100dc7954bebd08d956af1a` | `ef03502f901c09826db4808b5d510d74b622ab9b` |
+| Recovery-03 final-check candidate (failed) | `ad43f1014d12c55e6f25fb02f150bc8d205127ce` | `711b0bbe21535581566bf13bfc02e97aa2260fe0` |
 
 The recovery candidate differs from the corrected test candidate only in
 documentation. `CMakeLists.txt`, `tests/run_with_marker.cmake` and
@@ -306,8 +307,9 @@ previous campaign. They were produced by `10febcf`, not by any R1 revision.
 That campaign's ledger shows all 26 gates at exit 0, and its terminal result is
 `TERMINAL_QUALIFICATION_EXIT=0`. Its full-lane JUnit files show 91/91, 106/106
 and 102/102 passing, and its 149-file matrix manifest still verifies. The
-integrated ledger is `recovery-03/integrated-ledger.tsv`, which extends
-`recovery-02/integrated-ledger.tsv` with the failed recovery-02 final check.
+integrated ledger is `recovery-04/integrated-ledger.tsv`, which extends
+`recovery-02/integrated-ledger.tsv` with the failed recovery-02 and recovery-03
+final checks.
 `verify-integrated-ledger.py` checks every row against its evidence and
 revision, and rejects any result credited to a documentation-only commit.
 
@@ -324,7 +326,8 @@ revision, and rejects any result credited to a documentation-only commit.
 | Package isolation (4), relocated native | `build/surface-optional/candidate/` | `10febcf` | retained: inputs unchanged; docs-only package delta |
 | Instrumented 15-target matrix and independent verification | `build/surface-optional/candidate/matrix-evidence/` | `10febcf` | retained: no matrix input changed |
 | Final checks, first run | `recovery-02/final/` | `6a982e0` | **failed** (`FINAL_CHECK_EXIT=1`, wrong comparison baseline); not credited |
-| Scope, integrity, traceability, completeness, documentation, evidence links, whitespace | `recovery-03/final/` | delivered HEAD | run once after this record was committed; result in the external ledger and PR |
+| Final checks, second run | `recovery-03/final/` | `ad43f10` | **failed** (`FINAL_CHECK_EXIT=1`, check-script defects); not credited |
+| Scope, integrity, traceability, completeness, documentation, evidence links, whitespace | `recovery-04/final/` | delivered HEAD | run once after this record was committed; result in the external ledger and PR |
 
 ## Final-check recovery
 
@@ -411,8 +414,66 @@ the documentation-only delta before the blob and ancestry checks. The others
 were control-construction errors: a whitespace-producing mutation, a
 reference that was in fact an ancestor, and a mistyped expected string.
 
+### Recovery-03 final checks (failed; retained)
+
+The recovery-03 run (`recovery-03/final/`) ran once on `ad43f10`, with matching
+identity and a clean tree before and after. It ended with `FINAL_CHECK_EXIT=1`
+and remains **QUALIFICATION_FAILED**. Both failures were in the check script;
+no production or qualified test-input defect was observed.
+
+- **Scope step.** `sha256sum -c .../recovery-03/scope-check.sha256` reported
+  `scope-check.sh: No such file or directory`. The manifest lists a relative
+  name, but the step ran from the worktree root. The scope script itself
+  therefore did not run in that campaign.
+- **Integrity step.** `absent git grep -n -E 'catch \(\.\.\.\) \{\}'`
+  rejected two empty catch-all handlers that predate R1: the detach-observation
+  hook's promise notification and the `Retire` destructor's best-effort cleanup.
+  The check forbade every such handler in the file, which is broader than P3.
+  P3 named two swallows, the `consumer.block()` reentry callback and the
+  Control-retirement stop hook. Both are absent, and both sites now record the
+  barrier failure. This check had never run before, because recovery-02 stopped
+  earlier.
+- The integrity checks after that command did not run, and no result is
+  claimed for them. Documentation passed: exactly the 3 unchanged Doxygen
+  warnings, and 120/120 rendered evidence links at their exact URLs.
+
+Evidence: `recovery-03/final/`, `final-FAILED.txt`, `final-evidence.sha256`.
+
+### Recovery-04 corrections
+
+The three-reference scope contract (A `452075e`, B `10febcf`, C `dd1e3c9`) and
+its 29/29 preflight are unchanged. Recovery-04 changes the check script only
+(`recovery-04/final-check-from-recovery-03.diff`):
+
+- The scope manifest is verified from its own directory, before the scope
+  script runs.
+- The catch-all check is narrowed to the two P3 sites. Neither reviewed swallow
+  may remain, and each corrected handler that records the barrier failure must
+  be present. The handlers that predate R1 are left unchanged; that is a scope
+  decision, not a claim that they are qualified. The principal P3 evidence
+  remains the byte-identical qualified input and the four corrected
+  barrier-failure controls (exit 1).
+- The `PASS_REGULAR_EXPRESSION` count excludes the explanatory comment beside
+  the R1 registration. That leaves 4 lines in `CMakeLists.txt` and 2 in the
+  GenTL module. The R1 registration is checked for the marker, the 25 s child
+  timeout, the launcher and the 30 s test timeout.
+- Command substitutions are captured by assignment, so a failing Git command
+  cannot produce an empty, passing comparison.
+
+`recovery-04/controls/` holds 11/11 lightweight controls. These are:
+
+- the recovery-03 manifest form fails from the root, and the corrected form
+  passes;
+- a deliberately modified checksum is rejected;
+- the narrowed P3 check matches `e80e51f` and passes `dd1e3c9`;
+- a Git error fails an absence check;
+- a failed assignment stops execution.
+
+Earlier preflight runs of the check script, and the control harness's own
+errexit mistake, are retained under `*-attempt1/`.
+
 The final acceptance result for this documentation commit is recorded
-separately, in the recovery-03 evidence ledger and the PR description.
+separately, in the recovery-04 evidence ledger and the PR description.
 
 ## Retained development failures
 
