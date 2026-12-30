@@ -107,12 +107,38 @@ REF-TIME; a detector source alone does not establish the MEL semantics.
 
 ### GIGE-MEL-SURFACE-OPTIONAL — Keep optional rejections correct
 
+**Local rejection contract complete; positive behavior source-blocked.** The
+[design audit](tasks/GIGE-MEL-SURFACE-OPTIONAL-design.md) gives the C2
+calibration/protection and Image candidate-object/NUC registrations the same
+lifecycle-first rejection as Health and optics, and removes the unconditional
+macro. The unsupported C2 commands keep their typed rejection and correlated
+status. See the [validation record](tasks/GIGE-MEL-SURFACE-OPTIONAL-validation.md).
+No row is promoted.
+
 Maintain calibration, protection, erase, LF and NUC rejection coverage now.
-Positive work gated on a selected user/device, exact contract, authorization
-where needed, and metadata enum resolution where applicable. Each source can
-be its own independent task. Acceptance: no retained unsupported callback,
-synthetic success, fake health, or state mutation; if enabled, verify genuine
-source outcomes/readback and scope qualification to that device.
+Positive work is gated on a selected user/device, exact contract, authorization
+where needed, and metadata enum resolution where applicable (calibration
+configuration/status and NUC have no pinned enumerator); see the
+[minimum source facts](tasks/GIGE-MEL-SURFACE-OPTIONAL-design.md#minimum-facts-for-a-future-positive-implementation).
+Each source can be its own independent task. Erase/zeroization and protection
+need a separately authorized device contract. Acceptance: no retained
+unsupported callback, synthetic success, fake health, or state mutation; if
+enabled, verify genuine source outcomes/readback and scope qualification to
+that device.
+
+### GIGE-MEL-SURFACE-CAMERA-RESP-LIFECYCLE — Image CameraCommandResp lifecycle precedence
+
+**Open; not part of SURFACE-OPTIONAL.** On fixed Image products the
+legacy-only `CameraCommandResp` registration returns `NotSupported` before the
+lifecycle checks in `register_callback`. Callback reentry, unavailable or
+retiring Control and detached handles therefore get `NotSupported` instead of
+the `Fail` used by every other unsupported registration
+([audit](tasks/GIGE-MEL-SURFACE-OPTIONAL-design.md#remaining-macro-and-unconditional-overloads)).
+Acceptance: lifecycle-first `Fail`/`NotSupported` on unsupported fixed products
+without retaining the callable. Supported legacy registration (including
+duplicate `Fail`) and correlated C2/Image `CameraCommandResp` delivery stay
+unchanged. Include a baseline failure, negative controls and no-side-effect
+evidence. No classification change is expected.
 
 ## B — External integration (highest)
 
@@ -179,3 +205,20 @@ separately validate that boundary. The original [SURFACE-002 finding](tasks/GIGE
 and R1 failure remain recorded; neither log captured the actual receive result.
 The demonstrated fixture-readiness defect is corrected, not attributed to a
 production defect or sanitizer finding. No MEL completeness change.
+
+### GIGE-MEL-QA-PASS-REGEX — Exit-status-blind completion markers
+
+**Open.** [SURFACE-OPTIONAL-R1](tasks/GIGE-MEL-SURFACE-OPTIONAL-R1-validation.md#p2-exit-status-ignored-by-pass_regular_expression)
+showed that CTest credits a test whose output matches `PASS_REGULAR_EXPRESSION`
+even when the process then exits 1 or 66. That task moved only
+`provider_optional_metadata_lifecycle` to the fail-closed
+`tests/run_with_marker.cmake` launcher. These registrations still use the
+property and are unchanged: `provider_multi_image_timing`,
+`provider_timing_health_observation`, `provider_deployment_image_agreements`
+and `native_deployment_image_agreements` (`CMakeLists.txt`), plus
+`gentl_backend_example_profile_refusal` and `gentl_backend_example_fixture`
+(`cmake/GigeMelGenTLBackend.cmake`). For each, decide whether exit 0 must also
+be required and, if so, move it to the launcher with a marker-plus-nonzero
+control. The profile-refusal example deliberately exits 3, so it needs an
+expected-status variant rather than a plain conversion. Requalify any
+instrumented-matrix registration through its own runner. No MEL completeness change.

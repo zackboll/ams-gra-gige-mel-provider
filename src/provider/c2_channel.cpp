@@ -1,7 +1,6 @@
 #include "channels.hpp"
 #include "channel_core.hpp"
 #include "control.hpp"
-#include "unsupported_callbacks.hpp"
 #include "health_snapshot.hpp"
 #include "tasking.hpp"
 #include "test_hooks.hpp"
@@ -249,9 +248,13 @@ public:
     ir::Return registerMetadataCallback(std::function<void(ir::Channel&, const ir::CommandStatus* const)> callback) override {
         return register_callback(status_callback_, std::move(callback));
     }
-    GIGE_UNSUPPORTED_CALLBACK(mel::CalibrationConfiguration)
-    GIGE_UNSUPPORTED_CALLBACK(ir::CameraProtectCmdResp)
-    GIGE_UNSUPPORTED_CALLBACK(mel::CalibrationStatus)
+    /// No calibration catalogue source or pinned enumerator: lifecycle-first rejection.
+    /// @see ChannelCore::reject_unadvertised_metadata
+    ir::Return registerMetadataCallback(Callback<mel::CalibrationConfiguration>) override { return reject_unadvertised_metadata(); }
+    /// No camera self-protection capability: lifecycle-first rejection, unadvertised.
+    ir::Return registerMetadataCallback(Callback<ir::CameraProtectCmdResp>) override { return reject_unadvertised_metadata(); }
+    /// No calibration-state source or pinned enumerator: lifecycle-first rejection.
+    ir::Return registerMetadataCallback(Callback<mel::CalibrationStatus>) override { return reject_unadvertised_metadata(); }
     /// Register and attempt inline publication of current software BIT state,
     /// observing faults but not executing a test.
     ir::Return registerMetadataCallback(Callback<mel::BIT_Status> callback) override {

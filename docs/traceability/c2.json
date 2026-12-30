@@ -752,10 +752,14 @@
       "implementation": [
         {
           "path": "src/provider/c2_channel.cpp",
-          "symbol": "C2ChannelImpl::GIGE_UNSUPPORTED_CALLBACK(mel::CalibrationConfiguration)"
+          "symbol": "C2ChannelImpl::registerMetadataCallback(CalibrationConfiguration)"
+        },
+        {
+          "path": "src/provider/channel_core.hpp",
+          "symbol": "ChannelCore::reject_unadvertised_metadata"
         }
       ],
-      "behavior": "Typed registration returns NotSupported; no callback delivery.",
+      "behavior": "Unadvertised. Live attached registration returns NotSupported whether enabled or not, for empty and nonempty callables; provider callback/sink reentry, unavailable Control or detach return Fail. No callable retained or invoked, no slot, operation lock, publication, backend or state change.",
       "evidence": [
         {
           "path": "tests/provider_c2_unsupported_tests.inc",
@@ -763,6 +767,34 @@
           "result": "negative",
           "level": "SDK-free",
           "demonstrates": "Calls check_unadvertised; checks absence and NotSupported for all three metadata stubs."
+        },
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "live_rejection",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Typed CalibrationConfiguration registration: absent from discovery and attached capabilities, NotSupported before/while/after enable, repeated, with a shared-ownership sentinel proving no retention or invocation."
+        },
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "lifecycle_and_reentry",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Fail from same- and cross-runtime C2/Image callbacks, including while detach holds the operation lock draining that callback; Fail after detach; NotSupported on the replacement; manager-first usable; Fail after Control retirement."
+        },
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "control_retiring",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Fail while the expired Control's destructor is gated before reaching this attachment."
+        },
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "no_side_effects",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "During running Image acquisition with held Image and Stack buffers: no device, configuration, acquisition, task, BIT/Health or held-byte change; buffers released explicitly afterwards."
         }
       ],
       "gap": "Require a genuine subsystem calibration catalogue with applicable IDs/interfaces and authority on discovery (missing enum). Static Image defect facts are not a catalogue.",
@@ -806,10 +838,14 @@
       "implementation": [
         {
           "path": "src/provider/c2_channel.cpp",
-          "symbol": "C2ChannelImpl::GIGE_UNSUPPORTED_CALLBACK(ir::CameraProtectCmdResp)"
+          "symbol": "C2ChannelImpl::registerMetadataCallback(CameraProtectCmdResp)"
+        },
+        {
+          "path": "src/provider/channel_core.hpp",
+          "symbol": "ChannelCore::reject_unadvertised_metadata"
         }
       ],
-      "behavior": "Typed registration returns NotSupported; no callback delivery.",
+      "behavior": "Unadvertised. Live attached registration returns NotSupported whether enabled or not, for empty and nonempty callables; provider callback/sink reentry, unavailable Control or detach return Fail. No callable retained or invoked, no slot, operation lock, publication, backend or state change.",
       "evidence": [
         {
           "path": "tests/provider_c2_unsupported_tests.inc",
@@ -817,6 +853,34 @@
           "result": "negative",
           "level": "SDK-free",
           "demonstrates": "Calls check_unadvertised; checks absence and NotSupported for all three metadata stubs."
+        },
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "live_rejection",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Typed CameraProtectCmdResp registration: absent from discovery and attached capabilities, NotSupported before/while/after enable, repeated, with a shared-ownership sentinel proving no retention or invocation."
+        },
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "lifecycle_and_reentry",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Fail from same- and cross-runtime C2/Image callbacks, including while detach holds the operation lock draining that callback; Fail after detach; NotSupported on the replacement; manager-first usable; Fail after Control retirement."
+        },
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "control_retiring",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Fail while the expired Control's destructor is gated before reaching this attachment."
+        },
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "no_side_effects",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "During running Image acquisition with held Image and Stack buffers: no device, configuration, acquisition, task, BIT/Health or held-byte change; buffers released explicitly afterwards."
         }
       ],
       "gap": "Implement and test real CameraProtectCmdResp delivery only with agreed device behavior.",
@@ -863,10 +927,14 @@
       "implementation": [
         {
           "path": "src/provider/c2_channel.cpp",
-          "symbol": "C2ChannelImpl::GIGE_UNSUPPORTED_CALLBACK(mel::CalibrationStatus)"
+          "symbol": "C2ChannelImpl::registerMetadataCallback(CalibrationStatus)"
+        },
+        {
+          "path": "src/provider/channel_core.hpp",
+          "symbol": "ChannelCore::reject_unadvertised_metadata"
         }
       ],
-      "behavior": "Typed registration returns NotSupported; no callback delivery.",
+      "behavior": "Unadvertised. Live attached registration returns NotSupported whether enabled or not, for empty and nonempty callables; provider callback/sink reentry, unavailable Control or detach return Fail. No callable retained or invoked, no slot, operation lock, publication, backend or state change.",
       "evidence": [
         {
           "path": "tests/provider_c2_unsupported_tests.inc",
@@ -874,6 +942,34 @@
           "result": "negative",
           "level": "SDK-free",
           "demonstrates": "Calls check_unadvertised; checks absence and NotSupported for all three metadata stubs."
+        },
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "live_rejection",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Typed CalibrationStatus registration: absent from discovery and attached capabilities, NotSupported before/while/after enable, repeated, with a shared-ownership sentinel proving no retention or invocation."
+        },
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "lifecycle_and_reentry",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Fail from same- and cross-runtime C2/Image callbacks, including while detach holds the operation lock draining that callback; Fail after detach; NotSupported on the replacement; manager-first usable; Fail after Control retirement."
+        },
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "control_retiring",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "Fail while the expired Control's destructor is gated before reaching this attachment."
+        },
+        {
+          "path": "tests/provider_optional_metadata_tests.inc",
+          "scenario": "no_side_effects",
+          "result": "negative",
+          "level": "SDK-free",
+          "demonstrates": "During running Image acquisition with held Image and Stack buffers: no device, configuration, acquisition, task, BIT/Health or held-byte change; buffers released explicitly afterwards."
         }
       ],
       "gap": "Require genuine active/completed calibration state, time and result provenance, plus discovery authority (missing enum). Static Image defect facts are not status.",

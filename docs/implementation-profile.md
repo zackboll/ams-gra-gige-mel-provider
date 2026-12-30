@@ -251,8 +251,11 @@ uses an uninstalled, test-only seam build; the installed library is unchanged.
 
 This is a **provider-defined consistency enhancement**, not newly established
 MEL conformance. Calibration, camera protection, erase and system-track input
-remain unimplemented and unadvertised. Their metadata registrations stay
-`NotSupported`. The GIGE-MEL-041 Health classification below is unchanged.
+remain unimplemented and unadvertised. Their metadata registrations return
+`NotSupported` on a live attachment and `Fail` for callback reentry,
+unavailable Control or detach (GIGE-MEL-SURFACE-OPTIONAL; the same precedence
+applies to the Image candidate-object and NUC registrations). The GIGE-MEL-041
+Health classification below is unchanged.
 
 See the [design](tasks/GIGE-MEL-042-design.md) and the
 [validation record](tasks/GIGE-MEL-042-validation.md).

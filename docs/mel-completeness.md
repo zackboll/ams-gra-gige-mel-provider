@@ -64,6 +64,12 @@ strengthens provider-software timing/readiness and unsupported registration
 evidence. Health remains 1 generic, 4 partial, 4 stubbed; no row is promoted and
 the 94-operation denominator is unchanged.
 
+[SURFACE-OPTIONAL](tasks/GIGE-MEL-SURFACE-OPTIONAL-design.md#completeness-decision)
+applies lifecycle-first rejection to the C2 calibration/protection and Image
+candidate-object/NUC registrations. All remain stubbed and unadvertised. The
+three Image rows gain their first direct contract test, which shortens the
+untested list below; totals and both metrics are unchanged.
+
 <!-- BEGIN GENERATED MEL COMPLETENESS -->
 
 | Pinned component | Revision | Tree |
@@ -80,21 +86,18 @@ the 94-operation denominator is unchanged.
 | Control | 6 | 4 | 1 | 1 | 0 | 0 | 0 | 0 | SDK-free 6, controlled 4 |
 | Factories | 4 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | SDK-free 4, controlled 3 |
 | Health | 9 | 1 | 0 | 4 | 4 | 0 | 0 | 0 | SDK-free 9 |
-| Image | 15 | 3 | 2 | 4 | 6 | 0 | 1 | 0 | SDK-free 12, controlled 1, physical 1 |
+| Image | 15 | 3 | 2 | 4 | 6 | 0 | 1 | 0 | SDK-free 15, controlled 1, physical 1 |
 | Instrumentation | 3 | 0 | 0 | 0 | 0 | 3 | 0 | 0 | — |
 | Scheduling | 12 | 2 | 0 | 3 | 7 | 0 | 0 | 0 | SDK-free 12 |
 | StackedImage | 3 | 1 | 1 | 0 | 1 | 0 | 2 | 0 | SDK-free 3 |
 | Track | 7 | 0 | 0 | 0 | 0 | 7 | 0 | 0 | — |
-| **Total** | 94 | 32 | 8 | 18 | 26 | 10 | 24 | 7 | SDK-free 81, controlled 15, physical 1 |
+| **Total** | 94 | 32 | 8 | 18 | 26 | 10 | 24 | 7 | SDK-free 84, controlled 15, physical 1 |
 
 - **Functional:** 40/94 = **42.6%**.
 - **Surface:** 66/94 = **70.2%**.
 
-Applicable rows with no cited contract test (13):
+Applicable rows with no cited contract test (10):
 
-- `ImageChannel.cb-CandidateObjectMessage`
-- `ImageChannel.cb-CandidateObjectPreProcMessage`
-- `ImageChannel.cb-NUC_TempData`
 - `InstrumentationChannel.InstrumentationLevelCmd`
 - `InstrumentationChannel.cb-InstrumentationReport`
 - `InstrumentationChannel.destroy`

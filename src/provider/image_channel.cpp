@@ -1,6 +1,5 @@
 #include "channels.hpp"
 #include "channel_core.hpp"
-#include "unsupported_callbacks.hpp"
 #include "navigation_translation.hpp"
 #include "test_hooks.hpp"
 #include <irmel/library/image/ImageChannel.h>
@@ -154,9 +153,13 @@ public:
         if (!runtime_->image_navigation_supported()) return ir::Return::NotSupported;
         return register_callback(navigation_callback_, std::move(callback));
     }
-    GIGE_UNSUPPORTED_CALLBACK(ir::CandidateObjectMessage)
-    GIGE_UNSUPPORTED_CALLBACK(ir::CandidateObjectPreProcMessage)
-    GIGE_UNSUPPORTED_CALLBACK(ir::NUC_TempData)
+    /// No detector candidate-object source: lifecycle-first rejection, unadvertised.
+    /// @see ChannelCore::reject_unadvertised_metadata
+    ir::Return registerMetadataCallback(Callback<ir::CandidateObjectMessage>) override { return reject_unadvertised_metadata(); }
+    /// No candidate preprocessing product: lifecycle-first rejection, unadvertised.
+    ir::Return registerMetadataCallback(Callback<ir::CandidateObjectPreProcMessage>) override { return reject_unadvertised_metadata(); }
+    /// No NUC temperature source or pinned enumerator: lifecycle-first rejection.
+    ir::Return registerMetadataCallback(Callback<ir::NUC_TempData>) override { return reject_unadvertised_metadata(); }
     /// Reject LOS3D kinematics registration without retaining the callable.
     ir::Return registerMetadataCallback(const Callback<ir::LOS3D_KinematicsType>&) override {
         return unsupported_optical_registration();

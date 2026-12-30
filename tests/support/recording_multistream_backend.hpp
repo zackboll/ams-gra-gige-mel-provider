@@ -201,10 +201,11 @@ public:
         return b::ImageFieldOfView{c.offset_x / 100., c.offset_y / 100.};
     }
     b::StackSupport stacked_image_support() const override { return recording_stack::support(); }
-    b::Result<std::unique_ptr<b::IStackedImageStream>> open_stacked_images(std::uint64_t) override {
+    b::Result<std::unique_ptr<b::IStackedImageStream>> open_stacked_images(std::uint64_t generation) override {
         ++r_->stack_opens;
         if (!r_->stacks) return unsupported();
         auto s = std::make_shared<recording_stack::Subscription>();
+        s->configuration = generation; // As recording_stack::Device: deliveries carry the opened generation.
         r_->stacks->latest = s;
         return std::unique_ptr<b::IStackedImageStream>{std::make_unique<recording_stack::Stream>(s)};
     }

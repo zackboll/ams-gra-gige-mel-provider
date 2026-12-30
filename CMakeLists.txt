@@ -347,6 +347,14 @@ if(BUILD_TESTING)
   add_test(NAME provider_optical_metadata_lifecycle COMMAND provider_multistream_tests optical-lifecycle)
   add_test(NAME provider_static_optical_metadata COMMAND provider_multistream_tests static-defects)
   set_tests_properties(provider_optical_metadata_lifecycle provider_static_optical_metadata PROPERTIES TIMEOUT 30)
+  # GIGE-MEL-SURFACE-OPTIONAL: unsupported C2/Image metadata lifecycle-first rejection.
+  # R1: run_with_marker.cmake requires both child exit 0 and the exact marker;
+  # a PASS_REGULAR_EXPRESSION here would ignore the exit status.
+  add_test(NAME provider_optional_metadata_lifecycle COMMAND ${CMAKE_COMMAND}
+    "-DMARKER=SURFACE_OPTIONAL_METADATA_COMPLETE 4 scenarios" -DCHILD_TIMEOUT=25
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_marker.cmake
+    -- $<TARGET_FILE:provider_multistream_tests> optional-metadata)
+  set_tests_properties(provider_optional_metadata_lifecycle PROPERTIES TIMEOUT 30)
   set_tests_properties(provider_fixed_navigation PROPERTIES TIMEOUT 30)
   add_test(NAME provider_prepared_acquisition COMMAND provider_multistream_tests prepared)
   add_test(NAME provider_multi_image_timing COMMAND provider_multistream_tests timing)

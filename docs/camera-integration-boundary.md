@@ -31,6 +31,22 @@ fresh observations and bounded native lifetime; the provider validates,
 constructs MEL reports, keeps independent provenance, and drains admitted
 sampling before retirement. Hardware BIT execution needs its own contract.
 
+## Unsupported optional operations
+
+Calibration configuration/status, camera protection, erase/zeroize, LF status,
+NUC temperature and candidate-object metadata need **no camera-specific code**.
+The provider returns typed `Unsupported` futures with correlated rejection
+status for commands and lifecycle-first `NotSupported` for registrations, and
+advertises nothing. That is an intentional, correct rejection, not an
+implementation (see the
+[classification vocabulary](tasks/GIGE-MEL-SURFACE-OPTIONAL-design.md#classification-vocabulary)).
+No source interface exists for these operations. A future integrator must first
+establish applicability, exact source identity, payload semantics and units,
+authorized operations, genuine outcomes and readback, ownership/timing/retirement
+and discovery policy, listed per operation in the
+[minimum-facts table](tasks/GIGE-MEL-SURFACE-OPTIONAL-design.md#minimum-facts-for-a-future-positive-implementation).
+Erase and protection additionally require a separately authorized device contract.
+
 ## Integration routes today and next
 
 | Area | Existing boundary and limitations | Proposed next step |
