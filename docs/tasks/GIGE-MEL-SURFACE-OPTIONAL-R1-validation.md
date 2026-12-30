@@ -16,13 +16,14 @@ completeness classifications are unchanged.
 | Reviewed HEAD | `e80e51f7055d0a77afa6a40db83fc4b9ac369578` | `a0d063fc58c88dbbd0c754100af3aa58727ebf13` |
 | Corrected test candidate | `1ec57bacbcc680529aaa9465e373bf935f56ee6f` | `f6988f0112d856b6832b53c7499dbd4a55ff20c4` |
 | Frozen recovery candidate (documentation committed) | `dd1e3c9bcb302a08e2f8bc7244e03aaba24c5e0f` | `51be4f676f4729d1161639b9ce829ab4e60bc71e` |
+| Recovery-02 final-check candidate (failed) | `6a982e0ef4a80dba6100dc7954bebd08d956af1a` | `ef03502f901c09826db4808b5d510d74b622ab9b` |
 
 The recovery candidate differs from the corrected test candidate only in
 documentation. `CMakeLists.txt`, `tests/run_with_marker.cmake` and
 `tests/provider_optional_metadata_tests.inc` are byte-identical in both. The
-delivered HEAD is the documentation-only child of the recovery candidate that
-completes this record. Its identity is in the PR, and the final checks verify
-that these three inputs are still byte-identical there. Evidence is retained under
+delivered HEAD descends from the recovery candidate through documentation-only
+commits; its identity is in the PR, and the final checks verify that these
+three inputs are still byte-identical there. Evidence is retained under
 `build/surface-optional-r1/` in the task worktree (not committed). Before any
 R1 work, the complete earlier evidence under `build/surface-optional/` was
 hashed: 5,570 files, all verified, in `previous-evidence.sha256` (SHA-256
@@ -305,7 +306,10 @@ previous campaign. They were produced by `10febcf`, not by any R1 revision.
 That campaign's ledger shows all 26 gates at exit 0, and its terminal result is
 `TERMINAL_QUALIFICATION_EXIT=0`. Its full-lane JUnit files show 91/91, 106/106
 and 102/102 passing, and its 149-file matrix manifest still verifies. The
-integrated ledger is `recovery-02/integrated-ledger.tsv`.
+integrated ledger is `recovery-03/integrated-ledger.tsv`, which extends
+`recovery-02/integrated-ledger.tsv` with the failed recovery-02 final check.
+`verify-integrated-ledger.py` checks every row against its evidence and
+revision, and rejects any result credited to a documentation-only commit.
 
 | Gate | Evidence | Commit | Basis |
 | --- | --- | --- | --- |
@@ -319,7 +323,96 @@ integrated ledger is `recovery-02/integrated-ledger.tsv`.
 | Installed consumers/examples, profile SDK, static defects | `build/surface-optional/candidate/` | `10febcf` | retained: inputs unchanged |
 | Package isolation (4), relocated native | `build/surface-optional/candidate/` | `10febcf` | retained: inputs unchanged; docs-only package delta |
 | Instrumented 15-target matrix and independent verification | `build/surface-optional/candidate/matrix-evidence/` | `10febcf` | retained: no matrix input changed |
-| Integrity, traceability, completeness, documentation, evidence links, whitespace | `recovery-02/final/` | delivered HEAD | run after this record was committed; result in the external ledger and PR |
+| Final checks, first run | `recovery-02/final/` | `6a982e0` | **failed** (`FINAL_CHECK_EXIT=1`, wrong comparison baseline); not credited |
+| Scope, integrity, traceability, completeness, documentation, evidence links, whitespace | `recovery-03/final/` | delivered HEAD | run once after this record was committed; result in the external ledger and PR |
+
+## Final-check recovery
+
+### Recovery-02 final checks (failed; retained)
+
+The first final-check run (`recovery-02/final/`, unit
+`gige-surface-optional-r1-recovery-02-final`) ran once on `6a982e0` with a clean
+tree before and after, and ended with `FINAL_CHECK_EXIT=1`. It remains
+**QUALIFICATION_FAILED**.
+
+The integrity step stopped at this command:
+
+```sh
+git diff --exit-code 452075e HEAD -- third_party .github src include cmake \
+    examples scripts CMakePresets.json tests/support
+```
+
+That assertion used the wrong reference. It compared the nine paths with
+`main` (`452075e`), but the reviewed feature deliberately changes `src/provider`
+(`c2_channel.cpp`, `channel_core.hpp`, `image_channel.cpp`, and the deleted
+`unsupported_callbacks.hpp`) and the recording fixture
+`tests/support/recording_multistream_backend.hpp` relative to `main`. The diff
+it printed is exactly those intended feature changes. They were reviewed and
+qualified on `10febcf`, and all nine paths are byte-identical between `10febcf`
+and `6a982e0`. Forbidden post-qualification changes are changes to those paths
+after `10febcf`; there were none. The original `qualify.sh` compared only
+`third_party`, `tests/aravis_stream_contract.cpp` and `.github` with `main`, and
+allowed the feature files explicitly.
+
+In that run, documentation generation passed: exactly the 3 unchanged Doxygen
+warnings, and 120/120 rendered evidence links at their exact expected URLs.
+The integrity checks after the failing command did not execute, so no result
+for them is claimed from recovery-02. Those were the remaining scope and
+placeholder checks, the vendor, JSON, proprietary-content, traceability and
+completeness checks, and the retained-evidence manifests. Evidence:
+`recovery-02/final/`, `final-FAILED.txt`, `final-evidence.sha256` (15
+entries).
+
+### Corrected assertion (recovery-03)
+
+`recovery-03/scope-check.sh` replaces that one command with three separate
+comparisons, each using full commit identities:
+
+- **A, relative to `main` `452075e`:** the original `qualify.sh` invariants.
+  `third_party`, `tests/aravis_stream_contract.cpp` and `.github` must be
+  unchanged, and there must be no whitespace errors. Every non-documentation
+  change must be in the original feature allowlist plus
+  `tests/run_with_marker.cmake`.
+- **B, relative to the qualified implementation `10febcf`:** `third_party`,
+  `.github`, `src`, `include`, `cmake`, `examples`, `scripts`,
+  `CMakePresets.json` and `tests/support` must be unchanged. The
+  non-documentation changes must be exactly `CMakeLists.txt`,
+  `tests/run_with_marker.cmake` and `tests/provider_optional_metadata_tests.inc`.
+- **C, relative to the recovery-qualified candidate `dd1e3c9`:** those three
+  inputs must be byte-identical blobs. Only documentation may change after
+  `1ec57ba` and `dd1e3c9`.
+
+In `final-check.sh`, the same nine-path `git diff --exit-code` now uses
+`10febcf`, and the `main` comparison of the original three paths is kept
+separately. No other assertion was removed. The new checks add the scope step,
+verification of the retained recovery-02 evidence and the integrated ledger,
+and an identity comparison before and after the run.
+
+Preflight (`recovery-03/preflight/`, `PREFLIGHT_SCOPE ACCEPTED 29/29`) ran only
+on disposable clones and read the qualified worktree without changing it:
+
+- The old assertion still rejects the candidate (exit 1, the five feature
+  files).
+- The corrected check accepts the candidate and a documentation-only child.
+- It rejects unexpected production source, header, public include, fixture,
+  other-test, new-file, CMake-module, script, preset, example, dependency-pin,
+  workflow and `aravis_stream_contract.cpp` changes. It also rejects changes
+  to each of the three R1 inputs and deletion of the launcher. Each was
+  rejected by exactly the expected comparisons, with the expected diagnostic.
+- It fails closed on an invalid, abbreviated or non-ancestor reference, an
+  unresolvable candidate, a missing path, a malformed path set, a
+  non-repository and a failing `git diff`.
+
+Three earlier preflight attempts (21/29, 24/29, 27/29) are retained under
+`recovery-03/preflight-attempt{1,2,3}/`. They rejected every mutation but did
+not yet show the intended diagnostic for each comparison. Two causes were in
+the check itself: it stopped at the first failing comparison, and it checked
+the documentation-only delta before the blob and ancestry checks. The others
+were control-construction errors: a whitespace-producing mutation, a
+reference that was in fact an ancestor, and a mistyped expected string.
+
+The final acceptance result for this documentation commit is recorded
+separately, in the recovery-03 evidence ledger and the PR description.
 
 ## Retained development failures
 
