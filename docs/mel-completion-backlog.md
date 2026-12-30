@@ -208,7 +208,7 @@ production defect or sanitizer finding. No MEL completeness change.
 
 ### GIGE-MEL-QA-PASS-REGEX — Exit-status-blind completion markers
 
-**Implemented; qualification pending.** [SURFACE-OPTIONAL-R1](tasks/GIGE-MEL-SURFACE-OPTIONAL-R1-validation.md#p2-exit-status-ignored-by-pass_regular_expression)
+**Complete; locally qualified.** [SURFACE-OPTIONAL-R1](tasks/GIGE-MEL-SURFACE-OPTIONAL-R1-validation.md#p2-exit-status-ignored-by-pass_regular_expression)
 showed that CTest credits a test whose output matches `PASS_REGULAR_EXPRESSION`
 even when the process then exits 1 or 66. That task moved only
 `provider_optional_metadata_lifecycle` to the fail-closed

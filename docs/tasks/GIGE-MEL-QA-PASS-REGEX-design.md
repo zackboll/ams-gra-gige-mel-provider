@@ -194,7 +194,12 @@ confirm that `execute_process` keywords in child arguments are refused.
 
 - each launcher registration is present exactly when its options enable it;
 - each has its exact launcher arguments, child command, `TIMEOUT`, labels and
-  resource locks;
+  resource locks. The launcher and the registered script must be in the build
+  tree's configured source (`CMAKE_HOME_DIRECTORY`) and identical to the
+  checked copies. A `{build}/` child argument must name that file in the build
+  tree. A shared library may carry its numeric version suffix, because
+  `$<TARGET_FILE>` resolves to that name. The check does not rely on symlinks
+  that exist only after a build;
 - each child timeout is below the CTest `TIMEOUT`;
 - no test has `PASS_REGULAR_EXPRESSION`, `DISABLED` or a skip property;
 - only `selection_example_module_no_fallback` has `WILL_FAIL`.
