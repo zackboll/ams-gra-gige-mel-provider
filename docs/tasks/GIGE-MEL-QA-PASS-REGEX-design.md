@@ -131,8 +131,14 @@ whole line:
 - The refusal form adds a trailing `.*`, so `SensorWidth` may still appear
   anywhere in the reason, as before.
 
-**Timeouts.** Each child budget is 10 s below its outer budget. No outer
-budget is reduced.
+**Timeouts.** Each child budget is below its outer CTest budget, so the
+launcher reports a child timeout itself before CTest stops it:
+
+- The three provider tests keep the existing optional-metadata form: 25 s
+  child and 30 s outer, a 5 s margin.
+- The native and GenTL tests use 110 / 120 s and 50 / 60 s, a 10 s margin.
+
+No outer budget is reduced.
 
 ## Instrumented matrix
 
@@ -208,6 +214,64 @@ The check then mutates the real listing one property at a time, and every
 mutation must be rejected. With `--baseline`, it also compares against the
 same configuration before this change. The only allowed differences are the
 one added test and the six recorded original values.
+
+**Self-registration (R1).** The regression also checks its own registration.
+It must be exactly the `CMakeLists.txt` form:
+
+```
+<_Python3_EXECUTABLE> -B <CMAKE_HOME_DIRECTORY>/tests/run_with_marker_tests.py
+    --cmake <CMAKE_COMMAND> --ctest <CMAKE_CTEST_COMMAND> --build <CMAKE_CACHEFILE_DIR>
+```
+
+Each value comes from the checked tree's `CMakeCache.txt`. That cache
+directory must be the checked build tree, and the registered script must be
+identical to the running one. The only allowed properties are `TIMEOUT 60`
+and a `WORKING_DIRECTORY` equal to the build tree. Any added option
+(`--inventory-only`, `--reproduce-original`, `--baseline`, `--keep`) or
+positional argument is rejected, since it would drop or redirect a required
+control. So is any missing or substituted tool, build directory, script or
+`-B`. These are mutations of the real listing, like the others.
+
+**Command-line modes (R1).** Every mode is explicit. The script refuses with
+exit 2, before creating anything, an invocation that names no mode, or any
+combination that would skip or ignore a requested check:
+
+| Mode | Invocation | Runs |
+| --- | --- | --- |
+| controls + inventory | `--build DIR` [`--baseline JSON`] [`--keep DIR`] | command-line controls, launcher controls, keyword refusals, then the inventory (the CTest form) |
+| controls | `--controls-only` [`--keep DIR`] | the controls only (qualification gates A1–A3) |
+| inventory | `--inventory-only --build DIR` [`--baseline JSON`] [`--ctest C`] | inventory only (qualification lanes) |
+| reproduce-original | `--reproduce-original DIR` [`--cmake C`] [`--ctest C`] | original-defect reproduction only |
+
+`--cmake` and `--ctest` are accepted only where the mode uses them.
+
+An invocation with no mode is refused, so a registration that loses `--build`
+cannot silently skip the inventory. So are `--inventory-only` and
+`--baseline` without `--build`, and the following:
+
+- two modes together;
+- `--build` or `--baseline` with `--controls-only`;
+- `--keep` or `--cmake` with `--inventory-only`;
+- any inventory or control option with `--reproduce-original`;
+- a repeated option;
+- an abbreviation;
+- an extra argument;
+- a `--build` without `CMakeCache.txt`;
+- a missing baseline;
+- an existing `--keep` or `--reproduce-original` directory.
+
+Two further rules apply inside a build tree of this project, which is CTest's
+working directory for the registration:
+
+- Only the `--build` form may run there, so a registration edited to another
+  mode is refused.
+- The `--build` form must run in the tree it names. Otherwise a registration
+  pointing at another, correctly configured tree would check that tree's
+  registrations instead of its own.
+
+The `--build` form checks its own registration first, then runs the controls.
+The controls execute these refusals as child processes and confirm that each
+valid form parses to its mode.
 
 `--reproduce-original` writes a retained disposable project that registers the
 six original property forms beside their corrected forms. It is evidence only

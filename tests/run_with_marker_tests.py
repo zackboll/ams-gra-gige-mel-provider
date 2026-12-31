@@ -14,6 +14,14 @@ timeouts, labels and resource locks, and must be present exactly when its
 configuration enables it. No test may use PASS_REGULAR_EXPRESSION, DISABLED or
 a skip property, and WILL_FAIL is allowed only where it already was.
 --baseline JSON also compares with the same configuration before this change.
+The regression's own registration must be exactly the CMakeLists.txt form with
+this build's configured Python, CMake, CTest and build directory, so it cannot
+silently skip the controls or check another tree.
+
+Modes (see parse_args) are explicit: --build DIR (controls and inventory, the
+CTest form), --controls-only, --inventory-only --build DIR (qualification
+lanes) and --reproduce-original DIR. No mode, or a combination that would skip
+or ignore a requested check, is refused with exit 2 before any work.
 
 Original defect (--reproduce-original DIR): registers the six replaced
 PASS_REGULAR_EXPRESSION forms beside their corrected launcher forms in a
@@ -471,6 +479,55 @@ def configured_source(build: Path) -> Path:
     return Path(os.path.realpath(found[1]))
 
 
+def cache_value(build: Path, key: str) -> str:
+    found = re.search(rf"^{re.escape(key)}:[A-Z]+=(.*)$", (build / "CMakeCache.txt").read_text(encoding="utf-8"),
+                      re.M)
+    if not found or not found[1]:
+        raise Failure(f"{build}: no {key} in CMakeCache.txt")
+    return found[1]
+
+
+SELF_TIMEOUT = 60.0
+
+
+def expected_self_command(build: Path) -> list[str]:
+    """The exact registration in CMakeLists.txt, with this build's configured
+    values: `${Python3_EXECUTABLE} -B <source>/tests/run_with_marker_tests.py
+    --cmake ${CMAKE_COMMAND} --ctest ${CMAKE_CTEST_COMMAND} --build
+    ${CMAKE_BINARY_DIR}`. Any other option (--controls-only, --inventory-only,
+    --baseline, --keep, --reproduce-original) would drop or replace a
+    required control."""
+    # FindPython3 sets ${Python3_EXECUTABLE} from this internal entry, also
+    # when the user supplies -DPython3_EXECUTABLE.
+    return [cache_value(build, "_Python3_EXECUTABLE"), "-B",
+            f"{cache_value(build, 'CMAKE_HOME_DIRECTORY')}/tests/{Path(__file__).name}",
+            "--cmake", cache_value(build, "CMAKE_COMMAND"), "--ctest", cache_value(build, "CMAKE_CTEST_COMMAND"),
+            "--build", cache_value(build, "CMAKE_CACHEFILE_DIR")]
+
+
+def check_self(test: dict | None, build: Path) -> list[str]:
+    if test is None:
+        return [f"{SELF}: not registered"]
+    problems = []
+    command, wanted = list(test.get("command") or []), expected_self_command(build)
+    if command != wanted:
+        problems.append(f"{SELF}: command {command} != {wanted}")
+    if Path(os.path.realpath(wanted[-1])) != build:
+        problems.append(f"{SELF}: CMAKE_CACHEFILE_DIR {wanted[-1]} is not the checked build tree {build}")
+    script = Path(os.path.realpath(wanted[2]))
+    if not script.is_file() or not filecmp.cmp(script, Path(__file__).resolve(), shallow=False):
+        problems.append(f"{SELF}: registered script {script} differs from the running {Path(__file__).resolve()}")
+    props = properties(test)
+    # CTest runs the test in its own build directory; main() requires that
+    # directory to be --build, so a registration naming another tree fails.
+    directory = props.pop("WORKING_DIRECTORY", None)
+    if directory is None or Path(os.path.realpath(directory)) != build:
+        problems.append(f"{SELF}: WORKING_DIRECTORY {directory} is not {build}")
+    if props != {"TIMEOUT": SELF_TIMEOUT}:
+        problems.append(f"{SELF}: properties {props} != {{'TIMEOUT': {SELF_TIMEOUT}}}")
+    return problems
+
+
 def check_registration(registration: Registration, test: dict, build: Path) -> list[str]:
     problems = []
     command = list(test.get("command") or [])
@@ -546,6 +603,7 @@ def inventory_controls(tests: list[dict], build: Path) -> int:
              ("new WILL_FAIL", mutated(SELF, add_property("WILL_FAIL", True))),
              ("DISABLED", mutated(SELF, add_property("DISABLED", True))),
              ("missing regression", [t for t in tests if t["name"] != SELF])]
+    cases += self_mutations(tests, build, mutated, set_property)
     for registration in present:
         name = registration.name
         mode = registration.launcher_arguments("")[0]
@@ -586,6 +644,136 @@ def inventory_controls(tests: list[dict], build: Path) -> int:
     return len(cases)
 
 
+def self_mutations(tests: list[dict], build: Path, mutated, set_property) -> list[tuple[str, list[dict]]]:
+    """Single changes to run_with_marker_contract's own registration, each of
+    which would weaken or misdirect the controls it is responsible for."""
+    wanted = expected_self_command(build)
+    python, script, cmake, ctest = wanted[0], wanted[2], wanted[4], wanted[6]
+    other_build = str(build.parent / (build.name + "-other"))
+
+    def command(new: list[str]):
+        return lambda test: test.__setitem__("command", list(new))
+
+    def without(option: str) -> list[str]:
+        index = wanted.index(option)
+        return wanted[:index] + wanted[index + 2:]
+
+    def replaced(old: str, new: str) -> list[str]:
+        return [new if argument == old else argument for argument in wanted]
+
+    variants = [
+        ("no-op: no arguments after the script", wanted[:3]),
+        ("missing --build", without("--build")),
+        ("launcher controls dropped (--inventory-only)", [*wanted[:3], "--inventory-only", *wanted[3:]]),
+        ("inventory dropped (--controls-only)", [*wanted[:3], "--controls-only", *wanted[3:7]]),
+        ("launcher controls dropped (--reproduce-original)",
+         [*wanted[:3], "--reproduce-original", str(build / "original")]),
+        ("unexpected --baseline", [*wanted, "--baseline", str(build / "baseline.json")]),
+        ("unexpected --keep", [*wanted, "--keep", str(build / "keep")]),
+        ("unexpected positional argument", [*wanted, "extra"]),
+        ("build directory elsewhere", replaced(wanted[-1], other_build)),
+        ("build directory relative", replaced(wanted[-1], ".")),
+        ("missing --cmake", without("--cmake")),
+        ("missing --ctest", without("--ctest")),
+        ("CMake not the configured one", replaced(cmake, "cmake")),
+        ("CTest not the configured one", replaced(ctest, str(Path(ctest).parent / "other" / "ctest"))),
+        ("--cmake and --ctest swapped", [*wanted[:4], ctest, "--ctest", cmake, *wanted[7:]]),
+        ("Python not the configured one", replaced(python, "/usr/bin/env")),
+        ("-B dropped", [wanted[0], *wanted[2:]]),
+        ("script from another checkout", replaced(script, "/elsewhere/tests/" + Path(script).name)),
+        ("another script", replaced(script, str(Path(script).with_name("gentl_isolation_tests.py")))),
+    ]
+    cases = [(f"{SELF}: {label}", mutated(SELF, command(new))) for label, new in variants]
+    cases += [(f"{SELF}: TIMEOUT", mutated(SELF, set_property("TIMEOUT", SELF_TIMEOUT + 60))),
+              (f"{SELF}: TIMEOUT removed", mutated(SELF, set_property("TIMEOUT", None))),
+              (f"{SELF}: extra LABELS", mutated(SELF, set_property("LABELS", ["slow"]))),
+              (f"{SELF}: WORKING_DIRECTORY elsewhere", mutated(SELF, set_property("WORKING_DIRECTORY", other_build))),
+              (f"{SELF}: WORKING_DIRECTORY removed", mutated(SELF, set_property("WORKING_DIRECTORY", None)))]
+    return cases
+
+
+def cli_controls() -> tuple[int, int]:
+    """Each refused invocation must exit 2 with its reason before any work,
+    creating no directory and running no CTest; valid ones parse to their
+    mode. Runs the script itself as a child, exactly as CTest would."""
+    with tempfile.TemporaryDirectory(prefix="run with marker cli ") as temp:
+        root = Path(temp)
+        build, baseline, existing = root / "build", root / "baseline.json", root / "existing"
+        build.mkdir()
+        existing.mkdir()
+        (build / "CMakeCache.txt").write_text("", encoding="utf-8")
+        baseline.write_text("{}", encoding="utf-8")
+        new, other = root / "new", root / "other"
+        b, j, n, o = str(build), str(baseline), str(new), str(other)
+        refused = [
+            # No-op or missing --build: a requested check would silently not run.
+            ([], "no mode"),
+            (["--cmake", "cmake", "--ctest", "ctest"], "no mode"),
+            (["--keep", n], "no mode"),
+            (["--inventory-only"], "--inventory-only requires --build"),
+            (["--baseline", j], "--baseline requires --build"),
+            (["--inventory-only", "--baseline", j], "--inventory-only requires --build"),
+            (["--baseline", j, "--keep", n], "--baseline requires --build"),
+            # Incompatible modes, or an option the mode would ignore.
+            (["--controls-only", "--inventory-only", "--build", b], "are different modes"),
+            (["--inventory-only", "--reproduce-original", n, "--build", b], "are different modes"),
+            (["--controls-only", "--build", b], "--build would be ignored"),
+            (["--controls-only", "--baseline", j], "--baseline would be ignored"),
+            (["--inventory-only", "--build", b, "--keep", n], "--keep would be ignored"),
+            (["--inventory-only", "--build", b, "--cmake", "cmake"], "--cmake would be ignored"),
+            (["--reproduce-original", n, "--build", b], "--build would be ignored"),
+            (["--reproduce-original", n, "--baseline", j], "--baseline would be ignored"),
+            (["--reproduce-original", n, "--keep", o], "--keep would be ignored"),
+            # A repeated option would replace the earlier value.
+            (["--build", b, "--build", o], "--build given more than once"),
+            (["--inventory-only", "--inventory-only", "--build", b], "--inventory-only given more than once"),
+            # Invalid paths, abbreviations and extra arguments.
+            (["--build", o], "not a configured CMake build tree"),
+            (["--build", b, "--baseline", str(other / "missing.json")], "no such file"),
+            (["--controls-only", "--keep", str(existing)], "already exists"),
+            (["--reproduce-original", str(existing)], "already exists"),
+            (["--inventory", "--build", b], "unrecognized arguments"),
+            (["--build", b, "extra"], "unrecognized arguments"),
+        ]
+        # A build tree of this project, as CTest's working directory: only the
+        # registered --build form may run there.
+        project = root / "project build"
+        project.mkdir()
+        (project / "CMakeCache.txt").write_text(f"CMAKE_HOME_DIRECTORY:INTERNAL={ROOT}\n", encoding="utf-8")
+        in_tree = "mode refused in a build tree of this project"
+        refused += [(["--controls-only"], in_tree), (["--inventory-only", "--build", b], in_tree),
+                    (["--reproduce-original", n], in_tree)]
+        problems = []
+        for argv, reason in refused:
+            cwd = project if reason == in_tree else root
+            try:
+                run = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()), *argv], capture_output=True,
+                                     text=True, check=False, timeout=10, cwd=cwd)
+            except subprocess.TimeoutExpired:
+                problems.append(f"{argv}: accepted and started work")
+                continue
+            flat = re.sub(r"\s+", " ", run.stderr)
+            if run.returncode != 2 or reason not in flat:
+                problems.append(f"{argv}: exit {run.returncode}, want 2 with {reason!r}: {flat[-300:]}")
+            if sorted(p.name for p in root.iterdir()) != ["baseline.json", "build", "existing", "project build"] or \
+                    any(existing.iterdir()) or [p.name for p in build.iterdir()] != ["CMakeCache.txt"] or \
+                    [p.name for p in project.iterdir()] != ["CMakeCache.txt"]:
+                problems.append(f"{argv}: created files before refusing")
+        accepted = [(["--controls-only"], "controls"), (["--controls-only", "--keep", n, "--cmake", "c"], "controls"),
+                    (["--build", b], "controls+inventory"),
+                    (["--build", b, "--baseline", j, "--keep", n], "controls+inventory"),
+                    (["--inventory-only", "--build", b], "inventory"),
+                    (["--inventory-only", "--build", b, "--baseline", j, "--ctest", "ctest"], "inventory"),
+                    (["--reproduce-original", n, "--cmake", "cmake", "--ctest", "ctest"], "reproduce-original")]
+        for argv, mode in accepted:
+            parsed = parse_args(argv, cwd=root).mode
+            if parsed != mode:
+                problems.append(f"{argv}: mode {parsed}, want {mode}")
+        if problems:
+            raise Failure("command-line controls:\n  " + "\n  ".join(problems))
+        return len(refused), len(accepted)
+
+
 def _rejects(tests: list[dict], build: Path) -> bool:
     try:
         check_tests(tests, build, None)
@@ -616,11 +804,7 @@ def check_tests(tests: list[dict], build: Path, baseline: Path | None) -> dict:
         elif test is not None:
             checked.append(registration.name)
             problems += check_registration(registration, test, build)
-    own = (by_name.get(SELF) or {}).get("command") or []
-    script = configured_source(build) / "tests" / Path(__file__).name
-    if len(own) < 3 or Path(os.path.realpath(own[2])) != script or \
-            not filecmp.cmp(script, Path(__file__).resolve(), shallow=False):
-        problems.append(f"{SELF} is not registered with this script ({script})")
+    problems += check_self(by_name.get(SELF), build)
     comparison = compare_baseline(tests, baseline) if baseline else None
     if comparison:
         problems += comparison.pop("problems")
@@ -659,19 +843,105 @@ def compare_baseline(tests: list[dict], baseline: Path) -> dict:
 
 # --------------------------------------------------------------------------
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--cmake", default="cmake")
-    parser.add_argument("--ctest", default="ctest")
-    parser.add_argument("--build", type=Path, help="also check this build tree's effective registrations")
-    parser.add_argument("--baseline", type=Path, help="ctest --show-only=json-v1 of the same configuration before")
-    parser.add_argument("--inventory-only", action="store_true", help="skip the launcher controls")
-    parser.add_argument("--keep", type=Path, help="retain the control project here (must not exist)")
-    parser.add_argument("--reproduce-original", type=Path, metavar="DIR",
+class Once(argparse.Action):
+    """Each option may be given at most once: argparse would otherwise let a
+    repeated option silently replace the earlier value."""
+
+    def __init__(self, *args, flag: bool = False, **kwargs):
+        if flag:
+            kwargs.update(nargs=0, default=False)
+        self.flag = flag
+        super().__init__(*args, **kwargs)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        given = vars(namespace).setdefault("_given", set())
+        if self.dest in given:
+            parser.error(f"{option_string} given more than once")
+        given.add(self.dest)
+        setattr(namespace, self.dest, True if self.flag else values)
+
+
+# Mode option -> (mode, options it uses, whether --build is required). Every
+# mode is explicit, so a registration that drops --build or a mode option
+# fails closed instead of quietly running fewer checks.
+MODES = {
+    None: ("controls+inventory", {"build", "baseline", "keep", "cmake", "ctest"}, True),
+    "controls_only": ("controls", {"keep", "cmake", "ctest"}, False),
+    "inventory_only": ("inventory", {"build", "baseline", "ctest"}, True),
+    "reproduce_original": ("reproduce-original", {"cmake", "ctest"}, False),
+}
+
+
+def parse_args(argv: list[str], cwd: Path | None = None) -> argparse.Namespace:
+    """Exactly one execution mode; a combination that would skip or ignore a
+    requested check is refused (exit 2) before any work starts:
+
+      controls+inventory   --build DIR [--baseline JSON] [--keep DIR]   (the CTest form; run in DIR)
+      controls             --controls-only [--keep DIR]
+      inventory            --inventory-only --build DIR [--baseline JSON]
+      reproduce-original   --reproduce-original DIR
+    --cmake/--ctest are accepted where the mode uses them.
+    """
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     allow_abbrev=False)
+    parser.add_argument("--cmake", action=Once, default="cmake")
+    parser.add_argument("--ctest", action=Once, default="ctest")
+    parser.add_argument("--build", action=Once, type=Path, help="also check this build tree's effective registrations")
+    parser.add_argument("--baseline", action=Once, type=Path,
+                        help="with --build: ctest --show-only=json-v1 of the same configuration before")
+    parser.add_argument("--controls-only", action=Once, flag=True,
+                        help="run only the command-line and launcher controls (no build tree)")
+    parser.add_argument("--inventory-only", action=Once, flag=True,
+                        help="with --build: check only the inventory, skipping the launcher controls")
+    parser.add_argument("--keep", action=Once, type=Path, help="retain the control project here (must not exist)")
+    parser.add_argument("--reproduce-original", action=Once, type=Path, metavar="DIR",
                         help="only reproduce the original defect, retained in DIR (must not exist)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    given = vars(args).pop("_given", set())
+
+    def options(dests) -> str:
+        return ", ".join("--" + d.replace("_", "-") for d in sorted(dests))
+
+    selected = given & set(MODES)
+    if len(selected) > 1:
+        parser.error(f"{options(selected)} are different modes; give one")
+    if not selected and args.build is None:
+        parser.error(("--baseline requires --build: without it the comparison would be skipped"
+                      if args.baseline is not None else
+                      "no mode: give --build DIR, --controls-only, --inventory-only --build DIR or "
+                      "--reproduce-original DIR"))
+    option = next(iter(selected), None)
+    args.mode, allowed, needs_build = MODES[option]
+    if needs_build and args.build is None:
+        parser.error(f"--{option.replace('_', '-')} requires --build: without it nothing would be checked")
+    extra = given - allowed - {option}
+    if extra:
+        parser.error(f"{options(extra)} would be ignored in {args.mode} mode")
+    # CTest runs the registration in its build tree. There, only the CTest
+    # form may run, so a registration edited to --controls-only,
+    # --inventory-only or --reproduce-original cannot skip this tree's checks.
+    cwd = Path.cwd() if cwd is None else cwd
+    here = cwd / "CMakeCache.txt"
+    if args.mode != "controls+inventory" and here.is_file() and re.search(
+            rf"^CMAKE_HOME_DIRECTORY:INTERNAL=({re.escape(str(ROOT))}|{re.escape(os.path.realpath(ROOT))})/?$",
+            here.read_text(encoding="utf-8", errors="replace"), re.M):
+        parser.error(f"{args.mode} mode refused in a build tree of this project ({cwd}); "
+                     f"only the registered --build form runs here")
+    # Paths are checked before any work, so a refused invocation creates nothing.
+    if args.build is not None and not (args.build / "CMakeCache.txt").is_file():
+        parser.error(f"--build {args.build}: not a configured CMake build tree (no CMakeCache.txt)")
+    if args.baseline is not None and not args.baseline.is_file():
+        parser.error(f"--baseline {args.baseline}: no such file")
+    for option, path in (("--keep", args.keep), ("--reproduce-original", args.reproduce_original)):
+        if path is not None and (path.exists() or path.is_symlink()):
+            parser.error(f"{option} {path}: already exists")
+    return args
+
+
+def main() -> int:
+    args = parse_args(sys.argv[1:])
     try:
-        if args.reproduce_original:
+        if args.mode == "reproduce-original":
             args.reproduce_original.mkdir(parents=True)
             records = run_project(args.reproduce_original, original_cases(), args.cmake, args.ctest)
             for record in records:
@@ -680,7 +950,25 @@ def main() -> int:
             print(f"ORIGINAL_DEFECT_REPRODUCED {original} original form(s) credited with a wrong exit status; "
                   f"{len(records) - original} corrected form(s) rejected ({tool_version(args.ctest)})")
             return 0
-        if not args.inventory_only:
+        if args.mode == "controls+inventory":
+            # The CTest form. It must run in the tree it checks: a registration
+            # whose --build names another configured tree would otherwise
+            # check that tree's (correct) registrations instead of its own.
+            # Its own registration is checked first, before the slower
+            # controls, so a weakened registration fails with that reason.
+            build = args.build.resolve()
+            if Path.cwd().resolve() != build:
+                raise Failure(f"controls+inventory mode runs in the build tree it checks (CTest's working "
+                              f"directory); working directory {Path.cwd()} is not --build {build}")
+            own = [t for t in listing(args.ctest, build)["tests"] if t["name"] == SELF]
+            problems = check_self(own[0] if own else None, build)
+            if problems:
+                raise Failure("own registration:\n  " + "\n  ".join(problems))
+            print(f"SELF_REGISTRATION_ACCEPTED {build}")
+        if args.mode in ("controls", "controls+inventory"):
+            refused, accepted = cli_controls()
+            print(f"CLI_CONTROLS_ACCEPTED {refused} invocations refused before any work; {accepted} valid "
+                  f"invocations parsed to their mode")
             if args.keep:
                 args.keep.mkdir(parents=True)
                 keep = args.keep.resolve()
@@ -692,7 +980,7 @@ def main() -> int:
             passing = sum(r["expected"] == "pass" for r in records)
             print(f"LAUNCHER_CONTROLS_ACCEPTED {len(records)} CTest cases ({passing} pass, {len(records) - passing} "
                   f"fail) + 3 direct keyword refusals; {tool_version(args.ctest)}")
-        if args.build:
+        if args.mode in ("controls+inventory", "inventory"):
             summary = check_inventory(args.ctest, args.build, args.baseline)
             print(f"REGISTRATION_INVENTORY_ACCEPTED {summary['tests']} tests; launcher registrations: "
                   f"{', '.join(summary['launcher_registrations'])}; {summary['inventory_controls']} mutated "
