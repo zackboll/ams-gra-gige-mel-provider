@@ -229,3 +229,14 @@ registrations. The instrumented matrix accepts only the exact wrapped native
 form. See the [design](tasks/GIGE-MEL-QA-PASS-REGEX-design.md) and
 [validation](tasks/GIGE-MEL-QA-PASS-REGEX-validation.md). No MEL completeness
 change.
+
+**R1.** Review of PR #106 found that the contract test's command line could
+silently skip requested checks (`--inventory-only` or `--baseline` without
+`--build`, ignored options), and that the test's own registration was not
+validated. Every mode is now explicit, and an incomplete or incompatible
+invocation exits 2 before any work. The CTest form verifies its own exact
+registration against the build cache: Python and `-B`, the script, the tools,
+the build directory and `TIMEOUT 60`. The design now states the 5 s provider
+margin and the 10 s native and GenTL margins. See the
+[R1 validation](tasks/GIGE-MEL-QA-PASS-REGEX-R1-validation.md). No
+registration, production or completeness change.
