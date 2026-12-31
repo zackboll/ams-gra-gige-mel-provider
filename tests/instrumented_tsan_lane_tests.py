@@ -386,11 +386,17 @@ class ScenarioOrderAndCoverageTests(unittest.TestCase):
         contract = lane.CONTRACTS["native-deployment-image-agreements"]
         root = Path(lane.__file__).resolve().parents[1]
         top = (root / "CMakeLists.txt").read_text(encoding="utf-8")
-        registration = re.search(r"add_test\(NAME native_deployment_image_agreements COMMAND (\S+)\s+(.*?)\)\n",
-                                 top, re.S)
+        # GIGE-MEL-QA-PASS-REGEX: CTest wraps the same consumer and arguments in
+        # the fail-closed launcher, with exactly this contract's completion line.
+        registration = re.search(r"add_test\(NAME native_deployment_image_agreements COMMAND \$\{CMAKE_COMMAND\}\s+"
+                                 r"\"-DMARKER=([^\"\n]*)\"\s+-DCHILD_TIMEOUT=(\d+)\s+-P\s+(\S+)\s+--\s+"
+                                 r"\$<TARGET_FILE:(\w+)>\s+(.*?)\)\n", top, re.S)
         self.assertIsNotNone(registration)
-        self.assertEqual(registration[1], contract.executable)
-        self.assertEqual(registration[2].split(), ["$<TARGET_FILE:gige_mel_provider_native>",
+        self.assertEqual(registration[1], contract.completion)
+        self.assertEqual(int(registration[2]), lane.CTEST_LAUNCHED["native_deployment_image_agreements"])
+        self.assertEqual(registration[3], "${CMAKE_CURRENT_SOURCE_DIR}/" + lane.CTEST_LAUNCHER)
+        self.assertEqual(registration[4], contract.executable)
+        self.assertEqual(registration[5].split(), ["$<TARGET_FILE:gige_mel_provider_native>",
                                                    "${CMAKE_CURRENT_BINARY_DIR}/controlled-profiles"])
         self.assertEqual((contract.arguments, contract.build_arguments),
                          ((), ("libgige_mel_provider_native.so", "controlled-profiles")))

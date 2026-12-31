@@ -109,12 +109,35 @@ def registered_in(source: str, relative: str) -> bool:
     return source == relative or source.endswith("/" + relative)
 
 
+def unwrap_launcher(name: str, command: list[str]) -> list[str]:
+    """GIGE-MEL-QA-PASS-REGEX: a registration in lane.CTEST_LAUNCHED must run
+    exactly `cmake -DMARKER=<completion> -DCHILD_TIMEOUT=<n> -P
+    <repository>/tests/run_with_marker.cmake -- <command>`, with the target's
+    own completion line and default expected exit 0; any other registration
+    must not use the launcher. Returns the inner command."""
+    launched = any(Path(argument).name == Path(lane.CTEST_LAUNCHER).name for argument in command)
+    if name not in lane.CTEST_LAUNCHED:
+        if launched:
+            raise MatrixError(f"{name}: unexpected launcher registration {command}")
+        return command
+    contract = CONTRACTS[lane.CTEST_EQUIVALENTS[name]]
+    expected = [f"-DMARKER={contract.completion}", f"-DCHILD_TIMEOUT={lane.CTEST_LAUNCHED[name]}", "-P",
+                os.path.realpath(REPOSITORY / lane.CTEST_LAUNCHER), "--"]
+    head = command[1:6]
+    if len(head) == 5:
+        head[3] = os.path.realpath(head[3])
+    if not command or Path(command[0]).name != "cmake" or head != expected:
+        raise MatrixError(f"{name}: CTest command {command} is not the fail-closed launcher form {expected}")
+    return command[6:]
+
+
 def check_registrations(ctest: dict, build: Path | None = None) -> dict[str, list[str]]:
     """The build tree's software Aravis CTest registrations (every one made in
     cmake/GigeMelAravis.cmake, plus the DEPLOY-003-R1 native factory
     registration made in CMakeLists.txt) must be exactly CTEST_EQUIVALENTS,
     each running its contract's executable, mode and fixed build-relative
-    arguments. Returns registration -> command."""
+    arguments (inside the fail-closed launcher for lane.CTEST_LAUNCHED).
+    Returns registration -> command."""
     graph = ctest.get("backtraceGraph", {})
     files, nodes = graph.get("files", []), graph.get("nodes", [])
     registered: dict[str, list[str]] = {}
@@ -136,8 +159,9 @@ def check_registrations(ctest: dict, build: Path | None = None) -> dict[str, lis
         extra = sorted(set(registered) - set(lane.CTEST_EQUIVALENTS))
         raise MatrixError(f"software Aravis CTest registrations differ from CTEST_EQUIVALENTS: "
                           f"not registered {missing}, registered without a fixed runner target {extra}")
-    for name, command in registered.items():
+    for name, registration in registered.items():
         contract = CONTRACTS[lane.CTEST_EQUIVALENTS[name]]
+        command = unwrap_launcher(name, registration)
         if command and Path(command[0]).name == contract.executable:
             fixed = len(contract.arguments)
             if command[1:1 + fixed] != list(contract.arguments) or len(command) != 1 + fixed + len(

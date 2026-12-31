@@ -357,19 +357,27 @@ if(BUILD_TESTING)
   set_tests_properties(provider_optional_metadata_lifecycle PROPERTIES TIMEOUT 30)
   set_tests_properties(provider_fixed_navigation PROPERTIES TIMEOUT 30)
   add_test(NAME provider_prepared_acquisition COMMAND provider_multistream_tests prepared)
-  add_test(NAME provider_multi_image_timing COMMAND provider_multistream_tests timing)
+  # GIGE-MEL-QA-PASS-REGEX: the next three completion markers also go through
+  # run_with_marker.cmake (child exit 0 and the exact marker line once).
+  add_test(NAME provider_multi_image_timing COMMAND ${CMAKE_COMMAND}
+    "-DMARKER=MSTREAM007_TIMING_COMPLETE 13 scenarios" -DCHILD_TIMEOUT=25
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_marker.cmake
+    -- $<TARGET_FILE:provider_multistream_tests> timing)
   target_compile_definitions(provider_multistream_tests PRIVATE
     GIGE_MEL_TIMING_EXAMPLE="${CMAKE_CURRENT_SOURCE_DIR}/examples/multi-image-timing.json")
   set_tests_properties(provider_multistream provider_prepared_acquisition provider_multi_image_timing PROPERTIES TIMEOUT 30)
-  set_tests_properties(provider_multi_image_timing PROPERTIES PASS_REGULAR_EXPRESSION "MSTREAM007_TIMING_COMPLETE 13 scenarios")
   # GIGE-MEL-DEPLOY-003-R1: causal Health observation and observer/barrier cleanup.
-  add_test(NAME provider_timing_health_observation COMMAND provider_multistream_tests timing-health-r1)
-  set_tests_properties(provider_timing_health_observation PROPERTIES TIMEOUT 30
-    PASS_REGULAR_EXPRESSION "DEPLOY003R1_TIMING_HEALTH_COMPLETE 2 scenarios")
+  add_test(NAME provider_timing_health_observation COMMAND ${CMAKE_COMMAND}
+    "-DMARKER=DEPLOY003R1_TIMING_HEALTH_COMPLETE 2 scenarios" -DCHILD_TIMEOUT=25
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_marker.cmake
+    -- $<TARGET_FILE:provider_multistream_tests> timing-health-r1)
+  set_tests_properties(provider_timing_health_observation PROPERTIES TIMEOUT 30)
   # GIGE-MEL-DEPLOY-003: version 3 agreements through the factories' composition.
-  add_test(NAME provider_deployment_image_agreements COMMAND provider_multistream_tests deployment)
-  set_tests_properties(provider_deployment_image_agreements PROPERTIES TIMEOUT 30
-    PASS_REGULAR_EXPRESSION "DEPLOY003_AGREEMENTS_COMPLETE 7 scenarios")
+  add_test(NAME provider_deployment_image_agreements COMMAND ${CMAKE_COMMAND}
+    "-DMARKER=DEPLOY003_AGREEMENTS_COMPLETE 7 scenarios" -DCHILD_TIMEOUT=25
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_marker.cmake
+    -- $<TARGET_FILE:provider_multistream_tests> deployment)
+  set_tests_properties(provider_deployment_image_agreements PROPERTIES TIMEOUT 30)
   add_executable(native_payload_tests tests/native_payload_tests.cpp)
   target_link_libraries(native_payload_tests PRIVATE gige_mel_camera_profiles gige_mel_build_options)
   add_test(NAME native_payload_bounds COMMAND native_payload_tests)
@@ -456,6 +464,13 @@ if(BUILD_TESTING)
   add_test(NAME instrumented_tsan_matrix_guard
     COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/instrumented_tsan_matrix_tests.py)
   set_tests_properties(instrumented_tsan_matrix_guard PROPERTIES TIMEOUT 180)
+  # GIGE-MEL-QA-PASS-REGEX: the fail-closed launcher's controls (deterministic
+  # disposable children, about 3 s) and this build tree's effective launcher
+  # registrations (ctest --show-only=json-v1); SDK-free.
+  add_test(NAME run_with_marker_contract
+    COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_marker_tests.py
+    --cmake ${CMAKE_COMMAND} --ctest ${CMAKE_CTEST_COMMAND} --build ${CMAKE_BINARY_DIR})
+  set_tests_properties(run_with_marker_contract PROPERTIES TIMEOUT 60)
   add_test(NAME gentl_default_isolation
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/gentl_isolation_tests.py)
   set_tests_properties(gentl_default_isolation PROPERTIES TIMEOUT 30)
@@ -678,6 +693,9 @@ if(BUILD_TESTING)
       # GIGE-MEL-DEPLOY-003-R1 adds it to the unsuppressed instrumented matrix
       # as target native-deployment-image-agreements (instrumented_tsan_lane.py
       # CTEST_SOURCES), with the same executable and build-tree arguments.
+      # GIGE-MEL-QA-PASS-REGEX: CTest runs it through run_with_marker.cmake
+      # (exit 0 and the matrix's exact completion line); the matrix still
+      # launches the consumer itself and accepts only this launcher form.
       ExternalProject_Add(gige_mel_controlled_test_profiles
         SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/tests/controlled_profile_module
         BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/controlled-profiles
@@ -698,11 +716,13 @@ if(BUILD_TESTING)
       target_link_libraries(native_agreement_consumer PRIVATE gige_mel_headers gige_mel_build_options
         Threads::Threads ${CMAKE_DL_LIBS})
       add_dependencies(native_agreement_consumer gige_mel_provider_native gige_mel_controlled_test_profiles)
-      add_test(NAME native_deployment_image_agreements COMMAND native_agreement_consumer
+      add_test(NAME native_deployment_image_agreements COMMAND ${CMAKE_COMMAND}
+        "-DMARKER=DEPLOY003_NATIVE_FACTORY_ADMISSION_COMPLETE (admission only; no Image delivery or timestamp claim)"
+        -DCHILD_TIMEOUT=110 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_marker.cmake
+        -- $<TARGET_FILE:native_agreement_consumer>
         $<TARGET_FILE:gige_mel_provider_native> ${CMAKE_CURRENT_BINARY_DIR}/controlled-profiles)
       set_tests_properties(native_deployment_image_agreements PROPERTIES TIMEOUT 120
-        RESOURCE_LOCK gige_gvcp_loopback_3956
-        PASS_REGULAR_EXPRESSION "DEPLOY003_NATIVE_FACTORY_ADMISSION_COMPLETE")
+        RESOURCE_LOCK gige_gvcp_loopback_3956)
       if(GIGE_MEL_BUILD_NATIVE_QUALIFICATION)
         add_executable(native_qualification_consumer tests/native_qualification_consumer/main.cpp
           tests/support/aravis_multistream_wire.cpp)

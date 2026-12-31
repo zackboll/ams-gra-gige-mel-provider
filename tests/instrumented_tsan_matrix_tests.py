@@ -44,6 +44,16 @@ def good_output(contract: lane.Contract) -> str:
     return flag_dump() + "\n".join(lines) + "\n"
 
 
+def launched(name: str, command: list[str]) -> list[str]:
+    """GIGE-MEL-QA-PASS-REGEX: the registered CTest form of COMMAND (the
+    fail-closed launcher for lane.CTEST_LAUNCHED registrations)."""
+    if name not in lane.CTEST_LAUNCHED:
+        return command
+    contract = matrix.CONTRACTS[lane.CTEST_EQUIVALENTS[name]]
+    return ["/usr/bin/cmake", f"-DMARKER={contract.completion}", f"-DCHILD_TIMEOUT={lane.CTEST_LAUNCHED[name]}",
+            "-P", str(matrix.REPOSITORY / lane.CTEST_LAUNCHER), "--", *command]
+
+
 def outcome(returncode, bound, udp=False, **extra) -> dict:
     """A launcher's supervision outcome: the runner's tree retired cleanly."""
     result = {"returncode": returncode, "timed_out": returncode is None, "bound_seconds": bound,
@@ -204,6 +214,7 @@ class Fixture(unittest.TestCase):
                        *(str(self.build / a) for a in contract.build_arguments)]
             if contract.post_validation:
                 command = ["/usr/bin/python3", "-B", "compat.py", str(self.build / contract.executable)]
+            command = launched(name, command)
             tests.append({"name": name, "command": command, "backtrace": 1 if name in lane.CTEST_SOURCES else 0})
         return {"backtraceGraph": {"files": ["/r/cmake/GigeMelAravis.cmake", "/r/CMakeLists.txt"],
                                    "nodes": [{"file": 0}, {"file": 1}]}, "tests": tests}
@@ -245,7 +256,7 @@ class SelectionTests(Fixture):
 
     def test_registrations_must_equal_the_fixed_equivalents(self):
         build = Path("/b")
-        def listing(names, commands=None, sources=None):
+        def listing(names, commands=None, sources=None, raw=None):
             graph = {"files": ["/r/cmake/GigeMelAravis.cmake", "/r/CMakeLists.txt"],
                      "nodes": [{"file": 0}, {"file": 1}]}
             tests = []
@@ -256,6 +267,8 @@ class SelectionTests(Fixture):
                     if contract else ["/b/new_tests"])
                 if contract and contract.post_validation and name not in (commands or {}):
                     command = ["/usr/bin/python3", "-B", "compat.py", "/b/" + contract.executable]
+                if name not in (raw or set()):
+                    command = launched(name, command)
                 node = (sources or {}).get(name, 1 if name in lane.CTEST_SOURCES else 0)
                 tests.append({"name": name, "command": command, "backtrace": node})
             tests.append({"name": "aravis_timing_analysis", "command": ["py"], "backtrace": 1})
@@ -285,6 +298,33 @@ class SelectionTests(Fixture):
                 matrix.check_registrations(listing(names, {native: wrong}), build)
         with self.assertRaisesRegex(matrix.MatrixError, "without the build tree"):
             matrix.check_registrations(listing(names))
+        # GIGE-MEL-QA-PASS-REGEX: the native registration runs the same
+        # consumer and arguments only inside the exact fail-closed launcher.
+        registered = matrix.check_registrations(listing(names), build)
+        self.assertEqual(Path(registered[native][4]).name, "run_with_marker.cmake")
+        self.assertEqual(matrix.unwrap_launcher(native, registered[native]),
+                         [consumer, "/b/libgige_mel_provider_native.so", "/b/controlled-profiles"])
+        inner = [consumer, "/b/libgige_mel_provider_native.so", "/b/controlled-profiles"]
+        good = launched(native, inner)
+        completion = matrix.CONTRACTS["native-deployment-image-agreements"].completion
+        for wrong in (inner,                                                   # bare consumer: no exit-status check
+                      [good[0], "-DMARKER=DEPLOY003_NATIVE_FACTORY_ADMISSION_COMPLETE", *good[2:]],  # partial marker
+                      [good[0], good[1], "-DCHILD_TIMEOUT=200", *good[3:]],    # child timeout beyond CTest's 120 s
+                      [good[0], f"-DLINE_REGEX={completion}", *good[2:]],      # different matching mode
+                      [good[0], good[1], "-DEXPECTED_EXIT=3", *good[2:]],      # nonzero expected exit
+                      [*good[:4], "/elsewhere/tests/run_with_marker.cmake", *good[5:]],  # another launcher file
+                      ["/usr/bin/python3", *good[1:]],                         # not cmake
+                      [*good[:5], *good[6:]]):                                 # no -- separator
+            with self.assertRaisesRegex(matrix.MatrixError, f"{native}: CTest (command|arguments|build arguments)"):
+                matrix.check_registrations(listing(names, {native: wrong}, raw={native}), build)
+        for wrong in ([*good[:6], "/b/aravis_adapter_tests", *inner[1:]],
+                      [*good[:6], consumer, "/elsewhere/libgige_mel_provider_native.so", "/b/controlled-profiles"]):
+            with self.assertRaisesRegex(matrix.MatrixError, "CTest (command|arguments|build arguments)"):
+                matrix.check_registrations(listing(names, {native: wrong}, raw={native}), build)
+        adapter = matrix.CONTRACTS["aravis-adapter"].executable
+        with self.assertRaisesRegex(matrix.MatrixError, "aravis_adapter: unexpected launcher registration"):
+            matrix.check_registrations(listing(names, {"aravis_adapter": [*good[:6], f"/b/{adapter}"]},
+                                               raw={"aravis_adapter"}), build)
 
 
 class BuildConfigurationTests(Fixture):

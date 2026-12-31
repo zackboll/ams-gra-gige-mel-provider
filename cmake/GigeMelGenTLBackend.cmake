@@ -61,15 +61,23 @@ if(BUILD_TESTING)
   if(GIGE_MEL_BUILD_EXAMPLES)
     add_executable(gentl_backend_example examples/gentl_backend_fixture.cpp)
     target_link_libraries(gentl_backend_example PRIVATE gige_mel_gentl_backend gige_mel_build_options)
+    # GIGE-MEL-QA-PASS-REGEX: both go through tests/run_with_marker.cmake, which
+    # requires the exact exit status AND exactly one whole stdout line matching
+    # LINE_REGEX (the former output requirement, now anchored to one line).
+    # Enumeration lists the device as "device <id> : <name>".
     add_test(NAME gentl_backend_example_fixture
-      COMMAND gentl_backend_example $<TARGET_FILE:gentl_mock_producer>)
+      COMMAND ${CMAKE_COMMAND} "-DLINE_REGEX=device gentl1:9:mock-if-0mock-dev-A : .+" -DCHILD_TIMEOUT=50
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_marker.cmake
+      -- $<TARGET_FILE:gentl_backend_example> $<TARGET_FILE:gentl_mock_producer>)
     # The default fixture XML lacks the profile's features: the unchanged
-    # profile must refuse it (exit 3), never fall back to fabricated features.
+    # profile must refuse it (exactly exit 3, the example's refusal status),
+    # never fall back to fabricated features.
     add_test(NAME gentl_backend_example_profile_refusal
-      COMMAND gentl_backend_example $<TARGET_FILE:gentl_mock_producer> "gentl1:9:mock-if-0mock-dev-A")
-    set_tests_properties(gentl_backend_example_profile_refusal PROPERTIES TIMEOUT 60 LABELS gentl
-      PASS_REGULAR_EXPRESSION "open refused by profile/backend \\(no fallback\\): .*SensorWidth")
-    set_tests_properties(gentl_backend_example_fixture PROPERTIES TIMEOUT 60 LABELS gentl
-      PASS_REGULAR_EXPRESSION "device gentl1:9:mock-if-0mock-dev-A")
+      COMMAND ${CMAKE_COMMAND}
+      "-DLINE_REGEX=open refused by profile/backend \\(no fallback\\): .*SensorWidth.*"
+      -DEXPECTED_EXIT=3 -DCHILD_TIMEOUT=50 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_marker.cmake
+      -- $<TARGET_FILE:gentl_backend_example> $<TARGET_FILE:gentl_mock_producer> "gentl1:9:mock-if-0mock-dev-A")
+    set_tests_properties(gentl_backend_example_profile_refusal PROPERTIES TIMEOUT 60 LABELS gentl)
+    set_tests_properties(gentl_backend_example_fixture PROPERTIES TIMEOUT 60 LABELS gentl)
   endif()
 endif()
