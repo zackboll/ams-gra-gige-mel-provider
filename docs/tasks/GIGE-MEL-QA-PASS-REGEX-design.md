@@ -232,6 +232,12 @@ positional argument is rejected, since it would drop or redirect a required
 control. So is any missing or substituted tool, build directory, script or
 `-B`. These are mutations of the real listing, like the others.
 
+The CTest form lists the tree with the cache's `CMAKE_CTEST_COMMAND`, never with
+the `--ctest` it was given, and requires its own `--cmake` and `--ctest` to be
+the cached ones. A registration that substitutes or swaps the tools therefore
+fails with the self-registration reason, not an unrelated tool error, before
+any control runs.
+
 **Command-line modes (R1).** Every mode is explicit. The script refuses with
 exit 2, before creating anything, an invocation that names no mode, or any
 combination that would skip or ignore a requested check:

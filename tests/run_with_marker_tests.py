@@ -960,8 +960,18 @@ def main() -> int:
             if Path.cwd().resolve() != build:
                 raise Failure(f"controls+inventory mode runs in the build tree it checks (CTest's working "
                               f"directory); working directory {Path.cwd()} is not --build {build}")
-            own = [t for t in listing(args.ctest, build)["tests"] if t["name"] == SELF]
+            # List with the tree's configured CTest, not --ctest: a registration
+            # passing the wrong tools must fail as a registration mismatch,
+            # not as an unrelated tool error.
+            configured = {"--cmake": cache_value(build, "CMAKE_COMMAND"),
+                          "--ctest": cache_value(build, "CMAKE_CTEST_COMMAND")}
+            own = [t for t in listing(configured["--ctest"], build)["tests"] if t["name"] == SELF]
             problems = check_self(own[0] if own else None, build)
+            # This invocation must be the registered one too (also when run by
+            # hand in the build tree), so its controls use the configured tools.
+            problems += [f"invocation {option} {given} is not the configured {configured[option]}"
+                         for option, given in (("--cmake", args.cmake), ("--ctest", args.ctest))
+                         if given != configured[option]]
             if problems:
                 raise Failure("own registration:\n  " + "\n  ".join(problems))
             print(f"SELF_REGISTRATION_ACCEPTED {build}")
